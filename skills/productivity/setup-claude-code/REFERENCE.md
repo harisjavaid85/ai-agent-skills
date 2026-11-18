@@ -90,6 +90,8 @@ ScheduleWakeup
 CronCreate
 CronDelete
 CronList
+SendUserFile
+ShareOnboardingGuide
 ```
 
 and writes:
@@ -103,14 +105,14 @@ and writes:
 }
 ```
 
-`leanest` is `lean` plus `"disableArtifact": true`.
+`leanest` is `lean` plus `"enableArtifact": false`.
 
 What each level costs the operator:
 
 - `lean`: `/loop` and `/schedule` stop working (consistent with the cron denies), Jupyter notebook editing goes, the bundled `/security-review`, `/review`, `/run`, `/simplify` and `/init` disappear, and code-review findings render as prose instead of the findings UI.
 - `leanest`: also gives up publishing Artifacts.
 
-Keep enabled at every level: `EnterPlanMode` / `ExitPlanMode`, `AskUserQuestion`, `PushNotification`, `SendMessage`, `EnterWorktree` / `ExitWorktree`.
+Keep enabled at every level: `EnterPlanMode` / `ExitPlanMode`, `AskUserQuestion`, `PushNotification`, `SendMessage`, `ListAgents`, `SubagentHandback`, `Monitor`, `TaskStop`, `EnterWorktree` / `ExitWorktree`. `SubagentHandback` carries a background agent's report back in auto mode, so denying it strands every background agent; `Monitor` and `TaskStop` are how a session watches and stops long-running work. `EndConversation` needs no entry: a deny rule cannot remove it.
 
 Never deny `EnterPlanMode` / `ExitPlanMode`. Their schemas ship whether or not they are denied, so denying them saves nothing and removes the enforced read-only guardrail that plan mode provides when `defaultMode` is `auto`.
 
@@ -190,7 +192,7 @@ Installed by `/setup-claude-code {{profile}}`, last run {{timestamp}}. To regene
 | `permissions.deny` / `permissions.ask` / `permissions.allow` | Replace previously-managed entries (tracked in `_setupClaudeCode.managedDeny`/`managedAsk`/`managedAllow`); preserve user-added entries |
 | `hooks.PreToolUse[]`                                         | Append if no entry matches the command string                                                                                           |
 | Tool-surface entries in `permissions.deny`                   | Replace previously-managed entries (tracked in `_setupClaudeCode.managedToolSurfaceDeny`); drop them all at `standard`                   |
-| The `disable*` keys in [Tool surface](#tool-surface-host)   | Write only at the level that includes the key; remove keys a previous run wrote when the level drops                                     |
+| The `disable*` and `enableArtifact` keys in [Tool surface](#tool-surface-host) | Write only at the level that includes the key; remove keys a previous run wrote when the level drops, and any `disableArtifact`                                     |
 | `statusLine`                                                 | Write only if user chose `yes` (opt-in); skip if user chose `skip`                                                                      |
 | `model`                                                      | Write only if user chose a value (opt-in); skip if user chose `skip`                                                                    |
 | `_setupClaudeCode`                                           | Overwrite with current run's state                                                                                                      |
