@@ -127,7 +127,7 @@ Never deny `EnterPlanMode` / `ExitPlanMode`. Their schemas ship whether or not t
   - in a `/tmp` directory that is a symlink or not yours
   - with a target the hook cannot resolve (a variable other than `$HOME`, a command substitution, input from `xargs`)
 - **git**:
-  - pushes to `main` or `master` (other branches allowed)
+  - pushes to a release branch: `main`, `master`, `staging`, `prod` or `production` (other branches allowed)
   - `--force` and `-f` pushes, a `+<branch>` refspec (a force push), and `--force-with-lease` outside a branch delete
   - a remote branch delete without a lease on each branch's expected commit
   - `reset --hard`, `clean -f`, `branch -D`, `checkout .` and `restore .`
@@ -136,6 +136,7 @@ Never deny `EnterPlanMode` / `ExitPlanMode`. Their schemas ship whether or not t
   - `gh auth` subcommands that change login state
   - `gh pr review --approve` and `gh pr merge --admin`
   - `gh api` REST writes, except editing one issue or PR comment in place
+  - GitHub Actions writes (`gh run cancel`, `gh run delete`, `gh workflow run`, `enable` or `disable`, `gh cache delete`), except `gh run rerun --failed` without `--job`
 - **Running downloaded code** (curl or wget):
   - output piped into, or fed to, an interpreter that runs it
   - output saved and then run in the same call

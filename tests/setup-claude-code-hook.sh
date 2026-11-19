@@ -166,6 +166,52 @@ assert_blocked 'gh pr merge 12 --merge --admin --delete-branch'
 assert_allowed 'gh pr merge 12 --merge'
 assert_allowed 'gh pr merge 12 --merge --auto'
 
+# GitHub Actions writes: rerunning a run's failed jobs is the only one let through.
+assert_allowed 'gh run rerun 44234098691 --failed'
+assert_allowed 'gh run rerun --failed 44234098691 -R acme/widgets'
+assert_allowed 'cd /home/dev/project && gh run rerun 1 --failed'
+assert_blocked 'gh run rerun 44234098691'
+assert_blocked 'gh run rerun 44234098691 --job 123'
+assert_blocked 'gh run rerun 1 -R acme/failed'
+assert_blocked 'gh run rerun 1 --failed=false'
+assert_blocked 'gh run rerun 1 --failed --failed=false'
+assert_blocked 'gh run rerun 1 --failed --job 123'
+assert_blocked 'gh run rerun 1 --failed -j 123'
+assert_blocked 'gh run rerun 1 --failed -j123'
+assert_allowed 'gh run rerun 1 --failed=true'
+assert_allowed 'gh run rerun 1 --failed --debug'
+assert_allowed 'gh run rerun --help'
+assert_allowed 'gh run rerun -h'
+assert_allowed 'gh run rerun --help=true'
+assert_blocked 'gh run rerun 1 --help=false'
+assert_blocked 'gh run rerun 1 -h=false'
+assert_blocked 'gh run rerun 1 --help --help=false'
+assert_blocked 'gh run rerun 1 --failed --job 123 --help=false'
+assert_blocked 'gh run rerun 1 --failed=false --failed'
+assert_blocked 'gh run rerun 1 -- --failed'
+# The repository flag can sit before, between or after the subcommand words.
+assert_blocked 'gh run -R acme/widgets cancel 1'
+assert_blocked 'gh run --repo acme/widgets delete 1'
+assert_blocked 'gh run --repo=acme/widgets rerun 1'
+assert_blocked 'gh workflow -R acme/widgets run release-prod.yaml'
+assert_blocked 'gh -R acme/widgets workflow run release-prod.yaml'
+assert_blocked 'gh pr -R acme/widgets merge 12 --admin'
+assert_blocked 'gh pr -Racme/widgets review 1 --approve'
+assert_allowed 'gh run -R acme/widgets rerun 1 --failed'
+assert_allowed 'gh run -R acme/widgets view 1 --log-failed'
+assert_allowed 'gh pr -R acme/widgets merge 12 --merge'
+assert_blocked 'gh run cancel 44234098691'
+assert_blocked 'gh run delete 44234098691'
+assert_blocked 'gh workflow run release-prod.yaml --ref prod'
+assert_blocked 'gh workflow disable ci.yaml'
+assert_blocked 'gh workflow enable ci.yaml'
+assert_blocked 'gh cache delete --all'
+assert_allowed 'gh run view 44234098691 --log-failed'
+assert_allowed 'gh run list --commit abc --json databaseId,status'
+assert_allowed 'gh run watch 44234098691'
+assert_allowed 'gh workflow list'
+assert_allowed 'gh cache list'
+
 # Typical agent spellings. The hook input carries the session's cwd.
 assert_allowed_in() {
   jq -n --arg c "$2" --arg d "$1" '{cwd: $d, tool_input: {command: $c}}' | bash "$HOOK" >/dev/null 2>&1 \
@@ -203,9 +249,16 @@ assert_blocked 'git checkout HEAD -- .'
 assert_allowed 'git restore --staged .'
 assert_allowed 'git checkout -- src/file.ts'
 
-# Pushes that land on main or master.
+# Pushes that land on a release branch.
 assert_blocked 'git push origin feature:main'
 assert_blocked 'git push origin +main'
+assert_blocked 'git push origin staging'
+assert_blocked 'git push origin prod'
+assert_blocked 'git push origin HEAD:refs/heads/production'
+assert_blocked 'git push origin dev:staging'
+assert_allowed 'git push origin dev'
+assert_allowed 'git push origin prod-fix'
+assert_allowed 'git push origin staging:staging-backup'
 assert_allowed 'git push origin feature:feature'
 assert_allowed 'git push origin main-docs'
 
@@ -250,7 +303,7 @@ assert_blocked 'cd a && cd b && gh api -X PATCH repos/acme/widgets/issues/commen
 assert_blocked 'cd a || gh api -X PATCH repos/acme/widgets/issues/comments/123 -F body=@r.md'
 assert_blocked 'gh api -X PATCH repos/acme/widgets/issues/comments/123 -F body=@r.md --jq .id; gh api -X DELETE repos/acme/widgets/issues/comments/9'
 
-# A plain push sends the current branch, so it is blocked while on main or master.
+# A plain push sends the current branch, so it is blocked while on a release branch.
 PUSH_TMP="$(mktemp -d)"
 # On-disk fixtures for the delete checks: a /tmp/<name> scratch dir holding a repo with
 # symlinks inside and outside it, a second dir they point out to, and a /tmp/<name>
@@ -271,6 +324,8 @@ ln -s "$OUT" "$FR/link"
 ln -s "$OUT" "$FR/link-out"
 git init -q -b main "$PUSH_TMP/on-main"
 git init -q -b feature "$PUSH_TMP/on-feature"
+git init -q -b prod "$PUSH_TMP/on-prod"
+assert_blocked_in "$PUSH_TMP/on-prod" 'git push'
 assert_blocked_in "$PUSH_TMP/on-main" 'git push'
 assert_blocked_in "$PUSH_TMP/on-main" 'git push -u origin HEAD'
 assert_blocked_in "$PUSH_TMP/on-main" 'git push origin'

@@ -71,6 +71,10 @@ A recursive `rm`, and a `find` that deletes, must stay in the workspace: strictl
 
 The fix is one retry with a literal path, such as `rm -rf /tmp/build-cache`.
 
+**Why was my push or `gh run` command blocked?**
+
+Release branches (`main`, `master`, `staging`, `prod`, `production`) take new commits only through a PR, so the hook blocks a direct push to any of them, including a plain `git push` while on one. GitHub Actions writes are blocked too (cancelling or deleting runs; starting, enabling or disabling workflows; deleting caches), except a rerun of a run's failed jobs: `gh run rerun <id> --failed`. A full rerun, or one naming a job with `--job`, would also repeat jobs that passed. The hook only sets that boundary; how often a skill like `merge` reruns a failed run, and which runs, is up to the skill. Re-run `/setup-claude-code` to install the updated hook.
+
 **Why is the 5h quota segment missing from my statusline?**
 
 Claude Code only sends rate limits to subscription plans, and only after the session's first response. On an API key the segment never appears, and on a fresh session it shows up after your first message.

@@ -59,6 +59,7 @@ H_GHGET="If this is a read, add -X GET."
 H_LITERAL="The hook cannot resolve shell variables other than \$HOME, command substitutions, or this cd; name the target as a literal path under the working directory or under /tmp/<name>."
 H_XARGS="The hook cannot see targets that xargs reads from its input; name each target as a literal path under the working directory or under /tmp/<name>."
 H_FINDOP="Pass {} on its own as the rm operand, or name the target as a literal path under the working directory or under /tmp/<name>."
+H_RERUN="Rerun only the failed jobs: gh run rerun <run id> --failed."
 H_LEASE="The recommended way is to use: git push --delete with a lease on each deleted branch's expected commit."
 
 # block <reason> [hint]
@@ -220,6 +221,23 @@ ow_has() { # <option name>
 
 ow_flag() { # <short letter> <long option>
   [[ "$OW_FLAGS" == *"$1"* ]] || ow_has "$2"
+}
+
+# ow_true <short letter> <long option>: exit 0 when a boolean option is given and every
+# occurrence is true (bare, or =1, t, true in any case Go accepts). Fails closed: an
+# attached value on a short-letter cluster (-h=false) counts as not true.
+ow_true() {
+  local k seen=0
+  if [[ "$OW_FLAGS" == *"$1"* ]]; then
+    [[ "$OW_FLAGS" == *=* ]] && return 1
+    seen=1
+  fi
+  for ((k = 0; k < ${#OW_NAME[@]}; k++)); do
+    [ "${OW_NAME[k]}" = "$2" ] || continue
+    seen=1
+    ow_value "$k" && { [[ "$OWV" =~ ^(1|t|T|true|TRUE|True)$ ]] || return 1; }
+  done
+  [ "$seen" = 1 ]
 }
 
 # skip_opts <short value letters> <long value options>: step w past a wrapper's options.
@@ -936,8 +954,10 @@ rule_git() {
 }
 
 LEASE_RE='^([^:]+):[0-9a-fA-F]{7,40}$'
+# Release branches: the shared branches that take new commits only through a PR.
+RELEASE_BRANCH_RE='^(main|master|staging|prod|production)$'
 
-# Force pushes, pushes to main or master, and remote branch deletes without a lease.
+# Force pushes, pushes to a release branch, and remote branch deletes without a lease.
 rule_push() {
   local repo=$1 k r d refs=() leases=() deleted=() delete=0 leased l branch
   # refs[0] is the remote; with --repo every operand is a refspec.
@@ -957,7 +977,7 @@ rule_push() {
     d=$r
     [[ "$d" == *:* ]] && d=${d##*:}
     d=${d#refs/heads/}
-    [[ "$d" == main || "$d" == master ]] && block "git push to main or master"
+    [[ "$d" =~ $RELEASE_BRANCH_RE ]] && block "git push to release branch $d"
   done
 
   # A remote branch delete removes whatever the branch points at, so each needs a lease
@@ -982,26 +1002,44 @@ rule_push() {
   # A plain `git push` (or `git push <remote> HEAD`) pushes the current branch.
   if [ "${#refs[@]}" -le 1 ] || { [ "${#refs[@]}" = 2 ] && [ "${refs[1]}" = HEAD ]; }; then
     branch=$(git -C "${repo:-$CWD}" symbolic-ref --short -q HEAD 2>/dev/null)
-    [[ "$branch" == main || "$branch" == master ]] && block "git push while on $branch"
+    [[ "$branch" =~ $RELEASE_BRANCH_RE ]] && block "git push while on release branch $branch"
   fi
 }
 
+# gh finds its subcommand words among the options and reads every option in the call, so
+# a rule names the subcommand by its first two operands (past -R/--repo, the one value
+# option any gh command group takes) and walks the options of the whole call.
 rule_gh() {
-  local k end=$((AW + AN)) method="" field=0
-  case "${AT[0]} ${AT[1]}" in
+  local k end=$((AW + AN)) method="" field=0 sub
+  opt_walk "$AW" "$end" R "--repo"
+  sub=""
+  for k in "${OW_OPS[@]:0:2}"; do sub+="${sub:+ }${WT[k]}"; done
+  case "$sub" in
     "auth login"|"auth logout"|"auth refresh"|"auth switch"|"auth setup-git")
-      block "gh auth ${AT[1]} (changes login state)"
+      block "gh $sub (changes login state)"
       ;;
     "pr review")
-      opt_walk $((AW + 2)) "$end" bFR "--body --body-file --repo"
+      opt_walk "$AW" "$end" bFR "--body --body-file --repo"
       ow_flag a --approve && block "gh pr review --approve"
       ;;
     "pr merge")
-      opt_walk $((AW + 2)) "$end" bFtR "--body --body-file --subject --repo --match-head-commit --author-email"
+      opt_walk "$AW" "$end" bFtR "--body --body-file --subject --repo --match-head-commit --author-email"
       ow_has --admin && block "gh pr merge --admin"
       ;;
+    "run rerun")
+      # GitHub Actions writes: rerunning a run's failed jobs is the only one let through.
+      # Help reruns nothing. Otherwise --failed must be true, and --job must be absent,
+      # since gh lets a named job override both the run and --failed.
+      opt_walk "$AW" "$end" jR "--job --repo"
+      ow_true h --help && return
+      { ow_has -j || ow_has --job; } && block "gh run rerun --job (reruns a named job, passed or not)" "$H_RERUN"
+      ow_true - --failed || block "gh run rerun without --failed (reruns jobs that passed)" "$H_RERUN"
+      ;;
+    "run cancel"|"run delete"|"workflow run"|"workflow enable"|"workflow disable"|"cache delete")
+      block "gh $sub (a GitHub Actions write other than rerunning failed jobs)"
+      ;;
     "api "*)
-      opt_walk $((AW + 1)) "$end" XfFHqtp "--method --field --raw-field --input --header --jq --template --preview --hostname --cache"
+      opt_walk "$AW" "$end" XfFHqtp "--method --field --raw-field --input --header --jq --template --preview --hostname --cache"
       for ((k = 0; k < ${#OW_NAME[@]}; k++)); do
         case "${OW_NAME[k]}" in
           -X|--method) ow_value "$k" && method=$OWV ;;
