@@ -5,7 +5,7 @@ description: Land a branch on a named base through its GitHub pull request, from
 
 # Merge
 
-Take one branch onto one base through its pull request: find or open the PR, keep its head level with the base, resolving conflicts by intent, wait for its CI, merge it with a merge commit, follow the runs the merge triggers, and delete the head when it is short-lived. The merge is the deliverable; workflow reruns stay with the user.
+Take one branch onto one base through its pull request: find or open the PR, keep its head level with the base, resolving conflicts by intent, wait for its CI, merge it with a merge commit, follow the runs the merge triggers, and delete the head when it is short-lived. The merge is the deliverable; a failed run gets a bounded rerun of its failed jobs, and every other workflow write stays with the user.
 
 ## Authorisation
 
@@ -59,6 +59,17 @@ Read with `gh pr view <n> --json mergeable,mergeStateStatus`. A state stops the 
 | `BLOCKED`, before CI has passed | continue: pending required checks block too |
 | `BLOCKED`, after CI has passed | stop, naming the unmet rule where `gh` exposes it (`gh pr view <n> --json reviewDecision`, the base's protection or rules) |
 | anything else | continue |
+
+## Failed run
+
+Rerun only what failed on its own and is still current; never undo a stop that someone or something chose.
+
+- **Failed on its own** (`failure`, `timed_out`, `startup_failure`): the run is rerun. A run that was stopped or is waiting on a decision (`cancelled`, by a person or by a newer run in its concurrency group, or `action_required`, waiting for approval) is never rerun.
+- **Still current**: a rerun runs the commit the run was for, never a newer one, so a run for a commit its branch has moved past would ship older code over newer. Before each rerun, read the run's branch and commit (`gh run view <id> --json headBranch,headSha`) and the branch's tip (`git ls-remote origin refs/heads/<headBranch>`); rerun only when they match. A branch that moved, is gone, or cannot be read means the run is not rerun.
+
+A rerun is `gh run rerun <id> --failed`, then the same background poll on the new attempt (`gh run view <id> --json attempt,status,conclusion,jobs`). A run that is not rerun is reported as failed, with why, and the decision is left to the user.
+
+A run gets one rerun, or up to three while every failure it has shown is a known flake: the failing step's log (`gh run view <id> --log-failed`) shows a cause outside the code, such as a registry rate limit, a network timeout, a port already in use on the runner, or a lost runner. An attempt that passes clears the run, and the report still lists each failed attempt. When the reruns are spent, or `gh run rerun` is refused (quote its error), the run stays failed: report the failing job, an excerpt of its log, and each attempt, and hand the user `! gh run rerun <id> --failed`.
 
 ## Conflict report
 
@@ -149,7 +160,7 @@ Wait in the background with a poll that exits once every run's `status` is `comp
 
 - **No run appears** within about two minutes of starting to follow: proceed, and carry a warning into the report that the PR merged without CI.
 - **Runs unreadable** (`gh run list` refused, such as HTTP 403): proceed, and carry a warning that CI is unknown.
-- **A run fails**: stop. Report the failing job and an excerpt of `gh run view <id> --log-failed`, and hand the user `! gh run rerun <id> --failed`.
+- **A run fails**: act on it per **Failed run**. A run that stays failed stops the run.
 
 **Complete when:** every run on the tracked head SHA completed and passed, or none appeared within the window, or runs were unreadable.
 
@@ -163,9 +174,9 @@ Then `gh pr merge <n> --merge --match-head-commit <sha>` with the tracked SHA, a
 
 ### 8. Follow what the merge triggered
 
-Follow the runs the push to the base started: `gh run list --branch <base> --event push --commit <merge-sha>`, with the same background poll, pass rule, and two-minute window as step 6. No run within the window means nothing was triggered; unreadable runs are unknown, and said so. A failed run stays failed: report the job, a log excerpt, and the rerun command, and leave the merge in place.
+Follow the runs the push to the base started: `gh run list --branch <base> --event push --commit <merge-sha>`, with the same background poll, pass rule, and two-minute window as step 6. No run within the window means nothing was triggered; unreadable runs are unknown, and said so. A failed run is handled per **Failed run**; one that stays failed is reported, and the merge stays in place.
 
-Then work the post-merge part of the procedure from step 1: run each read-only check and record its result, list each manual check for the user, and hand any documented step that writes (a rerun, a config push, a deploy) to the user as a `!` command.
+Then work the post-merge part of the procedure from step 1: run each read-only check and record its result, list each manual check for the user, and hand any documented step that writes (a workflow started by hand, a config push, a deploy) to the user as a `!` command.
 
 **Complete when:** every triggered run reached a terminal state and every documented post-merge check is run, listed, or handed over.
 
@@ -199,10 +210,10 @@ Merge commit: <sha>
 <the conflict report as step 4 last synced it; when the run stopped before pushing, synced per **Sync** with the checked-out head in place of the tracked SHA>
 
 ### CI
-- <workflow>: <conclusion> | none ran (warning: merged without CI) | unreadable (warning: CI unknown)
+- <workflow>: <conclusion>, after <n> reruns when rerun | none ran (warning: merged without CI) | unreadable (warning: CI unknown)
 
 ### Triggered by the merge
-- <workflow> <run id>: <conclusion, failing job and rerun command when failed>
+- <workflow> <run id>: <conclusion>, after <n> reruns when rerun; failing job, each attempt and the rerun command when it stayed failed
 
 ### Post-merge checks
 - <check>: <result>
