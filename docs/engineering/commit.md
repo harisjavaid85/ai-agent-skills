@@ -12,14 +12,19 @@ Reach for it whenever the working tree should become commits. Plain `/commit` pr
 
 ## Tags
 
-Each commit gets a **commit tag** (`Feature`, `Fix`, `Doc`, `Refactor`, and friends) prefixed to an imperative subject, e.g. `[Feature] Add parser`. The vocabulary is configurable per repo by [setup-repo-skills](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/setup-repo-skills.md), so the skill matches your house style (including Conventional Commits) instead of imposing one.
+Each commit gets a **commit tag** (`Feature`, `Fix`, `Doc`, `Refactor`, and friends) prefixed to an imperative subject, e.g. `[Feature] Add parser`. The summary names the outcome in plain words, using the glossary's name for a domain concept; code identifiers go in the body. The vocabulary is configurable per repo by [setup-repo-skills](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/setup-repo-skills.md), so the skill matches your house style (including Conventional Commits) instead of imposing one.
+
+## Common questions
+
+**Can it write Conventional Commits?**
+Yes. [setup-repo-skills](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/setup-repo-skills.md) maps the tag strings and the subject template (`feat: add parser`). The summary rules stay the same whatever the template.
 
 ## It's working if
 
 - You see a plan, commit groups with files and messages, before anything is committed (review mode)
 - Each commit is one logical work item; its supporting implementation, tests, migrations, and docs stay in the same group
 - A multi-commit plan names the independent work item in each group instead of splitting by tag, directory, or artifact type
-- Subjects read `[Tag] Imperative summary` in the repo's own tag vocabulary
+- Subjects read `[Tag] Imperative summary` in the repo's own tag vocabulary, naming the outcome rather than the function or column it touched
 
 ## Where it fits
 

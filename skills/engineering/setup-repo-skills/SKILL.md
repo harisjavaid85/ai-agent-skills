@@ -190,7 +190,7 @@ _(Claude Code only)_ **Memory**: the harness surfaces this project's memory inde
 - Keep rationale only when it constrains a future choice: a tradeoff, a "don't do X, it breaks Y". Historical "why we picked this" is noise.
 - Single source of truth: define once at the declaration; elsewhere name it, don't re-describe it. _What_ a thing is belongs to the type, field, function, or glossary entry that declares it; every use site leans on that name and adds, if needed, only what's true there and nowhere else (why it's used here, an ordering or coupling the name can't carry).
   - _Portability test:_ a comment that would read as equally true at another use site is a misplaced definition, so move it to the declaration and delete the copies. Classic trap: re-explaining a param or field at each site that touches it when its type name already says what it is.
-- Plain declarative register. State the fact and stop: one fact per sentence, stated once, in the words the code uses. Binds at every length.
+- Plain declarative register. State the fact and stop: one fact per sentence, stated once, calling each thing by the one name it already has. Binds at every length.
   - _Register test:_ a line true of any codebase is a maxim; a line re-framing the point just made is the same fact twice. Cut both.
 
 **Coding standards**: per-language style-guide bindings, orthogonal to Repo mode. Read the relevant section of `docs/agents/coding-standards.md` before writing code in that language; it carries the comment budget and the per-language docstring form.
@@ -210,12 +210,12 @@ _(Claude Code only)_ **Memory**: the harness surfaces this project's memory inde
 | What you have | Goes to |
 | --- | --- |
 | a term / domain concept | glossary: `CONTEXT.md` |
-| a decision + its tradeoffs | an ADR in `docs/adr/` |
+| a decision + its tradeoffs | an ADR in `docs/adr/`, format per `docs/agents/domain.md` |
 | a rule for how the agent should work | operational policy: this file |
 | a fact about how the system behaves | a comment at its **arrival site**: the one declaration every reader of the fact passes through |
 | the same fact but where those readers share no declaration | knowledge: `KNOWLEDGE.md` |
 
-**The code is the source of truth**: a written fact is a cache of it, worth keeping only when reading the code would not have shown it. When your change invalidates one, fix it in the same change. Agent memory is **not** on this list: it holds cross-project working style, not facts about this repo.
+**Records and descriptions.** The glossary and ADRs are **records**: the code conforms to them, so never edit one to match the code. Everything else written about the system describes the code, and there the code is the source of truth: when your change makes it false, fix it in the same change. Rules: `docs/agents/domain.md`. Agent memory is **not** on this list: it holds cross-project working style, not facts about this repo.
 
 Full routing rules and each document's format (register, arrival sites, the cache gate): `docs/agents/domain.md`. Note anything you add in your summary to the user.
 

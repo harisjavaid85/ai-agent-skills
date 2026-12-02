@@ -19,7 +19,8 @@ Reach for it once a change has been talked through and the domain language is se
 - **Problem statement**: what is broken or missing, and why it's worth solving, in the project's own vocabulary.
 - **Solution**: the shape of the fix at a high level, before any implementation detail.
 - **User stories**: an extensive, numbered list of the concrete behaviours the change must support, each one independently checkable.
-- **Implementation decisions**: the choices already settled during the conversation, so they aren't relitigated later.
+- **Implementation decisions**: the choices already settled during the conversation, so they aren't relitigated later, with a reason for any deliberate departure from the repo's standards.
+- **Records**: every ADR and glossary change the conversation agreed, additions and amendments in full and removals by name, for the implementing ticket to file word for word.
 - **Testing decisions**: the seams the feature will be tested at, and what "done" looks like.
 - **Out-of-scope items**: what this change deliberately does *not* cover, to keep the ticket bounded.
 - **Further notes**: anything else worth carrying forward that doesn't fit the sections above.
@@ -34,12 +35,21 @@ Before writing the spec, `to-spec` sketches the **seams** at which the feature w
 
 That matters for agentic development: a good interface gives tests something durable to target, so the code underneath can change without the tests moving.
 
+## Common questions
+
+**Where did `/to-prd` go?**
+It was renamed `to-spec`. "Spec" is the one term the whole chain uses, from the parent issue to the tickets built from it.
+
+**Why does the spec carry whole ADRs and glossary entries?**
+Because the conversation that made the decision ends with the spec. Whoever implements a ticket later has only the code in front of them, and an ADR written from a diff drifts into describing the diff. Writing each record in full here lets the ticket that implements it file the text unchanged.
+
 ## It's working if
 
 - It starts writing the spec instead of asking you a fresh round of questions.
 - It checks the seams with you before writing, and proposes as few as possible.
 - The spec comes back in your project's domain vocabulary, not generic boilerplate.
 - A slugged GitHub spec carries one unique lifecycle label.
+- Every ADR or glossary change you agreed on appears in the spec ready to file: new and amended text in full, removals by name.
 
 ## Where it fits
 

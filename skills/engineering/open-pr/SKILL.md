@@ -97,12 +97,14 @@ The body is read by people who have only the repository and this PR: the branch 
 
 ### Title
 
-`[Tag] imperative summary`, in imperative mood with no trailing period. Pick the **dominant** tag across the branch's commits. Tag source, in order:
+`[Tag] summary`, the summary in imperative mood with no trailing period. The summary is a title: A title names the outcome in plain words a reader who hasn't seen the code would follow, calling an existing domain concept by its glossary name when the repo keeps one. Code identifiers go in the body; ~50 characters is a soft limit.
+
+Pick the **dominant** tag across the branch's commits. Tag source, in order:
 
 1. If `docs/agents/commit-tags.md` is present → use its vocabulary and subject template.
 2. Otherwise:
    - Infer from the branch's own commit subjects (`git log <base>..HEAD`); mirror their style (bracketed `[Feature]`, Conventional `feat:`, etc.).
-   - If commits carry no recognizable tags → no bracket; the title is the plain imperative summary. Never fabricate a tag.
+   - If commits carry no recognizable tags → no bracket; the title is the summary alone. Never fabricate a tag.
 
 Review asks when the commits' tags are genuinely mixed or ambiguous; Auto picks the dominant silently.
 
@@ -117,6 +119,7 @@ Compose the sections in the following order, with these conditions:
 - **Changes** appears when the branch has more than one logical change; omit it when a single clean commit makes the Summary sufficient.
 - **Testing** appears only when real verification was performed: state what was run, never an aspirational plan; omit otherwise.
 - **Notes** appears only when there's a genuine callout: out-of-scope / follow-ups, a known limitation or risk, a deliberate deviation from a reader-visible plan/spec (describe the deviation itself; never name a local plan file), a migration/deploy caveat, a pointer to where a reviewer should start or the riskiest part to scrutinize, or, for UI changes, a reminder to attach before/after screenshots. Terse bullets; omit the section otherwise.
+- **Records** joins the Notes whenever the branch adds, amends, or removes an ADR or a glossary term, and is reason enough for Notes to appear. Derive it from the branch diff (`git diff --name-status <base>...HEAD` for ADR files, and the diff of each `CONTEXT.md` for its terms), one numbered entry per change: `Added ADR <path>: <title>`, `Amended ADR <path>: <title>`, `Removed ADR <path>: <title>`, or `Glossary terms added | updated | removed (<path>): <terms>`.
 
 Those two sections reference their tickets in the form the answering probe resolves:
 
@@ -161,6 +164,8 @@ PR stack: one bullet per PR, oldest first, as `#<n> <PR title>` (title from `gh 
 ## Notes
 
 - <note>
+- Records:
+  1. <record change>
 - ...
 
 <caller extra block, if any>

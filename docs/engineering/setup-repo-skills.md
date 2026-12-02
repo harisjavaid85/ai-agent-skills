@@ -12,7 +12,15 @@ Reach for it once per repo, before the issue-lifecycle skills. [to-spec](https:/
 
 ## What it writes
 
-Everything lands in reviewable files, not hidden state: the agent guide gains operating-mode and verify sections, and `docs/agents/` gains the config the skills consume at runtime. All of it is yours to edit afterwards; re-running the skill updates in place rather than clobbering.
+Everything lands in reviewable files, not hidden state: the agent guide gains operating-mode and verify sections, and `docs/agents/` gains the config the skills consume at runtime. The agent guide tells agents that the glossary and ADRs are **records** the code conforms to, never edited to match it, and that every other written fact describes the code and is fixed when the code changes. All of it is yours to edit afterwards; re-running the skill updates in place rather than clobbering.
+
+## Common questions
+
+**Where did `/setup-matt-pocock-skills` go?**
+`setup-repo-skills` replaces it. The old skill is kept under `deprecated/` as a record and is no longer installed.
+
+**Do I re-run it after the skills update?**
+Yes, when the text it seeds has changed. A re-run merges rather than regenerates: rule prose comes from the new seed, and your decisions (repo mode, tracker, labels, tags, verify commands) stay as your files have them.
 
 ## It's working if
 

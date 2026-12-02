@@ -49,11 +49,11 @@ in `SKILL.md` frontmatter are quoted YAML scalars when they contain a colon.
 | Path | At a conflict | See |
 | --- | --- | --- |
 | `docs/**` | take theirs, then repoint sibling and router links | Repo furniture |
-| `skills/engineering/{implement,code-review,tdd}/SKILL.md` | hand-merge, keep the fork's behaviour | Behaviour changed on upstream skills |
-| `skills/engineering/{to-spec,to-tickets}/SKILL.md` | hand-merge, keep the lifecycle arguments | Spec lifecycle |
+| `skills/engineering/{implement,code-review,tdd}/SKILL.md` | hand-merge, keep the fork's behaviour, including the precedence rules and the review of every changed file by its kind | Behaviour changed on upstream skills; Records, titles and review precedence |
+| `skills/engineering/{to-spec,to-tickets}/SKILL.md` | hand-merge, keep the lifecycle arguments, `## Records`, the title line, and the planning-time reason line | Spec lifecycle; Records, titles and review precedence |
 | `skills/engineering/ask-author/**` | hand-merge, the router must list fork skills | Renamed skills |
 | `skills/**/SKILL.md` (all others) | take theirs, re-apply fork names | Renamed skills |
-| `skills/engineering/domain-modeling/**`, `setup-repo-skills/domain.md` | hand-merge, keep the fork's `KNOWLEDGE.md` routing | KNOWLEDGE.md |
+| `skills/engineering/domain-modeling/**`, `setup-repo-skills/domain.md` | hand-merge, keep the fork's `KNOWLEDGE.md` routing and the records rules | KNOWLEDGE.md; Records, titles and review precedence |
 | `skills/*/README.md` | hand-merge, keep the fork-only entries | Fork-only skills |
 | `.changeset/*.md` | take theirs, rename the package key | Repo furniture |
 | `scripts/link-skills.sh` | take ours | Repo furniture |
@@ -129,7 +129,10 @@ plugin, so neither takes a docs page, a manifest entry, or a changeset. Both are
 `skills/in-progress/README.md`, which is what makes that file a diverged one.
 
 - **`to-done`** *(function)*. Drains a spec's agent-ready tickets to a reviewed draft PR, one ticket
-  per fresh sandboxed container. User-invoked.
+  per fresh sandboxed container. User-invoked. An implementer's **Routes set aside** and **Open
+  questions for a human** travel in its close note to the reviewer. A `BLOCKED` of kind `decision` hands the ticket back
+  without `/diagnosing-bugs`; after diagnosing a `fault`, `/implement` runs again and the ticket
+  closes only on `COMPLETE`.
 - **`kb-builder`, `kb-ingest`, `kb-integrate`, `kb-verify`, `kb-expert`** *(function)*. One family
   over a file-based knowledge base: `kb-builder` orchestrates the other skills and is user-invoked. Their three
   shared contracts live in `kb-builder/reference/`, and the Python under `kb-ingest/scripts/` and
@@ -172,11 +175,44 @@ from glossary, ADRs, and policy. All *(function)*. It appears in:
   is a subset. Its whole `## What goes where` section is shaped around the fork's arrival-site test,
   so a hand-merge rebuilds the section rather than lifting a block out of it.
 - `setup-repo-skills/SKILL.md`, in the agent-guide seed: the routing table's two fact rows and the
-  source-of-truth line, written into each consumer repo's `AGENTS.md` or `CLAUDE.md`.
+  records-and-descriptions paragraph, written into each consumer repo's `AGENTS.md` or `CLAUDE.md`.
 - `setup-repo-skills/coding-standards.md`, in two `## Comments` bullets: a comment that outgrows its
   ceiling routes to a declaration or, failing one, to `KNOWLEDGE.md`; and a comment cites an ADR but
   never the glossary or `KNOWLEDGE.md`.
 - `bootstrap-context/SKILL.md`, where the out-of-contract audit classifies per `domain.md`.
+
+### Records, titles and review precedence
+
+Fork-only and cross-cutting, all *(function)*. Agents wrote implementation detail into ADRs, code
+identifiers into titles, and declined review findings because a ticket named an incidental detail.
+
+- `setup-repo-skills/SKILL.md`: the agent-guide seed's records-and-descriptions rule pointing at `domain.md`, the
+  register bullet ("calling each thing by the one name it already has"), and the ADR routing row.
+- `setup-repo-skills/domain.md`: the records definition in `## What goes where`, the cache test scoped to
+  descriptions, and the identifier-for-glossary-term rule under `## Glossary`.
+- `domain-modeling/ADR-FORMAT.md`: `## What belongs` with the reversal test, `## Editing an ADR`
+  (the ADR stands when the code drifts; a changed decision amends in place with the dropped
+  approach under Considered Options; a replaced or retired ADR is deleted), no Status field, and
+  Consequences held to the reversal test. Upstream's `## When a decision changes` (8755a4c) lets
+  the code drive a new ADR; at a conflict keep the fork's section and take upstream's edits around
+  it.
+- `to-spec`: the `## Records` section carrying each record change in full, the planning-time reason
+  line in Implementation Decisions, and the title line for an unslugged parent.
+- `to-tickets`: `## Records` in both templates, one ticket per entry, the title line, and the
+  planning-time reason line in the acceptance-criteria rules.
+- `implement`: Records filed word for word, the `## Precedence and stopping` reference (outcome and
+  contracts bind, routes yield, the two `BLOCKED` kinds `decision` and `fault`), the re-read
+  of every line of prose, and the **Routes set aside** and **Open questions for a human** report
+  sections.
+- `code-review`: each changed file held to the standard for its kind (code, ADR, glossary, commit
+  subject), and the Spec axis checking filed records and accepting reported departures.
+- `commit` and `setup-repo-skills/commit-tags.md`: the override supplies tags and template only; the
+  title line governs the summary.
+- `open-pr`: the title line, and the Records bullet under Notes.
+- `to-done/implementer.md` and `to-done/pr-reviewer.md`: see the `to-done` entry.
+
+The title line is one sentence starting "A title names the outcome", byte-identical in `commit`,
+`open-pr`, `to-spec`, and `to-tickets`. An edit to it is an edit to all four.
 
 ### Repo furniture
 

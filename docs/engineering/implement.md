@@ -2,7 +2,7 @@
 
 `implement` turns one concrete work item into reviewed, verified code and leaves the result uncommitted for a separate commit step. Its source is the exact issue or path you name, or the settled current conversation when you supply no argument; it never selects work from a lifecycle or ticket collection.
 
-It executes autonomously once invoked. Ordinary gaps receive the smallest conservative interpretation, while genuine hard blockers produce a structured `BLOCKED` result instead of an open-ended planning exchange.
+It executes autonomously once invoked. Ordinary gaps and conflicts get a decision and an entry under **open questions for a human**, so an unattended run keeps going; it stops with a structured `BLOCKED` result only for a **decision** you never made, which continuing would build on, or a **fault** it cannot get past, such as infrastructure that is down.
 
 ## When to reach for it
 
@@ -20,7 +20,13 @@ A GitHub issue source requires the issue-tracker wiring created by [setup-repo-s
 
 The build advances through **red-green slices** at public **seams**. Seams named by the work source are already agreed; for any behaviour without one, the agent chooses the narrowest existing public interface and records the choice. Each behavioural slice starts red and becomes green before the next one begins. Changes without meaningful observable behaviour do not acquire artificial tests.
 
-The source remains the authority throughout. Existing patterns and compatibility resolve ordinary ambiguity without reopening the plan, keeping the command suitable for unattended loops as well as interactive use.
+Existing patterns and compatibility resolve ordinary ambiguity without reopening the plan, keeping the command suitable for unattended loops as well as interactive use.
+
+## The ticket owns what, the standards own how
+
+The work source decides **what** gets delivered: its outcome, its acceptance criteria, and every **contract**, meaning anything outside the ticket depends on it (a public interface, a schema, a name other tickets use). Everything else a ticket names, such as which file a helper lives in, is a **route**, and a route yields to the repo's standards unless the ticket gives a reason for it. A ticket that contradicts an ADR or the glossary loses to the record and the conflict is listed for you.
+
+The glossary and ADRs are **records**: the code conforms to them. When a ticket files a record from its spec, `implement` copies the spec's text word for word, so the decision is written by the session that made it, not reconstructed from the diff.
 
 ## One review, clean handoff
 
@@ -36,7 +42,11 @@ Yes. A comment is how you change or clarify a ticket without rewriting it: a hum
 
 **Does it read the parent spec?**
 
-Yes, when the ticket belongs to one. The spec is context; the ticket is the work. Where they disagree the ticket wins, as the narrower and later decision, and the report names the conflict. A ticket with no findable parent proceeds on its own.
+Yes, when the ticket belongs to one. The spec is context; the ticket is the work. Where they disagree the ticket wins, as the narrower and later decision, and the report lists the conflict under open questions for a human. A ticket with no findable parent proceeds on its own.
+
+**Why did it put the code somewhere other than the ticket said?**
+
+The placement was a **route**, and the repo's standards won. The report names it under **Routes set aside**. Give a reason in the ticket when a placement matters, and it binds.
 
 ## It's working if
 
@@ -44,7 +54,9 @@ Yes, when the ticket belongs to one. The spec is context; the ticket is the work
 - A clarifying comment on the ticket shows up in what gets built.
 - Behaviour is built in red-green slices through public seams.
 - One Standards + Spec review is remediated before final verification.
-- The terminal reports `COMPLETE` or a concrete `BLOCKED` reason.
+- The terminal reports `COMPLETE`, or `BLOCKED` with its kind and a concrete reason.
+- Every call it made without you appears under open questions for a human, with what it chose and why.
+- An ADR or glossary entry it files reads exactly as the spec wrote it.
 - The completed working tree remains uncommitted.
 
 ## Where it fits

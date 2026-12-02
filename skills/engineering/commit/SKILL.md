@@ -9,7 +9,7 @@ Group working-tree changes into one or more commits, each with a tagged subject 
 
 ## Tags & message format
 
-Tags and message style are defined in the **Tags & message convention** section at the end of this file. If `setup-repo-skills` has been run, a per-repo override at `docs/agents/commit-tags.md` takes precedence over those defaults; use it when present.
+Tags and message style are defined in the **Tags & message convention** section at the end of this file. If `setup-repo-skills` has been run, a per-repo override at `docs/agents/commit-tags.md` supplies the tag strings and the subject template in place of the defaults; use it when present. The summary rules under **Message style** always apply.
 
 ## Modes
 
@@ -59,6 +59,6 @@ The canonical vocabulary and message style.
 
 ### Message style
 
-- **Subject:** `[Tag] imperative summary`, always imperative mood ("Add", "Fix", "Consolidate"), ≤ ~50 chars including the tag, no trailing period.
+- **Subject:** `[Tag] summary`, the summary always in imperative mood ("Add", "Fix", "Consolidate") with no trailing period. The summary is a title: A title names the outcome in plain words a reader who hasn't seen the code would follow, calling an existing domain concept by its glossary name when the repo keeps one. Code identifiers go in the body; ~50 characters is a soft limit.
 - **Body:** only when it adds _why_ the subject alone doesn't capture; 1–3 short lines on intent. Never enumerate file changes. Wrap ~72; blank line after subject.
 - **Trailer:** append a `Co-Authored-By:` trailer identifying the agent that authored the commit (Claude Code → `Co-Authored-By: Claude <noreply@anthropic.com>`; other harnesses use their own identities).

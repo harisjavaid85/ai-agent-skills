@@ -26,9 +26,11 @@ Check with the user that these seams match their expectations.
 
    - Ensure the fixed parent marker exists.
    - When a slug is supplied, run the uniqueness check; if the slug is already in use, stop and report the existing parent: creating and updating specs are separate operations. Otherwise create the lifecycle label idempotently.
-   - Publish the parent with the marker and, when supplied, the lifecycle label. Title a slugged parent `Spec: <slug>`; otherwise use a concise descriptive title.
+   - Publish the parent with the marker and, when supplied, the lifecycle label.
 
    On a tracker without lifecycle operations, publish the parent using its configured convention.
+
+   Title a slugged parent `Spec: <slug>`. Title any other parent by this rule: A title names the outcome in plain words a reader who hasn't seen the code would follow, calling an existing domain concept by its glossary name when the repo keeps one. Code identifiers go in the body; ~50 characters is a soft limit.
 
 <spec-template>
 
@@ -64,9 +66,53 @@ A list of implementation decisions that were made. This can include:
 - API contracts
 - Specific interactions
 
+A detail that deliberately departs from the repo's standards states its reason; without one, the implementer follows the standard.
+
 Do NOT include specific file paths or code snippets. They may end up being outdated very quickly.
 
 Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it within the relevant decision and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
+
+## Records
+
+Every record change the conversation agreed that is not yet in the repo: ADRs to add, amend, or remove, glossary terms to add, update, or remove. An addition or amendment is written out in full; a removal names what goes. This is the last point where the conversation's context exists, and the ticket that implements an entry files its text word for word. A glossary term already written to `CONTEXT.md` during the conversation needs no entry.
+
+An amendment replaces the whole ADR or glossary entry, so write it after reading the current file, as it reads afterwards. Number the entries, one kind per entry, each naming the path it changes (a new ADR names its `docs/adr/` directory):
+
+- **New ADR (`<adr directory>`): <title>**: the full ADR, in the format of [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md).
+- **Amended ADR (`<path to the ADR>`): <title>**: the whole ADR.
+- **Removed ADR (`<path to the ADR>`): <title>**: an ADR a new one replaces or that no longer holds.
+- **Glossary terms added (`<path to CONTEXT.md>`)**: each new entry, in the format of [CONTEXT-FORMAT.md](../domain-modeling/CONTEXT-FORMAT.md).
+- **Glossary terms updated (`<path to CONTEXT.md>`)**: each whole entry.
+- **Glossary terms removed (`<path to CONTEXT.md>`)**: the names of the removed terms.
+
+<records-example>
+
+### 1. New ADR (`docs/adr/`): Data integrity across app versions
+
+```md
+(the full ADR text)
+```
+
+### 2. Amended ADR (`docs/adr/0020-support-marks.md`): Support marks
+
+```md
+(the whole ADR as it reads afterwards)
+```
+
+### 3. Glossary terms added (`supabase/CONTEXT.md`)
+
+```md
+**Data revision**:
+A count of the changes to one versioned document, kept by the database for every writer.
+```
+
+### 4. Glossary terms removed (`CONTEXT.md`)
+
+- **Geometry hash**
+
+</records-example>
+
+Omit this section when the spec changes no record.
 
 ## Testing Decisions
 

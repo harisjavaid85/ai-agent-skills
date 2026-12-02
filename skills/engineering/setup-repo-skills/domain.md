@@ -13,6 +13,8 @@ When you learn or decide something durable, route it rather than leaving it in a
 - a **rule** for how the agent should work → operational policy (`AGENTS.md` / `CLAUDE.md`); you write it, sparingly, because it loads every session.
 - a **fact** about how the system behaves → step 2; you write it.
 
+Terms and decisions are **records**: the code conforms to them. A record changes only when a meaning or a decision changes, as the work item or the user directs, and every sentence in an ADR holds until its decision is reversed. A fact is a **description** of the code (step 2).
+
 **The boundaries are where classification goes wrong.** Each pair sits on one topic:
 
 - _Term vs fact._ "An **Invoice** is a request for payment sent to a customer after delivery" defines vocabulary → glossary. "An invoice renders its VAT line only if the customer's country is set before the PDF job runs; set it after and the total is silently wrong" → fact.
@@ -23,7 +25,7 @@ The cut most easily missed is fact vs rule, and it is **register**: a fact _desc
 
 ### 2. Where does a fact go, and does it earn its place?
 
-**The code is the source of truth.** A written fact is a **cache** of it: a copy worth keeping only when the lookup it saves is expensive. Both answers follow from one question.
+**The code is the source of truth for a description.** A written fact is a **cache** of the code: a copy worth keeping only when the lookup it saves is expensive. Both answers follow from one question.
 
 Find the fact's **arrival site**: the single declaration that every reader who needs this fact passes through, meaning the exported function, type, endpoint, or config key they land on.
 
@@ -32,7 +34,7 @@ Find the fact's **arrival site**: the single declaration that every reader who n
 
 Two readings of the same fact can differ, and the code decides which is right: where a facade gates every path to a behaviour, that facade is the arrival site, however many parts the behaviour spans; where the readers are handlers registered by convention with no shared declaration, there is nowhere to put it but `KNOWLEDGE.md`.
 
-When a written fact and the code disagree, the code is what is true, and the change that invalidated the fact updates it in the same pass, because nothing else revisits them.
+When a description and the code disagree, the code is what is true, and the change that invalidated the description updates it in the same pass, because nothing else revisits them. When the code and a record disagree, the record stands: report the contradiction rather than editing the record to match.
 
 `CLAUDE.md` loads into every session, so keep it small: stable, global policy only. `CONTEXT.md`, `KNOWLEDGE.md`, and ADRs are distributed beside the code they describe and read only when that area is touched, so prefer them by default; even a prescriptive rule that bites in just one area belongs in that area's docs, not the always-loaded file.
 
@@ -43,7 +45,7 @@ Whatever you add, state it as what **is currently true**, and note the addition 
 - **`CONTEXT-MAP.md`** at the repo root, if it exists: the entry point for a multi-context repo. It indexes one `CONTEXT.md` per context; from it, read the root `CONTEXT.md` (repo-wide carrier terms) and each per-context `CONTEXT.md` relevant to your topic.
 - **`CONTEXT.md`** at the repo root, when there is no `CONTEXT-MAP.md`: the single-context glossary.
 - **`KNOWLEDGE.md`**: durable, learned facts about how the system behaves. Read a context's `KNOWLEDGE.md` beside its `CONTEXT.md`, and the root `KNOWLEDGE.md` for system-wide facts.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in (in multi-context repos, also each context's own `docs/adr/` beside its `CONTEXT.md`). If your output contradicts one, surface it rather than silently overriding, e.g. _"Contradicts ADR-0007 (event-sourced orders), but worth reopening because…"_.
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in (in multi-context repos, also each context's own `docs/adr/` beside its `CONTEXT.md`). If your output contradicts one, surface it and leave the ADR as it stands, e.g. _"Contradicts ADR-0007 (event-sourced orders), but worth reopening because…"_.
 - **`.out-of-scope/`**: records of rejected feature requests. Check before proposing work that may have been declined before.
 
 If any of these don't exist, **proceed silently**. Don't flag their absence or suggest creating them upfront. They are created lazily: the glossary and ADRs by the producer skills (`/domain-modeling`, `/bootstrap-context`, `/grill-with-context`) as terms and decisions get resolved, and `KNOWLEDGE.md` as facts are learned.
@@ -72,7 +74,7 @@ multi-context:
 
 ## Glossary
 
-When your output names a domain concept (an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in the glossary (the relevant context's `CONTEXT.md`). Don't drift to synonyms the glossary explicitly avoids. If the concept you need isn't there yet, that's a signal: either you're inventing language the project doesn't use (reconsider), or there's a real gap (note it for `/grill-with-context`).
+When your output names a domain concept (an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in the glossary (the relevant context's `CONTEXT.md`). Don't drift to synonyms the glossary explicitly avoids. In a title or summary, a code identifier never stands in for a glossary term: `bill_pdf_job` in a title where the glossary says **Invoice** and lists _Bill_ under _Avoid_ drifts twice. If the concept you need isn't there yet, that's a signal: either you're inventing language the project doesn't use (reconsider), or there's a real gap (note it for `/grill-with-context`).
 
 ## Knowledge base
 
