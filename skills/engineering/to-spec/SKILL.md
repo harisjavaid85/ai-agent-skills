@@ -74,16 +74,16 @@ Exception: if a prototype produced a snippet that encodes a decision more precis
 
 ## Records
 
-Every record change the conversation agreed that is not yet in the repo: ADRs to add, amend, or remove, glossary terms to add, update, or remove. An addition or amendment is written out in full; a removal names what goes. This is the last point where the conversation's context exists, and the ticket that implements an entry files its text word for word. A glossary term already written to `CONTEXT.md` during the conversation needs no entry.
+Every record change the conversation agreed that is not yet in the repo: ADRs to add, amend, or remove, glossary terms to add, update, or remove. An addition or amendment is written out in full; a removal names what goes. This is the last point where the conversation's context exists, and the ticket that implements an entry files its text word for word. A glossary term already written to `GLOSSARY.md` during the conversation needs no entry.
 
 An amendment replaces the whole ADR or glossary entry, so write it after reading the current file, as it reads afterwards. Number the entries, one kind per entry, each naming the path it changes (a new ADR names its `docs/adr/` directory):
 
 - **New ADR (`<adr directory>`): <title>**: the full ADR, in the format of [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md).
 - **Amended ADR (`<path to the ADR>`): <title>**: the whole ADR.
 - **Removed ADR (`<path to the ADR>`): <title>**: an ADR a new one replaces or that no longer holds.
-- **Glossary terms added (`<path to CONTEXT.md>`)**: each new entry, in the format of [CONTEXT-FORMAT.md](../domain-modeling/CONTEXT-FORMAT.md).
-- **Glossary terms updated (`<path to CONTEXT.md>`)**: each whole entry.
-- **Glossary terms removed (`<path to CONTEXT.md>`)**: the names of the removed terms.
+- **Glossary terms added (`<path to GLOSSARY.md>`)**: each new entry, in the format of [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md).
+- **Glossary terms updated (`<path to GLOSSARY.md>`)**: each whole entry.
+- **Glossary terms removed (`<path to GLOSSARY.md>`)**: the names of the removed terms.
 
 <records-example>
 
@@ -99,14 +99,14 @@ An amendment replaces the whole ADR or glossary entry, so write it after reading
 (the whole ADR as it reads afterwards)
 ```
 
-### 3. Glossary terms added (`supabase/CONTEXT.md`)
+### 3. Glossary terms added (`supabase/GLOSSARY.md`)
 
 ```md
 **Data revision**:
 A count of the changes to one versioned document, kept by the database for every writer.
 ```
 
-### 4. Glossary terms removed (`CONTEXT.md`)
+### 4. Glossary terms removed (`GLOSSARY.md`)
 
 - **Geometry hash**
 

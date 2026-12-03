@@ -29,7 +29,7 @@ Read the current repo to understand its starting state. Don't assume:
 - Monorepo signals: a `pnpm-workspace.yaml`, a `workspaces` field in `package.json`, or a populated `packages/*` with its own `src/` (feeds the bootstrap-context nudge only, never a layout decision here).
 - `AGENTS.md` and `CLAUDE.md` at the root: does either exist? Do the agent-guide sections already exist, e.g. a `### Repo mode: <mode>` subsection under `## Operating mode`?
 - `.gitignore`: does it already ignore `.plans/`, `.handoffs/`, and `.overviews/`?
-- `CONTEXT.md` / `CONTEXT-MAP.md` at the root: present or absent? (For the bootstrap-context nudge, never to decide domain layout.)
+- `GLOSSARY.md` / `GLOSSARY-MAP.md` at the root: present or absent? (For the bootstrap-context nudge, never to decide domain layout.)
 - `docs/agents/`: does this skill's prior output already exist?
 - `package.json`: is this a JS/TS repo? (For the pre-commit nudge.)
 
@@ -209,7 +209,7 @@ _(Claude Code only)_ **Memory**: the harness surfaces this project's memory inde
 
 | What you have | Goes to |
 | --- | --- |
-| a term / domain concept | glossary: `CONTEXT.md` |
+| a term / domain concept | glossary: `GLOSSARY.md` |
 | a decision + its tradeoffs | an ADR in `docs/adr/`, format per `docs/agents/domain.md` |
 | a rule for how the agent should work | operational policy: this file |
 | a fact about how the system behaves | a comment at its **arrival site**: the one declaration every reader of the fact passes through |
@@ -280,7 +280,7 @@ Then write the `docs/agents/` files from the seed templates in this skill folder
 - [domain.md](./domain.md): the agent contract for reading and extending the domain docs and knowledge base, written as-is (no per-repo decision)
 - [coding-standards.md](./coding-standards.md): write as `docs/agents/coding-standards.md`; emit one binding block per detected language (guide, authoritative URL, enforcing linter, deviations, emphases) from Section F, and keep the complete _Catalog defaults_ table so a producing agent can add a language later
 
-## 5. Provision GitHub labels
+## 5. Provision tracker labels
 
 Only when Section B chose the GitHub tracker: if a GitHub remote exists and `gh auth status` succeeds, provision the five configured triage-role labels, the fixed issue category labels, and the fixed `kind:spec` marker. Use the confirmed mapped string as each triage label's name.
 
@@ -303,7 +303,9 @@ For each missing label, run:
 gh label create "<confirmed-label-name>" --description "<description>" --color "<color>"
 ```
 
-If any label cannot be listed or created, continue writing the local setup, then report the failed label provisioning and error in the finish summary. Otherwise report that all required GitHub labels exist. If the GitHub tracker wasn't chosen, skip provisioning. If it was chosen but GitHub is unavailable, skip provisioning and include the GitHub prerequisite warning in the finish summary.
+When Section B chose the GitLab tracker and `glab auth status` succeeds, create the five configured triage-role labels the project lacks with `glab label create`, using the same names, descriptions, and colors and the same rules: missing labels only, exact-name match, existing labels left as they are.
+
+If any label cannot be listed or created, continue writing the local setup, then report the failed label provisioning and error in the finish summary. Otherwise report that all required labels exist. If neither the GitHub nor the GitLab tracker was chosen, skip provisioning. If it was chosen but GitHub is unavailable, skip provisioning and include the GitHub prerequisite warning in the finish summary.
 
 ## 6. Finish
 
@@ -316,12 +318,9 @@ Suggest only the rows whose condition is met. Never run these yourself.
 | Condition from step 1                                                                                | Suggest                                                                               |
 | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | Running in Claude Code and `~/.claude/settings.json` is missing or lacks a `_setupClaudeCode` marker | `/setup-claude-code`: global security guardrails, counterpart to this repo setup     |
-| Neither `CONTEXT.md` nor `CONTEXT-MAP.md` at the repo root                                           | `/bootstrap-context`: captures domain language; safe to re-run this skill afterwards |
+| Neither `GLOSSARY.md` nor `GLOSSARY-MAP.md` at the repo root                                           | `/bootstrap-context`: captures domain language; safe to re-run this skill afterwards |
 | `package.json` present                                                                               | `/setup-pre-commit`: Husky + lint-staged pre-commit hooks                            |
 | A detected language's canonical linter (from its coding standard) is not configured in the repo      | Wiring that linter/formatter so the coding standard is machine-enforced               |
 
 Do not quote the conditions, marker names, or arrow syntax in your message, because those are internal.
 
----
-
-_Background: the structural-vs-semantic split between this skill and `bootstrap-context` is recorded in [ADR-0004](../../../.agents/adr/0004-semantic-vs-structural-authority-split.md)._

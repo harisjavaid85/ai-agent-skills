@@ -7,7 +7,7 @@ description: Test-driven development. Use when the user wants to build features 
 
 TDD is the red → green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle: consult them before and during the loop, not after.
 
-When exploring the codebase, read `CONTEXT.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
+When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
 
 ## What a good test is
 
@@ -19,7 +19,7 @@ See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking g
 
 A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
 
-**Resolve the seam before writing the test.** A public seam named by the work source or supplied by the caller is already agreed. Otherwise propose the narrowest existing public interface that observes the behaviour and confirm it with the user before the first test. You cannot test everything; one explicit seam keeps effort on the critical path instead of every edge case.
+**Resolve the seam before writing the test.** A public seam named by the work source or supplied by the caller is already agreed. Otherwise propose the narrowest existing public interface that observes the behaviour and confirm it with the user before the first test. Give each proposed seam a one-line note on what it catches and what it misses. You cannot test everything; one explicit seam keeps effort on the critical path instead of every edge case.
 
 When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
 

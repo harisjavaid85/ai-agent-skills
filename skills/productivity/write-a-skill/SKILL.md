@@ -50,7 +50,7 @@ Only edit after the user confirms.
 Scan the existing skills first:
 
 - **Overlap**: does a skill already cover this? ("`triage` already classifies issues, so is this new skill actually distinct?") If it overlaps, raise it before creating a redundant skill.
-- **Vocabulary collision**: does the new skill reuse a term that the repo's `CONTEXT.md` already defines differently? Reconcile the term before writing.
+- **Vocabulary collision**: does the new skill reuse a term that the repo's `GLOSSARY.md` already defines differently? Reconcile the term before writing.
 
 ### 3. Draft
 

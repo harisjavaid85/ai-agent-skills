@@ -11,7 +11,7 @@ Implement exactly one work item from an explicit source. An issue, path, or sett
 
 Use the source named by the invocation:
 
-- An issue URL or number means that exact issue. Fetch it through the repository's documented issue-tracker workflow.
+- An issue URL or number means that exact issue. Fetch it through the repository's documented issue-tracker workflow and state its title before starting.
 - A path means that exact local plan, spec, or ticket.
 - No argument means the settled current conversation.
 - Use more than one source only when the user explicitly asks to combine them. In that case, later explicit user instructions override conflicts; incidental conversation does not expand scope.
@@ -74,7 +74,7 @@ After remediation, re-read every line of prose the change wrote, from the files 
 - A code comment against the binding guidance from step 2: cut each one it would not have earned.
 - A doc against the format its repository guidance sets.
 - A record filed from the Records section against its entry, word for word.
-- Any other record change the work item authorizes against [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md) or [CONTEXT-FORMAT.md](../domain-modeling/CONTEXT-FORMAT.md), every ADR sentence against the reversal test.
+- Any other record change the work item authorizes against [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md) or [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md), every ADR sentence against the reversal test.
 
 Then run the verification required by the repository's instructions, or the existing project scripts selected in step 3.
 

@@ -64,7 +64,7 @@ The placement was a **route**, and the repo's standards won. The report names it
 `implement` is the autonomous build-and-review step in the main chain:
 
 ```txt
-grill-with-context → to-spec → to-tickets → implement → commit → open-pr
+grill-with-context → to-spec → to-tickets → implement → commit → open-pr → retro
 ```
 
 Its upstream neighbour is [to-tickets](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/to-tickets.md), which produces one tracer-bullet ticket per invocation; internally it drives [tdd](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/tdd.md) and [code-review](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/code-review.md). [Ask-author](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/ask-author.md) routes the wider system.

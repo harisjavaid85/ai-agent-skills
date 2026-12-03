@@ -8,7 +8,7 @@ When you learn or decide something durable, route it rather than leaving it in a
 
 ### 1. What kind of thing is it?
 
-- a **term**, a word for a domain concept → the glossary (`CONTEXT.md`); you write it, in the format the `/domain-modeling` skill carries in its `CONTEXT-FORMAT.md`.
+- a **term**, a word for a domain concept → the glossary (`GLOSSARY.md`); you write it, in the format the `/domain-modeling` skill carries in its `GLOSSARY-FORMAT.md`.
 - a **decision** taken among real alternatives, and its tradeoffs → an ADR (`docs/adr/`); you write it, in the format the `/domain-modeling` skill carries in its `ADR-FORMAT.md`.
 - a **rule** for how the agent should work → operational policy (`AGENTS.md` / `CLAUDE.md`); you write it, sparingly, because it loads every session.
 - a **fact** about how the system behaves → step 2; you write it.
@@ -36,62 +36,62 @@ Two readings of the same fact can differ, and the code decides which is right: w
 
 When a description and the code disagree, the code is what is true, and the change that invalidated the description updates it in the same pass, because nothing else revisits them. When the code and a record disagree, the record stands: report the contradiction rather than editing the record to match.
 
-`CLAUDE.md` loads into every session, so keep it small: stable, global policy only. `CONTEXT.md`, `KNOWLEDGE.md`, and ADRs are distributed beside the code they describe and read only when that area is touched, so prefer them by default; even a prescriptive rule that bites in just one area belongs in that area's docs, not the always-loaded file.
+`CLAUDE.md` loads into every session, so keep it small: stable, global policy only. `GLOSSARY.md`, `KNOWLEDGE.md`, and ADRs are distributed beside the code they describe and read only when that area is touched, so prefer them by default; even a prescriptive rule that bites in just one area belongs in that area's docs, not the always-loaded file.
 
 Whatever you add, state it as what **is currently true**, and note the addition in your summary so a human can review it.
 
 ## Before exploring, read these
 
-- **`CONTEXT-MAP.md`** at the repo root, if it exists: the entry point for a multi-context repo. It indexes one `CONTEXT.md` per context; from it, read the root `CONTEXT.md` (repo-wide carrier terms) and each per-context `CONTEXT.md` relevant to your topic.
-- **`CONTEXT.md`** at the repo root, when there is no `CONTEXT-MAP.md`: the single-context glossary.
-- **`KNOWLEDGE.md`**: durable, learned facts about how the system behaves. Read a context's `KNOWLEDGE.md` beside its `CONTEXT.md`, and the root `KNOWLEDGE.md` for system-wide facts.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in (in multi-context repos, also each context's own `docs/adr/` beside its `CONTEXT.md`). If your output contradicts one, surface it and leave the ADR as it stands, e.g. _"Contradicts ADR-0007 (event-sourced orders), but worth reopening because…"_.
+- **`GLOSSARY-MAP.md`** at the repo root, if it exists: the entry point for a multi-context repo. It indexes one `GLOSSARY.md` per context; from it, read the root `GLOSSARY.md` (repo-wide carrier terms) and each per-context `GLOSSARY.md` relevant to your topic.
+- **`GLOSSARY.md`** at the repo root, when there is no `GLOSSARY-MAP.md`: the single-context glossary.
+- **`KNOWLEDGE.md`**: durable, learned facts about how the system behaves. Read a context's `KNOWLEDGE.md` beside its `GLOSSARY.md`, and the root `KNOWLEDGE.md` for system-wide facts.
+- **`docs/adr/`**: read ADRs that touch the area you're about to work in (in multi-context repos, also each context's own `docs/adr/` beside its `GLOSSARY.md`). If your output contradicts one, surface it and leave the ADR as it stands, e.g. _"Contradicts ADR-0007 (event-sourced orders), but worth reopening because…"_.
 - **`.out-of-scope/`**: records of rejected feature requests. Check before proposing work that may have been declined before.
 
 If any of these don't exist, **proceed silently**. Don't flag their absence or suggest creating them upfront. They are created lazily: the glossary and ADRs by the producer skills (`/domain-modeling`, `/bootstrap-context`, `/grill-with-context`) as terms and decisions get resolved, and `KNOWLEDGE.md` as facts are learned.
 
-Layout is self-describing on disk: a root `CONTEXT-MAP.md` means multi-context (a root `CONTEXT.md` may still exist alongside it for repo-wide carrier terms); a root `CONTEXT.md` with no map means single-context. (Canonical layout also in the `/domain-modeling` skill's `CONTEXT-FORMAT.md`.)
+Layout is self-describing on disk: a root `GLOSSARY-MAP.md` means multi-context (a root `GLOSSARY.md` may still exist alongside it for repo-wide carrier terms); a root `GLOSSARY.md` with no map means single-context. (Canonical layout also in the `/domain-modeling` skill's `GLOSSARY-FORMAT.md`.)
 
 ```
 single-context:
 /
-├── CONTEXT.md
+├── GLOSSARY.md
 ├── KNOWLEDGE.md              ← learned facts
 ├── docs/adr/
 └── <code>/                   ← wherever this repo keeps its code
 
 multi-context:
 /
-├── CONTEXT-MAP.md
-├── CONTEXT.md                ← repo-wide carrier vocabulary
+├── GLOSSARY-MAP.md
+├── GLOSSARY.md                ← repo-wide carrier vocabulary
 ├── KNOWLEDGE.md              ← system-wide learned facts
 ├── docs/adr/                 ← system-wide decisions
 └── <context dir>/            ← wherever each context's code lives
-    ├── CONTEXT.md
+    ├── GLOSSARY.md
     ├── KNOWLEDGE.md          ← context-specific facts
     └── docs/adr/             ← context-scoped decisions
 ```
 
 ## Glossary
 
-When your output names a domain concept (an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in the glossary (the relevant context's `CONTEXT.md`). Don't drift to synonyms the glossary explicitly avoids. In a title or summary, a code identifier never stands in for a glossary term: `bill_pdf_job` in a title where the glossary says **Invoice** and lists _Bill_ under _Avoid_ drifts twice. If the concept you need isn't there yet, that's a signal: either you're inventing language the project doesn't use (reconsider), or there's a real gap (note it for `/grill-with-context`).
+When your output names a domain concept (an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in the glossary (the relevant context's `GLOSSARY.md`). Don't drift to synonyms the glossary explicitly avoids. In a title or summary, a code identifier never stands in for a glossary term: `bill_pdf_job` in a title where the glossary says **Invoice** and lists _Bill_ under _Avoid_ drifts twice. If the concept you need isn't there yet, that's a signal: either you're inventing language the project doesn't use (reconsider), or there's a real gap (note it for `/grill-with-context`).
 
 ## Knowledge base
 
-A `KNOWLEDGE.md` holds durable, learned facts about how the system behaves: the gotchas and non-obvious invariants that have no arrival site to sit on. Each file is the behavioral companion to a `CONTEXT.md`, created lazily: the first fact makes the file.
+A `KNOWLEDGE.md` holds durable, learned facts about how the system behaves: the gotchas and non-obvious invariants that have no arrival site to sit on. Each file is the behavioral companion to a `GLOSSARY.md`, created lazily: the first fact makes the file.
 
 **Where it goes: the nearest common home.**
 
-A fact goes in the `KNOWLEDGE.md` beside the nearest ancestor `CONTEXT.md` that covers everything the fact touches: that context's own when it stays inside one context, the root's when it spans several.
+A fact goes in the `KNOWLEDGE.md` beside the nearest ancestor `GLOSSARY.md` that covers everything the fact touches: that context's own when it stays inside one context, the root's when it spans several.
 
-`CONTEXT-MAP.md` already routes to every context, so no separate index is needed. A context whose facts all have arrival sites in code never grows a `KNOWLEDGE.md`, which is the file working as intended.
+`GLOSSARY-MAP.md` already routes to every context, so no separate index is needed. A context whose facts all have arrival sites in code never grows a `KNOWLEDGE.md`, which is the file working as intended.
 
-**Format.** Mirror `CONTEXT.md`: a headed file whose entries are the facts. No frontmatter.
+**Format.** Mirror `GLOSSARY.md`: a headed file whose entries are the facts. No frontmatter.
 
 ```markdown
 # <Area> Knowledge
 
-Durable facts about how <area> behaves. Vocabulary is in [`CONTEXT.md`](CONTEXT.md).
+Durable facts about how <area> behaves. Vocabulary is in [`GLOSSARY.md`](GLOSSARY.md).
 
 **<Short fact title>**:
 <The fact, stated as what is true. Link the code, ADR, or glossary term it concerns.>

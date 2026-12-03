@@ -31,7 +31,7 @@ Refactoring only happens once the suite is green; never while red.
 `tdd` is the red-green loop the main build chain runs to write code:
 
 ```txt
-grill-with-context → to-spec → to-tickets → implement → commit → open-pr
+grill-with-context → to-spec → to-tickets → implement → commit → open-pr → retro
 ```
 
 [implement](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/implement.md) is the chain's build step, and it drives `tdd` internally to build each ticket test-first before running [code-review](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/code-review.md), so `tdd` is the engine inside that step rather than a step of its own. You can also reach for it directly, whenever there's a concrete behaviour to build without a full spec. Its other neighbour is [codebase-design](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/codebase-design.md), which it leans on to find deep-module seams worth testing at. When you're unsure which skill or flow fits, [ask-author](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/ask-author.md) routes you.

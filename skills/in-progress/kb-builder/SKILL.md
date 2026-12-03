@@ -12,7 +12,7 @@ Takes sources (URL, path, pasted text), already-registered keys, or a mix, optio
 
 [reference/](./reference/) holds this family's shared contracts: [registry.md](./reference/registry.md) (which KB to operate on), [distillation.md](./reference/distillation.md) (what a note may say), [citation.md](./reference/citation.md) (how a claim cites its source).
 
-**Steps 2 to 5 run in subagents**, dispatched with the Agent tool: each returns its report to this orchestrator instead of ending the run. Pass each dispatch the KB root, the sources or keys, the scope its step names, and a link to the contracts, and **nothing else**, except a reopen the user confirmed in step 2, and the user's must-take, verbatim, to step 3 only.
+**Steps 2 to 5 run in subagents**, dispatched with the Agent tool, each started with a fresh context window: each returns its report to this orchestrator instead of ending the run. Pass each dispatch the KB root, the sources or keys, the scope its step names, and a link to the contracts, and **nothing else**, except a reopen the user confirmed in step 2, and the user's must-take, verbatim, to step 3 only.
 
 **Snapshots.** This orchestrator takes each snapshot its steps name, with [kb_changes.py](../kb-verify/scripts/kb_changes.py): `python3 <kb-verify>/scripts/kb_changes.py snapshot "<kb-root>"` prints the ID of a snapshot of the KB's `knowledge/` as on disk, uncommitted changes included.
 

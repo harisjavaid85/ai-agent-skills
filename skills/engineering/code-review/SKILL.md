@@ -8,7 +8,7 @@ Two-axis review of the complete change set between the current working tree and 
 - **Standards**: does each changed file conform to this repo's documented standard for its kind: code, ADR, glossary, commit subject?
 - **Spec**: does the change set faithfully implement the originating issue / spec?
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings.
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
 
 The issue tracker should have been provided to you. If `docs/agents/issue-tracker.md` is missing, tell the user to run `/setup-repo-skills`.
 
@@ -45,10 +45,10 @@ A caller-supplied source is authoritative; do not replace or expand it through d
 
 ### 3. Identify the standards sources
 
-Start from the repo's agent guide (`AGENTS.md` or `CLAUDE.md`) and follow every standards pointer it carries, since the guide names where this repo keeps them. Add anything else that documents how code or docs should be written, such as a `CONTRIBUTING.md` the guide doesn't mention. Hold each changed file to the repo's standards for its kind, and to these formats besides:
+Start from the repo's agent guide (`AGENTS.md` or `CLAUDE.md`) and follow every standards pointer it carries, since the guide names where this repo keeps them. Add anything else that documents how code or docs should be written; when `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list, whether or not the guide mentions it. Hold each changed file to the repo's standards for its kind, and to these formats besides:
 
 - **An ADR**: [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md), including its reversal test.
-- **A glossary (`CONTEXT.md`)**: [CONTEXT-FORMAT.md](../domain-modeling/CONTEXT-FORMAT.md).
+- **A glossary (`GLOSSARY.md`)**: [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md).
 - **Commit subjects in the commit list**: the summary rules under **Message style** in [the commit skill](../commit/SKILL.md).
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below for code: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
@@ -73,12 +73,12 @@ Each smell reads *what it is* → *how to fix*; match it against the change set:
 
 ### 4. Spawn both sub-agents in parallel
 
-Send a single message with two `Agent` tool calls. Use the `general-purpose` subagent for both. Give both sub-agents the tracked-diff command, commit list, complete untracked-file list, and exclusions; tell them to inspect each included untracked file in full.
+Send a single message with two `Agent` tool calls, in the foreground, and aggregate the reports they return. Use the `general-purpose` subagent for both. Give both sub-agents the tracked-diff command, commit list, complete untracked-file list, and exclusions; tell them to inspect each included untracked file in full.
 
 **Standards sub-agent prompt** should include:
 
 - The change-set commands and commit list.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it). Paste each format from step 3 in full too, but only when the change set touches its kind: `ADR-FORMAT.md` for an ADR, `CONTEXT-FORMAT.md` for a glossary, the commit skill's subject rules when the commit list is non-empty.
+- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it). Paste each format from step 3 in full too, but only when the change set touches its kind: `ADR-FORMAT.md` for an ADR, `GLOSSARY-FORMAT.md` for a glossary, the commit skill's subject rules when the commit list is non-empty.
 - The brief: "Report, per file/hunk where relevant, (a) every place the change set violates a documented standard or format for its kind: cite the standard (file + the rule); and (b) any baseline smell you spot in code: name it and quote the change. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
 
 **Spec sub-agent prompt** should include:

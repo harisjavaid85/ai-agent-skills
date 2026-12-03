@@ -39,7 +39,7 @@ Every changed file is held to the standard for its kind, prose included. An ADR 
 `code-review` is the review engine inside `implement` in the main build chain:
 
 ```txt
-grill-with-context → to-spec → to-tickets → implement → commit → open-pr
+grill-with-context → to-spec → to-tickets → implement → commit → open-pr → retro
 ```
 
 Its closest neighbour is [implement](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/implement.md), which drives the build, runs this review once, fixes valid findings, and leaves the working tree for a separate commit. Reach for `code-review` directly to review a branch, PR, or uncommitted work against a fixed point; upstream, the spec it checks against is produced by [to-spec](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/to-spec.md) and [to-tickets](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/to-tickets.md). When you're unsure which skill or flow fits, [ask-author](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/ask-author.md) routes you.

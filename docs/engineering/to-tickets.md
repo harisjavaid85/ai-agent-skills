@@ -19,7 +19,7 @@ Reach for it once you have an agreed plan or a written spec and you want it spli
 The blocking edges are the whole point. They make one set of tickets read two ways, depending on the tracker:
 
 - **Local files** → one file per ticket under `.scratch/<feature>/issues/`, numbered blockers-first, the edges written as text. You work them top-to-bottom, by hand, staying in the loop.
-- **A real tracker (GitHub, Linear)** → one issue per ticket, the edges as native blocking links (or sub-issues). Any ticket whose blockers are all done is on the **frontier** and can be grabbed, so several agents can run at once.
+- **A real tracker (GitHub, Linear)** → one issue per ticket, the edges as native blocking links. Tickets cut from an existing issue, such as a published spec, become its sub-issues. Any ticket whose blockers are all done is on the **frontier** and can be grabbed, so several agents can run at once.
 
 The edges live in the ticket regardless of medium; the medium only decides whether anything acts on them in parallel. `to-tickets` produces the artifact; how you run it (sequential by hand, or a parallel fleet) is up to you.
 
@@ -53,7 +53,7 @@ So the record lands once, from the earliest ticket that implements it, and every
 `to-tickets` is a step in the main build chain:
 
 ```txt
-grill-with-context → to-spec → to-tickets → implement → commit → open-pr
+grill-with-context → to-spec → to-tickets → implement → commit → open-pr → retro
 ```
 
 It sits between [to-spec](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/to-spec.md), which hands it a settled spec with user stories to slice against, and [implement](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/implement.md), which builds each ticket, driving [tdd](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/tdd.md) internally to write the tests test-first, before its [code-review](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/code-review.md) pass. Work the frontier one ticket per fresh context, clearing between them. When you're unsure which skill or flow fits, [ask-author](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/ask-author.md) routes you.
