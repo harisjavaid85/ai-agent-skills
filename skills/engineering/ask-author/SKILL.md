@@ -94,7 +94,7 @@ Off the main flow entirely.
 - **`/teach`**: learn a concept over multiple sessions, using the current directory as a stateful workspace.
 - **`/writing-for-agents`** is the reference for writing documents agents consume: skills, AGENTS.md, pointed-at docs. It holds the vocabulary `/write-a-skill` applies. Reference, not a session.
 - **`/write-a-skill`** turns settled requirements into a new skill, or updates an existing one. It refuses to interview you itself, so grill the scope first.
-- **`/bootstrap-context`** establishes the repo's `GLOSSARY.md` glossary in one batched pass, or audits it for drift later. The counterpart to `/domain-modeling`'s inline mode: batch versus as-you-go.
+- **`/bootstrap-glossary`** establishes the repo's `GLOSSARY.md` glossary in one batched pass, or audits it for drift later. The counterpart to `/domain-modeling`'s inline mode: batch versus as-you-go.
 - **`/commit`** groups working-tree changes into logical commits with tagged subjects (`[Feature] Add parser`), following the repo's tag vocabulary. It proposes a plan first and commits on approval.
 - **`/open-pr`** pushes the current branch and opens or updates its GitHub PR in a standard format. The public tail of the main flow, after the work is built and committed.
 - **`/cross-check`** gets an independent second opinion on a plan, design, or implementation: the Requester's artifact reviewed by an independent Reviewer of a chosen harness, model, and effort, with a local audit record.

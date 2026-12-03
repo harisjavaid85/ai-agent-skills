@@ -1,12 +1,12 @@
 ## What it does
 
-`bootstrap-context` builds, or refreshes, a repo's domain-language glossary (`GLOSSARY.md`, plus a `GLOSSARY-MAP.md` in multi-context repos) in one dedicated, batched pass. It surveys the repo, interviews you briefly, and writes the glossary in the canonical format.
+`bootstrap-glossary` builds, or refreshes, a repo's domain-language glossary (`GLOSSARY.md`, plus a `GLOSSARY-MAP.md` in multi-context repos) in one dedicated, batched pass. It surveys the repo, interviews you briefly, and writes the glossary in the canonical format.
 
 Its defining constraint is the mode: this is the **batched** counterpart to inline term-sharpening. It exists for the two moments a repo needs the whole glossary at once (first establishment, and a periodic drift audit) rather than for capturing terms one at a time as design work happens.
 
 ## When to reach for it
 
-You invoke this by typing `/bootstrap-context`, and the agent won't reach for it on its own.
+You invoke this by typing `/bootstrap-glossary`, and the agent won't reach for it on its own.
 
 Reach for it when a repo has no `GLOSSARY.md` yet, or when an existing one has drifted: terms referencing dead code, modules with their own jargon and no glossary entry. For sharpening a single term mid-conversation, that's [domain-modeling](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/domain-modeling.md), usually driven for you by [grill-with-context](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/grill-with-context.md).
 

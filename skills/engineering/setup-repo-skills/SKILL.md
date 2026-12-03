@@ -26,10 +26,10 @@ Read the current repo to understand its starting state. Don't assume:
 - `gh auth status`: is the GitHub CLI available and authenticated? (Detection only until label provisioning.)
 - Is the `triage` skill installed? (Gates Section C; an uninstalled skill needs no labels.)
 - `.scratch/`: is a local-markdown issue-tracker convention already in use?
-- Monorepo signals: a `pnpm-workspace.yaml`, a `workspaces` field in `package.json`, or a populated `packages/*` with its own `src/` (feeds the bootstrap-context nudge only, never a layout decision here).
+- Monorepo signals: a `pnpm-workspace.yaml`, a `workspaces` field in `package.json`, or a populated `packages/*` with its own `src/` (feeds the bootstrap-glossary nudge only, never a layout decision here).
 - `AGENTS.md` and `CLAUDE.md` at the root: does either exist? Do the agent-guide sections already exist, e.g. a `### Repo mode: <mode>` subsection under `## Operating mode`?
 - `.gitignore`: does it already ignore `.plans/`, `.handoffs/`, and `.overviews/`?
-- `GLOSSARY.md` / `GLOSSARY-MAP.md` at the root: present or absent? (For the bootstrap-context nudge, never to decide domain layout.)
+- `GLOSSARY.md` / `GLOSSARY-MAP.md` at the root: present or absent? (For the bootstrap-glossary nudge, never to decide domain layout.)
 - `docs/agents/`: does this skill's prior output already exist?
 - `package.json`: is this a JS/TS repo? (For the pre-commit nudge.)
 
@@ -318,7 +318,7 @@ Suggest only the rows whose condition is met. Never run these yourself.
 | Condition from step 1                                                                                | Suggest                                                                               |
 | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | Running in Claude Code and `~/.claude/settings.json` is missing or lacks a `_setupClaudeCode` marker | `/setup-claude-code`: global security guardrails, counterpart to this repo setup     |
-| Neither `GLOSSARY.md` nor `GLOSSARY-MAP.md` at the repo root                                           | `/bootstrap-context`: captures domain language; safe to re-run this skill afterwards |
+| Neither `GLOSSARY.md` nor `GLOSSARY-MAP.md` at the repo root                                           | `/bootstrap-glossary`: captures domain language; safe to re-run this skill afterwards |
 | `package.json` present                                                                               | `/setup-pre-commit`: Husky + lint-staged pre-commit hooks                            |
 | A detected language's canonical linter (from its coding standard) is not configured in the repo      | Wiring that linter/formatter so the coding standard is machine-enforced               |
 

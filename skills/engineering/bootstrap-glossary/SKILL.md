@@ -1,6 +1,6 @@
 ---
-name: bootstrap-context
-description: Create or refresh a repository's domain-language glossary and context map in a single batched pass. Use when establishing the project's canonical terminology for the first time, or auditing it for drift, not for inline term-sharpening during design work.
+name: bootstrap-glossary
+description: Create or refresh a repository's domain-language glossary and glossary map in a single batched pass. Use when establishing the project's canonical terminology for the first time, or auditing it for drift, not for inline term-sharpening during design work.
 disable-model-invocation: true
 ---
 
@@ -13,7 +13,7 @@ This is the **batched** mode of domain modeling: run once to establish `GLOSSARY
 ## Terminology used in this skill
 
 - **single-context** (one `GLOSSARY.md` at root) / **multi-context** (`GLOSSARY-MAP.md` at root + per-folder `GLOSSARY.md`).
-- **bootstrap mode** / **update mode**; branched on whether any context files already exist.
+- **bootstrap mode** / **update mode**; branched on whether any glossary files already exist.
 
 ## Workflow
 
@@ -27,7 +27,7 @@ Read enough to know what already exists:
 - `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`.
 - Any existing `GLOSSARY.md` / `GLOSSARY-MAP.md` / per-folder `GLOSSARY.md`.
 
-If no context files exist → **bootstrap mode**.
+If no glossary files exist → **bootstrap mode**.
 If any exist → **update mode**: diff against current repo state and list:
 
 - **Missing**: modules with their own terminology but no per-folder `GLOSSARY.md`; terms used in recent code/README files but absent from the glossary.

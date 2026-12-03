@@ -13,7 +13,7 @@ You invoke this by typing `/summarize`, and the agent won't reach for it on its 
 | You have one source in hand and want its substance fast | `/summarize` |
 | You have a question and don't know which sources answer it | [research](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/research.md) |
 | You want the current conversation condensed for another agent | [handoff](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/productivity/handoff.md) |
-| You want to understand a codebase | [bootstrap-context](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/bootstrap-context.md) |
+| You want to understand a codebase | [bootstrap-glossary](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/bootstrap-glossary.md) |
 
 It takes a URL, a PDF, a local text or Markdown or Word document, or text you paste in. One source per overview: hand it three URLs and you get three overviews, not a merged one.
 

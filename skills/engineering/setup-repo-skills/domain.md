@@ -48,7 +48,7 @@ Whatever you add, state it as what **is currently true**, and note the addition 
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in (in multi-context repos, also each context's own `docs/adr/` beside its `GLOSSARY.md`). If your output contradicts one, surface it and leave the ADR as it stands, e.g. _"Contradicts ADR-0007 (event-sourced orders), but worth reopening because…"_.
 - **`.out-of-scope/`**: records of rejected feature requests. Check before proposing work that may have been declined before.
 
-If any of these don't exist, **proceed silently**. Don't flag their absence or suggest creating them upfront. They are created lazily: the glossary and ADRs by the producer skills (`/domain-modeling`, `/bootstrap-context`, `/grill-with-context`) as terms and decisions get resolved, and `KNOWLEDGE.md` as facts are learned.
+If any of these don't exist, **proceed silently**. Don't flag their absence or suggest creating them upfront. They are created lazily: the glossary and ADRs by the producer skills (`/domain-modeling`, `/bootstrap-glossary`, `/grill-with-context`) as terms and decisions get resolved, and `KNOWLEDGE.md` as facts are learned.
 
 Layout is self-describing on disk: a root `GLOSSARY-MAP.md` means multi-context (a root `GLOSSARY.md` may still exist alongside it for repo-wide carrier terms); a root `GLOSSARY.md` with no map means single-context. (Canonical layout also in the `/domain-modeling` skill's `GLOSSARY-FORMAT.md`.)
 

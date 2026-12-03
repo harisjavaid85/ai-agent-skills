@@ -111,7 +111,7 @@ upstream's edits to the parts it does not touch.
 
 ### Fork-only skills
 
-`commit`, `open-pr`, `cross-check`, `setup-claude-code`, `write-a-skill`, `bootstrap-context`,
+`commit`, `open-pr`, `cross-check`, `setup-claude-code`, `write-a-skill`, `bootstrap-glossary`,
 `setup-repo-skills`, and `summarize` in the promoted buckets; `to-done`, `merge`, and the `kb-*`
 family in `in-progress/`. Upstream has none of them, so they conflict only where rename detection
 pairs one of their files with an upstream file; otherwise what can break is a dependency on an
@@ -122,12 +122,12 @@ upstream file:
   `agents/openai.yaml`, `issue-tracker-gitlab.md`, and `issue-tracker-local.md` with
   `setup-repo-skills`' files, and its `SKILL.md`, `domain.md`, and `triage-labels.md` with the
   deprecated copy. Wherever an upstream edit lands, port it to `setup-repo-skills` by hand, except two: its section that
-  decides single- versus multi-context layout (`bootstrap-context` owns that, per ADR-1004), and its
+  decides single- versus multi-context layout (`bootstrap-glossary` owns that, per ADR-1004), and its
   `gh api --method POST` wayfinding commands, which stay `gh issue` flags because `setup-claude-code`'s
   hook denies the former.
 - **`write-a-skill`** *(function)* uses `writing-for-agents`' terms and defers to its two files. When
   upstream renames those terms or files, follow.
-- **`bootstrap-context`** *(function)* links the formats in `domain-modeling/`. When upstream moves or
+- **`bootstrap-glossary`** *(function)* links the formats in `domain-modeling/`. When upstream moves or
   renames them, repoint.
 - **`to-done`** *(function)* depends on `implement`'s report sections and `BLOCKED` kinds, and on the
   runtime dependencies in `package.json`.
