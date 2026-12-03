@@ -64,7 +64,7 @@ in `SKILL.md` frontmatter are quoted YAML scalars when they contain a colon.
 | `skills/engineering/domain-modeling/**`, `skills/engineering/setup-repo-skills/domain.md` | hand-merge | KNOWLEDGE.md; Records, titles and review precedence |
 | `skills/engineering/ask-author/**` | hand-merge | Renamed skills |
 | `skills/engineering/setup-matt-pocock-skills/**`, wherever rename detection lands it | port by hand into `setup-repo-skills`, or drop | Fork-only skills |
-| Fork-only paths: fork-only skills (except `setup-repo-skills/domain.md`) and their docs pages, ADRs 0003 onward, the fork's unreleased changesets, `.claude/settings.json`, `tests/**`, `FORK.md` | take ours | Fork-only skills; Repo furniture |
+| Fork-only paths: fork-only skills (except `setup-repo-skills/domain.md`) and their docs pages, fork ADRs (1003 onward), the fork's unreleased changesets, `.claude/settings.json`, `tests/**`, `FORK.md` | take ours | Fork-only skills; Repo furniture |
 | `skills/**` (all other upstream skills) | take theirs | Renamed skills |
 | `skills/*/README.md` | hand-merge | Repo furniture |
 | `docs/**` (pages of skills whose behaviour diverges) | hand-merge | Repo furniture |
@@ -122,7 +122,7 @@ upstream file:
   `agents/openai.yaml`, `issue-tracker-gitlab.md`, and `issue-tracker-local.md` with
   `setup-repo-skills`' files, and its `SKILL.md`, `domain.md`, and `triage-labels.md` with the
   deprecated copy. Wherever an upstream edit lands, port it to `setup-repo-skills` by hand, except two: its section that
-  decides single- versus multi-context layout (`bootstrap-context` owns that, per ADR-0004), and its
+  decides single- versus multi-context layout (`bootstrap-context` owns that, per ADR-1004), and its
   `gh api --method POST` wayfinding commands, which stay `gh issue` flags because `setup-claude-code`'s
   hook denies the former.
 - **`write-a-skill`** *(function)* uses `writing-for-agents`' terms and defers to its two files. When
@@ -211,7 +211,7 @@ The title line, one sentence starting "A title names the outcome", is byte-ident
   `mattpocock-skills` to `ai-agent-skills`, or `changeset status` fails. Follow upstream's delete of
   a released changeset.
 - **`.agents/adr/` and `.out-of-scope/`** *(correctness)*. Re-apply `setup-repo-skills` in ADR 0001 and
-  two out-of-scope notes. ADRs 0003 to 0006 are fork-only.
+  two out-of-scope notes. ADRs 1003 to 1006 are fork-only. They were 0003 to 0006 until the `fe3b143` sync; older commits, PRs, and changesets cite the old numbers. Fork ADRs number from 1003 up, so upstream's never clash.
 - **`scripts/link-skills.sh`** *(function)*. Upstream's base with fork enhancements that sit outside
   the conflict hunks, so taking theirs drops them silently. Tested by `tests/link-skills.sh`.
 - **`.gitignore`** *(function)*. A superset of upstream's; each line that goes missing starts
