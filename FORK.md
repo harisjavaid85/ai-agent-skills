@@ -37,11 +37,13 @@ to keep.
 ## Merging with upstream
 
 This fork (`harisjavaid85/ai-agent-skills`) tracks `mattpocock/skills` as the `upstream` remote.
-Last synced at upstream `885e2ca` (merge `b85fa61`): this file describes the fork against that
-commit, and `git diff 885e2ca main` is the fork's side of the next merge.
+Last synced at upstream `fe3b143` (merge `614b566`): this file describes the fork against that
+commit, and `git diff fe3b143 main` is the fork's side of the next merge.
 
-1. `git fetch upstream`, then merge `upstream/main` on a throwaway branch first. The conflict list is
-   the survey; read it before resolving anything.
+1. `git fetch upstream --tags`, then merge upstream's latest release tag
+   (`git tag --merged upstream/main --sort=-v:refname | head -1`), never untagged `upstream/main`:
+   a release has a CHANGELOG entry and a version the fork's `package.json` can match. Merge on a
+   throwaway branch first. The conflict list is the survey; read it before resolving anything.
 2. Resolve by the table below. Where it says take theirs, take the **whole file**, then re-apply the
    fork's names and links; `git checkout --theirs` discards fork edits living outside the conflict
    hunks, which is right for prose and wrong for a file we actively maintain.
@@ -49,7 +51,7 @@ commit, and `git diff 885e2ca main` is the fork's side of the next merge.
    conflict marker at all, and rename detection can land an upstream edit on a fork file of another
    name.
 4. Run the checks: `claude plugin validate . --strict`, `npm run check-plugin-version`,
-   `npx changeset status`, `bash tests/link-skills.sh`.
+   `npm run check-frontmatter`, `npx changeset status`, `bash tests/link-skills.sh`.
 5. Update this file in the same pass, including the sync commit above, and carry out **Pending
    reverts**. A divergence that is not written down here is one the next sync resolves back toward
    upstream by accident.
@@ -69,7 +71,8 @@ in `SKILL.md` frontmatter are quoted YAML scalars when they contain a colon.
 | `skills/*/README.md` | hand-merge | Repo furniture |
 | `docs/**` (pages of skills whose behaviour diverges) | hand-merge | Repo furniture |
 | `docs/**` (all other upstream pages) | take theirs | Repo furniture |
-| `README.md`, `CLAUDE.md`, `CONTEXT.md`, `.agents/writing-docs.md` | hand-merge | Repo furniture |
+| `README.md`, `CLAUDE.md`, `GLOSSARY.md`, `.agents/writing-docs.md` | hand-merge | Repo furniture |
+| Upstream's repo governance: `SCOPE.md`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/*`, `.github/workflows/{needs-info,triage-label}.yml`, `docs/agents/triage-labels.md` | keep deleted | Repo furniture |
 | Upstream's `.agents/adr/*`, `.out-of-scope/*`, `.agents/install-block.md`, and `.changeset/*.md` | take theirs | Repo furniture |
 | `.claude-plugin/*.json`, `package.json`, `package-lock.json`, `.changeset/config.json` | hand-merge | Repo furniture |
 | `scripts/link-skills.sh`, `.gitignore` | take ours | Repo furniture |
@@ -84,8 +87,8 @@ the historical names.
 
 - **`ask-author`** (upstream: `ask-matt`) *(identity)*. Author-neutral name for the router. Keep the
   fork's skills in its map.
-- **`grill-with-context`** (upstream: `grill-with-docs`) *(identity)*. The body is upstream's. A
-  naming preference rather than a necessity, so the weaker of the two renames.
+- **`grill-with-context`** (upstream: `grill-with-docs`) *(identity)*. The body and description are
+  upstream's. A naming preference, kept by choice at the `fe3b143` sync.
 
 ### Behaviour changed on upstream skills
 
@@ -95,7 +98,8 @@ upstream's edits to the parts it does not touch.
 - **`implement`** *(function)*. A full procedure where upstream has a short outline: one explicit
   work item, executed autonomously, leaving the reviewed changes uncommitted where upstream commits.
   It is **model-invoked** where upstream is user-invoked, because a user-invoked skill is unreachable
-  from any orchestrating skill. Also carries the Records work below.
+  from any orchestrating skill. Upstream's later commit-before-review (`fe3b143`) is left out:
+  `to-done` relies on the uncommitted handoff to `/commit`. Also carries the Records work below.
 - **`code-review`** *(function)*. Reviews the complete working tree since a fixed point, where
   upstream reviews the diff; a spec source the caller supplies wins over discovery. Also carries the
   Records work below.
@@ -104,8 +108,9 @@ upstream's edits to the parts it does not touch.
 - **`to-tickets`** *(correctness)*. Writes **Blocked by** in the body only where the tracker has no
   native blocking link, where upstream always writes it. Also carries the spec lifecycle and the
   Records work below.
-- **`resolving-merge-conflicts`** *(function)*. A full procedure where upstream has a five-step
-  outline. `merge` depends on it.
+- **`resolving-merge-conflicts`** *(function)*. Upstream deleted it (`daa01d8`); the fork keeps the
+  skill, its live docs page, and its README, `plugin.json`, and `ask-author` entries. `merge` depends
+  on it.
 - **`handoff`** *(function)*. Writes to `.handoffs/` in the repo, where upstream writes to the OS temp
   directory, so a handoff survives a reboot.
 
@@ -118,13 +123,16 @@ pairs one of their files with an upstream file; otherwise what can break is a de
 upstream file:
 
 - **`setup-repo-skills`** *(function)* supersedes upstream's `setup-matt-pocock-skills`, ported as of
-  the last sync. Rename detection pairs upstream's files of that skill with fork files: its
-  `agents/openai.yaml`, `issue-tracker-gitlab.md`, and `issue-tracker-local.md` with
-  `setup-repo-skills`' files, and its `SKILL.md`, `domain.md`, and `triage-labels.md` with the
-  deprecated copy. Wherever an upstream edit lands, port it to `setup-repo-skills` by hand, except two: its section that
-  decides single- versus multi-context layout (`bootstrap-glossary` owns that, per ADR-1004), and its
-  `gh api --method POST` wayfinding commands, which stay `gh issue` flags because `setup-claude-code`'s
-  hook denies the former.
+  the last sync. Rename detection pairs some of upstream's files of that skill with
+  `setup-repo-skills`' files (`agents/openai.yaml`, `issue-tracker-gitlab.md`,
+  `issue-tracker-local.md`); the rest arrive as modify/delete conflicts. Port each upstream edit by
+  hand, except these, left out on purpose:
+  - the section that decides single- versus multi-context layout (`bootstrap-glossary` owns it, per
+    ADR-1004);
+  - `gh api --method POST` commands, which stay `gh issue` flags because `setup-claude-code`'s hook
+    denies the former;
+  - from the `fe3b143` sync: the offer to `git mv` a legacy `CONTEXT.md`, stopping setup when a
+    GitHub or GitLab repo has no remote, and the REST listing of external PRs.
 - **`write-a-skill`** *(function)* uses `writing-for-agents`' terms and defers to its two files. When
   upstream renames those terms or files, follow.
 - **`bootstrap-glossary`** *(function)* links the formats in `domain-modeling/`. When upstream moves or
@@ -132,6 +140,8 @@ upstream file:
 - **`to-done`** *(function)* depends on `implement`'s report sections and `BLOCKED` kinds, and on the
   runtime dependencies in `package.json`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts`.
+- **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
+  unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.
 
 The in-progress skills ship no docs page and no manifest entry, so they appear only in
 `skills/in-progress/README.md`.
@@ -156,7 +166,7 @@ Upstream has no knowledge-base file. This fork's `KNOWLEDGE.md` holds durable le
 from the glossary and ADRs. *(function)*. Keep at a conflict:
 
 - `domain-modeling/SKILL.md`: the four `KNOWLEDGE.md` lines in the tree diagrams.
-- `domain-modeling/CONTEXT-FORMAT.md`: the "Domain language only" rule, and the root `CONTEXT.md`
+- `domain-modeling/GLOSSARY-FORMAT.md`: the "Domain language only" rule, and the root `GLOSSARY.md`
   line in the multi-context section.
 - `setup-repo-skills/domain.md`: the `## What goes where` section. It is built around the fork's
   arrival-site test, so a hand-merge rebuilds the section rather than lifting a block out of it.
@@ -169,8 +179,8 @@ Keep at a conflict:
 
 - `domain-modeling/ADR-FORMAT.md`: `## What belongs`, `## Editing an ADR`, no Status field, the
   reversal test in Consequences, and `## Numbering`'s rule that a deleted ADR's number is never
-  reused. Upstream's later `## When a decision changes` (8755a4c) lets the
-  code drive a new ADR: keep the fork's section and take upstream's edits around it.
+  reused. Upstream's `## When a decision changes` (`8755a4c`) lets the code drive a new ADR and
+  contradicts `## Editing an ADR`, so it is left out.
 - `setup-repo-skills/domain.md`: the records definition, the cache test scoped to descriptions, and
   the identifier rule under `## Glossary`.
 - `to-spec`: the `## Records` section, the reason line in Implementation Decisions, and the title
@@ -200,9 +210,14 @@ The title line, one sentence starting "A title names the outcome", is byte-ident
 - **`.agents/writing-docs.md`** *(correctness)*. Keep the link rule targeting this repo and the
   examples naming fork skills.
 - **`CLAUDE.md`** *(correctness, function)*. Keep the `ask-author` route, the dropped `aihero.dev`
-  published-URL sentence, and the two rules appended at its end.
-- **`CONTEXT.md`** *(function)*. Keep the fork's terms the skills rely on.
-- **`README.md`** *(identity, function)*. Keep the fork's identity and setup sections.
+  published-URL sentence, the fork's install sentence, and the two rules appended at its end.
+  Upstream's `## Agent skills` section is left out.
+- **`GLOSSARY.md`** *(function)*. Keep the fork's terms the skills rely on.
+- **`README.md`** *(identity, function)*. Keep the fork's identity and its install and setup
+  sections; upstream's managed-install routes (Codex, Copilot, VS Code, Gemini) are not adopted.
+- **Upstream's repo governance** *(correctness)*. `SCOPE.md`, `CONTRIBUTING.md`, the issue forms,
+  and the `needs-info` and `triage-label` workflows send readers to upstream's tracker and would act
+  on this fork's issues, so they stay deleted. `.github/workflows/check.yml` is kept.
 - **Fork metadata** *(identity)*. `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`,
   `package.json`, and `.changeset/config.json`'s changelog repo carry the name `ai-agent-skills` and
   this repo's URL; the release version tracks upstream's numbering. Keep those, and `to-done`'s
@@ -210,10 +225,12 @@ The title line, one sentence starting "A title names the outcome", is byte-ident
 - **`.changeset/*.md`** *(identity)*. Rename the package key on every incoming changeset from
   `mattpocock-skills` to `ai-agent-skills`, or `changeset status` fails. Follow upstream's delete of
   a released changeset.
-- **`.agents/adr/` and `.out-of-scope/`** *(correctness)*. Re-apply `setup-repo-skills` in ADR 0001 and
-  two out-of-scope notes. ADRs 1003 to 1006 are fork-only. They were 0003 to 0006 until the `fe3b143` sync; older commits, PRs, and changesets cite the old numbers. Fork ADRs number from 1003 up, so upstream's never clash.
-- **`scripts/link-skills.sh`** *(function)*. Upstream's base with fork enhancements that sit outside
-  the conflict hunks, so taking theirs drops them silently. Tested by `tests/link-skills.sh`.
+- **`.agents/adr/` and `.out-of-scope/`** *(correctness)*. Re-apply the fork's skill names in ADR 0001
+  and the out-of-scope notes, and point `new-skills.md`'s `SCOPE.md` link at upstream's copy. ADRs
+  1003 to 1006 are fork-only; they were 0003 to 0006 until the `fe3b143` sync, so older commits,
+  PRs, and changesets cite the old numbers. Fork ADRs number from 1003 up, so upstream's never clash.
+- **`scripts/link-skills.sh`** *(function)*. Upstream's base, including its `misc/` exclusion, with
+  fork enhancements that sit outside the conflict hunks, so taking theirs drops them silently. Tested by `tests/link-skills.sh`.
 - **`.gitignore`** *(function)*. A superset of upstream's; each line that goes missing starts
   committing generated files silently.
 - **`.claude/settings.json`** and **`tests/`** *(function)*. Fork-only; upstream has neither.
@@ -228,14 +245,4 @@ of them upstream's).
 Divergences that fail the premises: they cost a conflict and earn nothing. Carry each out at the
 next merge by taking upstream's version (re-applying fork names and links), then delete its line.
 
-- `docs/engineering/triage.md`, `docs/engineering/wayfinder.md`, and
-  `docs/engineering/grill-with-context.md` (upstream's `grill-with-docs.md` under the fork name):
-  fork-authored pages for skills whose behaviour does not diverge.
-- `README.md`: the "Installation" heading renamed "Quickstart".
-- `skills/engineering/README.md`: entries reordered, and reworded for skills whose behaviour does
-  not diverge.
-- `skills/productivity/README.md`: "The reusable loop behind…" added to the `grilling` line.
-- The `handoff` and `grill-with-context` descriptions in `SKILL.md` frontmatter.
-- `code-review`'s per-axis summary sentence, a punctuation-only rewrite.
-- `skills/deprecated/setup-matt-pocock-skills/`: port any upstream edit that landed on it, then
-  delete it (git keeps it) and take upstream's `skills/deprecated/README.md`.
+None.
