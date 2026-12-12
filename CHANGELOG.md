@@ -1,5 +1,248 @@
 # mattpocock-skills
 
+## 1.4.0
+
+### Minor Changes
+
+- [`a670052`](https://github.com/harisjavaid85/ai-agent-skills/commit/a6700521aac4c303f0224381d0bf2d1d20628410) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - **Breaking:** rename **`cross-check-with-codex`** to **`cross-check`** and make it harness-neutral. Invoke it as `/cross-check`; the old name is gone (no alias), so re-run `scripts/link-skills.sh` or reinstall.
+
+  Whichever agent runs the skill, Claude Code or Codex, is the **Requester**: it identifies the artifact, writes the packets, reconciles the findings, and reports. The **Reviewer** is chosen per invocation, in plain language ("cross-check this plan with Claude Opus at high effort"), by harness, model, and effort. It defaults to the other harness from the Requester's, at `high` effort. A same-harness review runs when asked for and is logged like any other.
+
+  The bundled script is now `scripts/review.sh`. `start` takes `--harness codex|claude`, `--model`, and `--effort` (replacing `--reasoning`), and requires `--author` and the Requester's own `--requester-harness`, `--requester-model`, and `--requester-effort` (`unknown` allowed). `resume` takes `--session-id` (replacing `--thread-id`) and reads everything else from the review state, so a review session cannot switch Reviewer mid-loop.
+
+  A Claude Reviewer stays read-only through harness-enforced permissions: `dontAsk` mode, no settings files loaded (so no allow rule can pre-approve a write or a post to GitHub), and the file-writing tools disallowed. It reviews by reading and cannot run verification that writes anything. The snapshot-and-restore check now covers every harness, also catches a reviewer that changes only the index (staging or unstaging), and undoes a reviewer's edits even when the reviewer then crashes or exits non-zero.
+
+  The audit record moves to `.cross-checks/<review-slug>/` (old `.claude/codex-reviews/` records are left in place). Its `.review-state` now records the Author, the Requester's harness, model, and effort, the Reviewer's as passed, and the Reviewer model the harness reported running. The final report carries a `Requester:` and a `Reviewer:` line built from it.
+
+  `to-done`'s PR reviewer now invokes `/cross-check` with a Codex Reviewer.
+
+- [`b8485e5`](https://github.com/harisjavaid85/ai-agent-skills/commit/b8485e513ce5d310b937a5f504ea9ca5938e37c0) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Let the model invoke `/implement`.
+
+  It was reachable only by a human, which left it unreachable from any orchestrating skill: a user-invoked skill can never reach another user-invoked one, so a loop dispatching `/implement` per ticket had no way to call its one implementing step. Opening it unblocks that dispatch. The cost, taken knowingly: any model session may now reach for it on its own once a work item is settled and named.
+
+- [`cb47e49`](https://github.com/harisjavaid85/ai-agent-skills/commit/cb47e49e231d2db7ee0812126dd8970663676795) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Route learned facts by arrival site, with the code as the source of truth.
+
+  `domain.md`'s routing is now two steps. The first sorts by kind: a term to the glossary, a decision to an ADR, a rule to operational policy, and a fact about how the system behaves to the second step. The second finds the fact's **arrival site**, the single declaration every reader who needs it passes through, and settles placement and worth together. On that declaration the fact is a comment, held to the bar in `coding-standards.md`. With no such declaration it goes to `KNOWLEDGE.md`, held to a higher bar: only a fact learned by running the system, or by following a behaviour through code that never states it, is worth the copy.
+
+  This replaces the module-boundary test. "Module" is scale-agnostic in this repo's own vocabulary, covering a function, class, package, or tier-spanning slice, so the boundary it named moved with the reader, and `domain.md` ships into repos where nothing defines it at all. The arrival site is self-defining and names the failure it prevents: a fact commented where no reader passes is accurate and unread. It also fixes a case the old test got wrong, where a behaviour spanning several parts is gated by one facade and belongs on that facade rather than in a file.
+
+  A written fact is a **cache** of the code, so when the two disagree the code is what is true, and the change that invalidated the fact updates it in the same pass, because nothing else revisits them. This retires "Facts are pruned when they stop being true", an outcome with no actor or moment, along with the "keep the bar high" maxim and the ban on creating a `KNOWLEDGE.md` for a single-module context, which existed only to patch the old test.
+
+  `code-review` now identifies standards sources by following the agent guide's pointers rather than guessing at `CODING_STANDARDS.md`, so it reaches whatever file the repo documents standards in, including the comment budget in `docs/agents/coding-standards.md`.
+
+- [`b8485e5`](https://github.com/harisjavaid85/ai-agent-skills/commit/b8485e513ce5d310b937a5f504ea9ca5938e37c0) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Enrich `/open-pr <slug>` from a local ticket queue, not just GitHub.
+
+  Slug enrichment now probes the **slug** rather than the repo's tracker configuration: a `kind:spec` issue carrying `spec:<slug>`, or a `.scratch/<slug>/spec.md` committed on the branch, with GitHub winning when both answer. The tracker is a property of the spec, so a repo wired to GitHub can still carry a local queue for one feature. Local specs and tickets are linked by commit permalink, since those files exist only on the branch until the PR merges.
+
+  The body's Format rule now keys on whether a reader can resolve a reference rather than on where the artifact lives. The PR body is also written to the OS temp directory instead of an unlocated "scratchpad file", which had been landing inside the repo and leaving the working tree dirty.
+
+- [`7099ac0`](https://github.com/harisjavaid85/ai-agent-skills/commit/7099ac0d4f63e94c2ba681f8a9812430d687bd0f) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Teach `/open-pr` about PR stacks and long-lived branches.
+
+  A branch whose first-parent history is only merged PRs is a **PR stack**: its body lists one line per PR instead of its commits, and its title is the `Merge` tag with `Merge <head> branch into <base>`. The `Merge` tag now covers any branch merged into another, in the `/commit` table and the `commit-tags.md` seed.
+
+  `/open-pr` no longer pushes new commits onto a **long-lived branch** (the default branch, one the repo's agent instructions name, a protected one, or one other PRs have merged into), and skips the push when the branch already matches its remote. The base now resolves from `base=`, then the branch's open PR, then the default branch, so a re-run never opens a duplicate PR against a different base, and a refusal now means HEAD is the resolved base rather than the default branch. The docs page gains **Common questions** and **It's working if**.
+
+- [`d715f83`](https://github.com/harisjavaid85/ai-agent-skills/commit/d715f83d301b15181a3ae149275b02601af35523) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Port upstream's improvements into the five skills held at the fork side during the sync.
+
+  The merge kept `tdd`, `code-review`, `to-spec`, `to-tickets` and `ask-author` on the fork's behaviour, which also froze out everything upstream had improved around it. Each now carries both.
+
+  - `ask-author` gains upstream's **Phase boundaries** section, replacing the two-bullet `Crossing sessions`. It carries all five options in order (continue, `/clear`, `/handoff`, subagent, `/compact`) and discloses the reasoning to `PHASE-BOUNDARIES.md`, a file the sync brought in that nothing linked to. The router also picks up `/grilling`, `/resolving-merge-conflicts`, `/to-questionnaire`, `/wizard`, `/wait-what` and `/writing-for-agents`, and keeps the fork-only entries alongside them.
+  - `tdd` gains the pointer to `codebase-design` for when the shape of the interface, not the test, is the open question.
+  - `code-review` and `to-spec` quote their `description` front matter. An unquoted colon-space makes the block invalid YAML, and `skills.sh` skips such a skill during discovery rather than reporting it.
+  - Prose across all five moves to the repo's no-em-dash rule.
+
+  `setup-repo-skills` was missing from the top-level `README.md` skill list, and is now listed.
+
+- [`1760c6f`](https://github.com/harisjavaid85/ai-agent-skills/commit/1760c6f57c2fca2b6db84af2ba7d9d2492c446e9) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Promote `merge` from `in-progress/` to `engineering/`. It now ships in the plugin, is listed in the READMEs and `ask-author`, and has a docs page at `docs/engineering/merge.md`.
+
+- [#1](https://github.com/harisjavaid85/ai-agent-skills/pull/1) [`734ef11`](https://github.com/harisjavaid85/ai-agent-skills/commit/734ef11705d6783790d3926e5f9a680a40ddbdac) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Treat the glossary and ADRs as records, write titles in plain words, and settle conflicts between a ticket and the repo's standards without stalling an unattended run.
+
+  - `setup-repo-skills`: the agent guide it seeds names the glossary and ADRs as **records** the code conforms to, changed only by a decision the work item or user makes; every other written fact is a **description** kept by the cache test. `domain.md` scopes the cache test to descriptions, has a contradicted record reported rather than synced, and bars a code identifier standing in for a glossary term in a title. `commit-tags.md` now carries only the tag strings and the subject template.
+  - `domain-modeling`: `ADR-FORMAT.md` adds what belongs in an ADR, held to the **reversal test** (only reversing the decision could make a sentence false), and how an ADR is edited: when the code drifts the ADR stands and the drift is reported; a changed decision amends its ADR in place, listing the dropped approach under Considered Options; a replaced or retired ADR is deleted, and the Status field goes.
+  - `to-spec` spells out every agreed ADR and glossary change in a new `## Records` section, additions and amendments in full and removals by name; `to-tickets` assigns each entry to exactly one ticket and blocks publication until every entry is filed once.
+  - `implement` files a ticket's records word for word, weighs the work source against the repo's standards by one precedence (outcome and contracts bind, routes yield unless the work source gives a reason), stops only for two `BLOCKED` kinds (`decision` for the user, `fault` for diagnosis), re-reads every line of prose the change wrote, and reports **Routes set aside** and **Open questions for a human**.
+  - `code-review` holds each changed file to the standard for its kind: code, ADR, glossary, commit subject. Its Spec axis checks filed records against their entries and accepts departures the caller reports.
+  - `commit`, `open-pr`, `to-spec`, and `to-tickets` share one title line: the outcome in plain words, glossary names where the repo keeps them, identifiers in the body. `open-pr` lists the branch's record changes under Notes.
+
+- [`4c96f7c`](https://github.com/harisjavaid85/ai-agent-skills/commit/4c96f7cc1c7ebc71408e1658c168b20219fa7a16) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - **Breaking:** remove `writing-great-skills`. Use `writing-for-agents` instead.
+
+  Upstream renamed and restructured the skill in v1.1, and this fork kept the old copy alive for one reason: `write-a-skill` linked `writing-great-skills/GLOSSARY.md` directly, and `writing-for-agents` ships no glossary. It does not need one. Every term `write-a-skill` borrows (**steps**, **reference**, **progressive disclosure**, **completion criterion**, **leading word**, the **no-op** test, **negation**) is defined inline in `writing-for-agents/SKILL.md`, so `write-a-skill` now points there, and at `SKILL-MECHANICS.md` for what changes because the document is a skill.
+
+  `CONTEXT.md`, `ask-author` and the `write-a-skill` docs page follow the pointer to its new home.
+
+- [`3201486`](https://github.com/harisjavaid85/ai-agent-skills/commit/3201486fb50df6391b65690a8ff73de7f43f76cb) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Add `/summarize`: one article, paper, or document in, a structured **overview** out.
+
+  The overview is six fixed sections, ending in jump-back references (headings, page numbers, figures, phrases) so any line can be traced to the passage that produced it. Caveats print even when a source hedges nothing, since that is itself information about the source, and anything from outside the source is quarantined under Additional Context. The source is read inline and stays in context, so follow-up questions are answered from it rather than from the summary.
+
+  Scope is already-authored prose (URL, PDF, local document, pasted text), one source per overview. Video, audio, and codebases are out, and synthesis across several sources stays with `/research`. Printed in the conversation by default; saved to `.overviews/<topic-slug>.md` on request, with `source`, `title`, `authors`, and `accessed` frontmatter.
+
+  `setup-repo-skills` now documents and gitignores `.overviews/` alongside `.plans/` and `.handoffs/`, and `CONTEXT.md` defines **Overview** as the artifact, resolving it against "summary" and `loop-me`'s **brief**.
+
+- [#1](https://github.com/harisjavaid85/ai-agent-skills/pull/1) [`ace9ed2`](https://github.com/harisjavaid85/ai-agent-skills/commit/ace9ed20b2701589180628308654a8451e7143cd) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Sync with upstream `mattpocock/skills` at `fe3b143`. Fork-side changes:
+
+  - Every skill reads `GLOSSARY.md` and `GLOSSARY-MAP.md` in place of `CONTEXT.md` and `CONTEXT-MAP.md`. In each repo, `git mv` the old files, then re-run `/setup-repo-skills`.
+  - `bootstrap-context` is renamed `bootstrap-glossary`. Re-run `scripts/link-skills.sh` to relink.
+  - `setup-repo-skills` creates missing triage labels on GitLab too. Its GitHub tracker template posts a closing comment before closing, checks the target repo before the first new issue of a session, gives the command to make an issue a sub-issue, and reads a wayfinder map's next ticket from its sub-issues.
+  - `to-tickets` makes each ticket a sub-issue of the issue it was cut from.
+  - `implement` states the ticket's title before starting.
+  - `resolving-merge-conflicts` stays, though upstream removed it.
+  - `scripts/link-skills.sh` no longer links `misc/` skills.
+
+### Patch Changes
+
+- [`edd631d`](https://github.com/harisjavaid85/ai-agent-skills/commit/edd631d6e45808e45162c565ed6b965eb9062f4b) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Let `/implement` and to-done act on ticket and PR comments.
+
+  `/implement` now reads an issue as its body plus its comments, with a later human comment winning over the body, and reads the parent spec as context the ticket overrides. Comments an agent posted are context only, so a bail-out's guessed fix never becomes a requirement. to-done's implementer leaves both reads to `/implement`, and its PR reviewer judges the PR's top-level human comments alongside the spec, naming each in the verdict, and now finds the spec on a local tracker too. Re-running the `review` phase first marks a handed-over PR stalled again, so a review that dies does not leave it claiming ready. The planner's `priority:p*` signal is gone: the loop never passed it labels, so it could not fire.
+
+- [`545789a`](https://github.com/harisjavaid85/ai-agent-skills/commit/545789a2770377fcac18c6d3ac6a752997698083) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Close two gaps where binding guidance existed but the agent never reached it.
+
+  `domain.md` routed the glossary and ADR formats through `/grill-with-context`, which is user-invoked (`disable-model-invocation: true`, `allow_implicit_invocation: false`). An agent writing an ADR mid-implementation cannot invoke it, so the format was unreachable and the model's own heavy Status/Context/Decision/Consequences prior filled the gap. Both bullets now name the `/domain-modeling` skill, which is model-invoked and hands over `CONTEXT-FORMAT.md` and `ADR-FORMAT.md` on relative links that resolve wherever the skill is installed.
+
+  The agent guide's routing table said only `an ADR: docs/adr/`, which reads as complete and stops the agent going further. It now reads `an ADR in docs/adr/, format per docs/agents/domain.md`.
+
+  `implement` step 2 listed the guidance to read as issue access, implementation, review, and verification, leaving out the comment discipline that `coding-standards.md` carries, and its completion criterion asked only that the guidance be _identified_, which a glance at a filename satisfies. It now names code comments explicitly and requires that the guidance be read.
+
+- [`4499e5a`](https://github.com/harisjavaid85/ai-agent-skills/commit/4499e5acbd43a26bfb4250bb0b90d00965d331a0) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Block `--no-verify` in `/setup-claude-code`'s Bash hook.
+
+  The hook now refuses `--no-verify` on any git command, and `git commit -n`, its short form for commits, so an agent cannot skip a repo's pre-commit or pre-push hooks. Re-run `/setup-claude-code` to install the updated hook.
+
+- [#1473](https://github.com/mattpocock/skills/pull/1473) [`4edd64a`](https://github.com/harisjavaid85/ai-agent-skills/commit/4edd64a19537607848e8ab999f95a370d3af8a49) Thanks [@mattpocock](https://github.com/mattpocock)! - `chief-of-staff` now centres on two jobs: delegate every task to a fresh subagent briefed with context pointers, relaying each result in 2 to 4 lines, and remember what it learned in the dated, commit-cited wiki. Improving the environment becomes a habit after each task rather than the first step of every message, and the schedules section and the tactical/strategic framing are gone.
+
+- [#1363](https://github.com/mattpocock/skills/pull/1363) [`5ae4816`](https://github.com/harisjavaid85/ai-agent-skills/commit/5ae481693d13b37d4d2c2c92d0b66d299c93e695) Thanks [@mattpocock](https://github.com/mattpocock)! - `chief-of-staff` now looks for a shared wiki before starting its own. It also runs `retro` on about one in five of its subagents' sessions, the ones where something went wrong first, and acts on the findings itself, and runs `to-spec`, `to-tickets` and `implement-spec` for large chunks of work, reading each skill by relative path so they can stay user-invoked.
+
+- [#1474](https://github.com/mattpocock/skills/pull/1474) [`419dac7`](https://github.com/harisjavaid85/ai-agent-skills/commit/419dac71f1dfe95e378bc1009f0b0fad2a3cb6ed) Thanks [@mattpocock](https://github.com/mattpocock)! - `chief-of-staff` relays lead with the outcome and anything the user must decide, adding detail only when it changes what they would do, in place of a fixed line count. The environment habit now runs after a task hit friction, as an offer to the user. It delegates the work rather than every task (description and opening line included): subagents do the work while questions, interviews and check-ins with the user stay in the main session.
+
+- [`9e52aa9`](https://github.com/harisjavaid85/ai-agent-skills/commit/9e52aa9e68a8e1d5dd464e8cc93c973eaf075e08) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - `cross-check-with-codex` gains `CROSS_CHECK_REVIEWER_SANDBOX`, which says what keeps Codex read-only: `native` (the default, Codex's own reviewer sandbox) or `external` (a container or VM already isolates the review, so Codex runs without one). Since Codex 0.115 its sandbox needs a user namespace that a default Docker container denies, so the to-done review could never get a cross-check; the loop now sets `external` in its containers instead of loosening Docker's security profile. See ADR-0006.
+
+  In either mode, a round that changes the repository (the working tree, `HEAD`, or the branch) now fails, and the script puts the repository back as it was before the round and lists what it undid. `native` refuses to start when Codex's sandbox cannot, since Codex otherwise exits 0 having read nothing. Codex's review instructions now say that verification which needs to write should write outside the repository, to `/tmp` or a `mktemp -d` directory.
+
+  to-done's reviewer now stops when the cross-check cannot complete a single round: it posts a `Cross-check: unavailable (<reason>)` verdict and does no review of its own, no fixes, no commit, and no relabelling, so the PR stays stalled until a human fixes the cause and re-runs the review. Previously it reviewed alone and handed the PR over unchecked. The loop's review postcondition also reads the newest verdict comment rather than the first, so an earlier run's `Cross-check: unavailable` no longer blocks a PR whose re-review succeeded.
+
+- [`4c96f7c`](https://github.com/harisjavaid85/ai-agent-skills/commit/4c96f7cc1c7ebc71408e1658c168b20219fa7a16) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Delete the `skills/personal/` bucket (`edit-article`, `obsidian-vault`), following upstream.
+
+  The bucket was never promoted, so no manifest or docs page changes; the non-promoted bucket lists in `CLAUDE.md` and `.agents/writing-docs.md` drop it. ADR-0002 still names it, as the record of what the repo looked like when that decision was taken.
+
+- [`694ed34`](https://github.com/harisjavaid85/ai-agent-skills/commit/694ed344734782ab43129d5dffb6b855ec114955) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - `cross-check` uses Codex's configured or recommended model and Claude Code's `opus` alias, and a resumed round keeps the model the session resolved. `to-done` uses the `opus` and `sonnet` aliases.
+
+- [`4c96f7c`](https://github.com/harisjavaid85/ai-agent-skills/commit/4c96f7cc1c7ebc71408e1658c168b20219fa7a16) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Drop two fork divergences upstream had already settled: the out-of-scope path and the word PRD.
+
+  `triage` emits its rejected-request knowledge base at `.out-of-scope/` again, upstream's location, across `SKILL.md`, `OUT-OF-SCOPE.md`, `AGENT-BRIEF.md`, `setup-repo-skills/domain.md` and the `triage` docs page. This repo's own records already lived there, so nothing on disk moves; only the path the skill writes into a consumer repo changes.
+
+  `to-spec` no longer glosses a spec as "you may know this document as a PRD", matching upstream. `CONTEXT.md` has told this repo to avoid the term since the spec lifecycle landed, so the remaining fork-authored uses follow: `cross-check-with-codex`'s review instructions, two example descriptions in `write-a-skill`'s `FORMAT.md`, and `to-done`'s full reviewer reference, which also picks up the `SPEC_LABEL` and `kind:spec` names the loop actually passes.
+
+- [`d58db86`](https://github.com/harisjavaid85/ai-agent-skills/commit/d58db86f9b37b36be2f074c76f90d720434bf5b3) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Read issues and PRs with `--json` in `/setup-repo-skills`'s GitHub issue-tracker seed.
+
+  `gh issue view --comments` prints only the comments when no terminal is attached, so an agent fetching a ticket got no title or body, and `gh pr view` fails outright with a fine-grained token that cannot read check status. Re-run `/setup-repo-skills` to refresh a repo's `docs/agents/issue-tracker.md`.
+
+- [`5d42c8a`](https://github.com/harisjavaid85/ai-agent-skills/commit/5d42c8af6e47f8155a1296fc9498e4796e61e1f0) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Stop the GitHub tracker profile prescribing `gh api --method POST` for sub-issues and blocking edges.
+
+  `/setup-repo-skills` wrote a profile telling agents to wire dependency and sub-issue links through `gh api --method POST`, which `/setup-claude-code`'s own guardrail hook denies. Two skills in this repo therefore contradicted each other, and any agent following the profile on a machine set up here stalled at the blocking step, every time. `gh issue create --parent`/`--blocked-by` and `gh issue edit --parent`/`--add-blocked-by` do the same work, take the `#number` or the issue URL rather than the internal database id, and clear the hook. Repos whose `docs/agents/issue-tracker.md` was written from the old profile need `/setup-repo-skills` re-run to pick this up.
+
+- [#1485](https://github.com/mattpocock/skills/pull/1485) [`2b7ab8c`](https://github.com/harisjavaid85/ai-agent-skills/commit/2b7ab8c9471fad3fca0a9c0c9e1f52153408172b) Thanks [@mattpocock](https://github.com/mattpocock)! - `domain-modeling` glossaries now show how terms relate inside their definitions: a definition that mentions another glossary term bolds it, and the sentence says how the two relate. Thanks to @stefaneg.
+
+- [#1](https://github.com/harisjavaid85/ai-agent-skills/pull/1) [`780793b`](https://github.com/harisjavaid85/ai-agent-skills/commit/780793b528e2cbdfe44f8e2687fa1f159afdff5a) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - `/grill-with-context` now tells the agent to call the Skill tool twice, once for `grilling` and once for `domain-modeling`, matching upstream's `grill-with-docs`. The old wording let an agent pass both names in a single call.
+
+- [`77171a0`](https://github.com/harisjavaid85/ai-agent-skills/commit/77171a0649550816b45e19ff56fb8b4863961929) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Guard release branches and GitHub Actions in `/setup-claude-code`'s Bash hook.
+
+  The hook now treats `main`, `master`, `staging`, `prod` and `production` as release branches and blocks direct pushes to any of them. It also blocks GitHub Actions writes (cancelling or deleting runs, starting, enabling or disabling workflows, deleting caches) and lets through only `gh run rerun --failed` without `--job`, which reruns just a run's failed jobs. The gh rules now also find the subcommand when `-R`/`--repo` sits between its words. Re-run `/setup-claude-code` to install the updated hook.
+
+- [`d58db86`](https://github.com/harisjavaid85/ai-agent-skills/commit/d58db86f9b37b36be2f074c76f90d720434bf5b3) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - List each declined review finding on its own line in `/implement`'s handoff report.
+
+  Each line names where the finding is, what the reviewer asked for, and why it was declined, specific enough to judge without a follow-up question.
+
+- [#1342](https://github.com/mattpocock/skills/pull/1342) [`a496f55`](https://github.com/harisjavaid85/ai-agent-skills/commit/a496f5513d4a4cf889bc48e189e579f4b0bdf6aa) Thanks [@mattpocock](https://github.com/mattpocock)! - `implement-spec` now uses a fresh implementer subagent for each ticket and for the code-review fixes, instead of reusing an earlier implementer.
+
+- [`fefa23e`](https://github.com/harisjavaid85/ai-agent-skills/commit/fefa23eadda34fb27600411b3b6b441df32c2b7a) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Move the `kb-*` skills' registry to `~/.config/kb-skills/registry.json`.
+
+  The registry now lives under `$XDG_CONFIG_HOME` (default `~/.config`) instead of `~/.claude/kb/`, so Claude Code, Codex and other harnesses all resolve the same knowledge bases. Move an existing `~/.claude/kb/registry.json` there by hand.
+
+- [`a3f7d0c`](https://github.com/harisjavaid85/ai-agent-skills/commit/a3f7d0cbcdf5f18a747ed8569c25b9c24391ccee) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Let `/resolving-merge-conflicts` resolve by intent read from PR and issue comments, and report every resolution.
+
+  Each side's intent now comes from the commits that touched the hunk, their PRs, the issues those PRs close, and the parent spec, each read as its body plus its comments, so a design change posted in a comment after testing steers the resolution. Incompatible intents go to the more recent statement that decides the point (an issue or spec body, an agent brief, a human comment or review, or a decision you already made); PR descriptions and commit messages inform the intent but never decide it. With none, the base side stays and the conflict is marked for your decision. The checks now run once on the finished result, with any fix in its own commit on top. Each commit that carries a resolution records it in its own message. The skill ends on a report with one line per non-trivial conflict, grouped into those that need your decision, those a statement decided, and those that kept both sides, with trivial ones only counted.
+
+  The in-progress merge skill now lands conflicting or out-of-date PRs itself: it brings the base into a short-lived head, resolves conflicts with `/resolving-merge-conflicts`, keeps one conflict report on the PR gathered from the resolutions recorded in the PR's commits, whoever made them, and asks before merging while any of them still needs your decision.
+
+  `/implement` tells an agent report from an agent brief by its role rather than by its AI disclaimer, since briefs carry disclaimers too.
+
+- [#1511](https://github.com/mattpocock/skills/pull/1511) [`adadb05`](https://github.com/harisjavaid85/ai-agent-skills/commit/adadb05629fd2a12717e1db6b4aa698116b6c3c9) Thanks [@mattpocock](https://github.com/mattpocock)! - `perfect-docs` now requires a quick start for each mode of use, first in the navigation and shaped like a Guide.
+
+- [#1510](https://github.com/mattpocock/skills/pull/1510) [`4bf7591`](https://github.com/harisjavaid85/ai-agent-skills/commit/4bf7591fb2a5645c31b01f8035037f02d2631acb) Thanks [@mattpocock](https://github.com/mattpocock)! - Add `perfect-docs`, an in-progress model-invoked skill: the target state for a library's docs site, for any language and docs tool. Learn, Guides and Reference each own one kind of fact; Learn teaches concepts in learning-graph order with a problem-first arc; Reference is hand-written with one entry per public export; and automated checks cover code examples, export coverage, cross-links, links and redirects.
+
+- [`cd5bdc9`](https://github.com/harisjavaid85/ai-agent-skills/commit/cd5bdc929cea8d684a2e46846545836a6b6f3236) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Remove em-dashes from fork-authored prose, adopting the rule the upstream sync brought in.
+
+  `CLAUDE.md` has carried "no em-dashes anywhere in this repo's prose" since the sync, while 567 of them remained across 49 files. Each was rewritten to the punctuation the sentence wanted (a colon, comma, semicolon, parentheses, or a conjunction) rather than swapped for a single replacement character. `CHANGELOG.md` is left alone as a historical record of released versions.
+
+  Also fixes a regression from the same sync: `to-tickets` now heads a local ticket file `# <NN>: <Title>` where it used to separate the number and title with a dash, and `to-done`'s loop stripped only the dash form, so every ticket title parsed out of a new queue kept its number. The loop now accepts both, since queues written under the old convention are still on disk.
+
+- [`c9b39b7`](https://github.com/harisjavaid85/ai-agent-skills/commit/c9b39b70ce7ace56d1eb4283123a22ff33c2a205) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Tighten `/setup-claude-code`'s Bash hook and drop the `sandbox` mode.
+
+  The hook now catches more of the everyday ways agents write destructive commands, lets an agent edit a single issue or PR comment in place, only lets a remote branch be deleted with a lease on the commit it is expected to be at, and runs about four times faster. See `REFERENCE.md` and the hook script for the exact rules.
+
+  The `sandbox` mode is gone; `host` and `guardrails` remain. Re-run `/setup-claude-code` to install the updated hook.
+
+- [`0cf01eb`](https://github.com/harisjavaid85/ai-agent-skills/commit/0cf01eb2ba9d68ce04d8a0170a1c740dbb8644a6) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Rebuild the `/setup-claude-code` Bash hook on six stated principles: one rule per harm, one quote-aware tokenizer every rule matches on, deletes that fail closed on targets the hook cannot resolve, one safe place for deletes, messages that state the fact, and speed.
+
+  A block message now states what was blocked and that the user prevented it, and gives no instruction about what to do next, so one block no longer ends the agent's whole task. Where a safe route to the same goal exists, the message names it: save a download under `/tmp` and read it before running it, download into `/tmp` instead of a credential directory, fix what a failing git hook reports, add `-X GET` to a `gh api` read, name a delete target as a literal path. Where the goal itself is off limits (sending a credential, uploading a file, installing from an unvetted source), it names that goal as one not to reach by other means. Reasons are readable rule names instead of raw regexes.
+
+  Behaviour changes:
+
+  - Matches never cross commands or enter data. A `git commit` followed by `grep -rn` or `head -n`, `git push origin feat && echo main`, a commit message that mentions `--no-verify`, and an `rm -rf` inside a quoted search pattern or a quoted heredoc are all allowed.
+  - Recursive `rm` may delete anywhere in or under a `/tmp/<name>` directory, with a trailing slash too, as long as that directory is a real directory you own.
+  - `find` deletes follow the same workspace rule as `rm`. `find . -name "*.tmp" -delete` is allowed; `find . -delete` is still blocked. `find -exec rm` and `-execdir rm` operands are checked as targets too, whether or not the rm is recursive, and an operand built from `{}` (such as `{}.bak`) is blocked. With `find -H`, a start path that is a symlink is checked where it leads.
+  - A symlink that leads outside the working directory or `/tmp/<name>` blocks a delete through it, such as a package linked in with `npm link`. Symlinks that stay inside, like pnpm's, are allowed.
+  - `~` and `$HOME` are resolved in delete targets; a quoted or escaped `~` or `$HOME` is an ordinary path.
+  - `xargs` feeding a recursive `rm` is blocked, and so is a brace expansion in a delete target that could reach another directory (`{a,../b}`, `{x,y}/sub`); `{build,dist}` stays allowed.
+  - Commands inside `case` branches and function bodies are checked like any other.
+  - A numeric `chmod` mode that adds execute (`chmod 755`) counts for download then execute.
+  - `git push` with a `+<ref>` refspec is blocked as a force push, `git -c core.hooksPath=...` and `git am -n` are blocked as skipping git hooks.
+  - The localhost exemption for uploads is judged per curl or wget command, not per call, and only on its destination URLs: a localhost header or user agent no longer earns it, and a proxy, `--resolve` or `--connect-to` rules it out.
+  - A curl `-o` path is resolved inside `--output-dir`, so `--output-dir ~ -o .bashrc` counts as a download into a sensitive path and a download there followed by running it is caught.
+  - A secret-looking variable counts only where bash expands it, so single-quoted, escaped, or quoted-heredoc `$NAME` text no longer blocks a curl call. An unquoted heredoc body still counts.
+
+  Re-run `/setup-claude-code host` to install the updated hook.
+
+- [`ab21231`](https://github.com/harisjavaid85/ai-agent-skills/commit/ab212316ba52230f66e2e785461f94eab8b042bc) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Stop `/setup-claude-code` from prompting on every curl, wget, and WebFetch call, and block their risky shapes in the hook instead.
+
+  `Bash(curl:*)`, `Bash(wget:*)` and `WebFetch` leave the `ask` list. An `ask` rule forces a prompt even in auto mode, so long research runs prompted constantly, and no repo setting could relax it. WebFetch is now left to auto mode. The Bash hook now blocks curl or wget output run by an interpreter (piped, through `<(...)` or `-c "$(...)"`, or downloaded and then run in the same call), file-body uploads to anything but localhost, downloads into credential, config, and shell-startup paths, and any call that runs curl or wget alongside a secret-looking variable or a token-printing command such as `gh auth token`. It also blocks package installs from a URL or git repo, global installs, and custom package registries; ordinary dependency installs and `npx` are left to auto mode.
+
+  `REFERENCE.md` no longer claims curl and wget can be re-allowed per repo: a global `ask` or `deny` beats any repo-level `allow`. In the final verify step the agent compares the installed hook with the skill's copy, and the user runs the block check.
+
+  Re-run `/setup-claude-code host` to drop the old `ask` entries and install the updated hook.
+
+- [`f7b1dc3`](https://github.com/harisjavaid85/ai-agent-skills/commit/f7b1dc3befad99ab44a23c26968a6a03856b4ce1) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Update `/setup-claude-code`'s tool surface levels.
+
+  - `leanest` writes `"enableArtifact": false` in place of `"disableArtifact": true`.
+  - `lean` also denies `SendUserFile` and `ShareOnboardingGuide`.
+  - `ListAgents`, `SubagentHandback`, `Monitor`, and `TaskStop` stay enabled at every level.
+
+  Re-run `/setup-claude-code host` to apply.
+
+- [`1182a58`](https://github.com/harisjavaid85/ai-agent-skills/commit/1182a580e36ebbee05b466c655d1ec0ceaa20adc) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Point to `docs/agents/domain.md` once for every document's format in `/setup-repo-skills`'s seeded routing table, instead of repeating it on the ADR row.
+
+- [#1453](https://github.com/mattpocock/skills/pull/1453) [`9201b96`](https://github.com/harisjavaid85/ai-agent-skills/commit/9201b96da4af2d663faa13bef984095bb69059b1) Thanks [@mattpocock](https://github.com/mattpocock)! - `software-factory` now installs with `npx skills add`: its description is quoted, so strict YAML parsers no longer read the colon in it as a nested mapping and skip the skill.
+
+- [#1316](https://github.com/mattpocock/skills/pull/1316) [`4ae2317`](https://github.com/harisjavaid85/ai-agent-skills/commit/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d) Thanks [@mattpocock](https://github.com/mattpocock)! - Add `software-factory`, an in-progress user-invoked reference skill: a glossary for designing a software factory (tasks, runs, runners, triggers, and the services they plug into), example tasks grouped by the problem they solve, surveys of the products that fill each slot (ticket trackers, git hosts, runners, observability platforms), and the questions that finish a design. Call it alongside a grilling session.
+
+- [`bf00d66`](https://github.com/harisjavaid85/ai-agent-skills/commit/bf00d66a26bcadb014870644b0dc2928d2a2ae2a) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Rewrite `/setup-claude-code`'s statusline to show effort, context size, and the 5h quota.
+
+  The line now reads `user@host | repo (branch) | model (effort) | 84k/200k (42%) | 77% ↻2h10m`. Context is coloured by absolute token count, the 5h quota segment shows the quota left and the time until it resets, and a narrow terminal or tmux pane wraps the line instead of cutting it. Segments, labels, and thresholds sit at the top of the script. Re-run `/setup-claude-code` to install the updated statusline.
+
+- [`c6b9d70`](https://github.com/harisjavaid85/ai-agent-skills/commit/c6b9d707b0741c78706e3a824f8f46577b82e06f) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Tighten comment discipline at both ends: what a comment may cite, and a pass that trims them.
+
+  The emitted `coding-standards.md` said where an over-long comment should go but never what a comment may point at, so the routing rules read one way only: `domain.md`'s `KNOWLEDGE.md` template links out to code, and nothing said whether code links back. Left open, the model's default is to sprinkle `see KNOWLEDGE.md` pointers. A new `## Comments` bullet closes it in the direction the existing rules already imply. A glossary term needs no pointer because the identifier that names it is the pointer. A `KNOWLEDGE.md` entry exists only because no declaration owns its fact, so a pointer to it has no honest home and is a second copy that goes stale on its own; where a specific site would go wrong, the neighbouring bullet already says to leave behind what is true at that line. An ADR is the carve-out, holding rationale among rejected alternatives that provably is not in the code, so citing it is correct where inlining the tradeoff would not be.
+
+  `implement` ran `/code-review`, remediated, and verified, and nothing in that sequence looked at the comments the implementation and the remediation had just written. By then the agent's picture of them is a summary rather than the text, so verbose comments survived to handoff. Step 4 now re-reads every comment in the touched files from the files, cuts what step 2's binding guidance would not have earned, then verifies. Its completion criterion names the sweep, so skipping it no longer counts as done.
+
+- [`a6577d2`](https://github.com/harisjavaid85/ai-agent-skills/commit/a6577d21289a59f77a4c4ac7f829255617dafc4f) Thanks [@harisjavaid85](https://github.com/harisjavaid85)! - Stop `/to-tickets` writing a `Blocked by` body section where the tracker links blockers natively.
+
+  On a tracker with native dependencies the link is the canonical, UI-rendered record, and a body copy beside it is a second place for the two to disagree, and a reader trusts whichever they see first. The section is now written only where the platform has no native relationship, which is also the only case in which anything downstream has to parse it. Local file trackers are unchanged.
+
+- [#1505](https://github.com/mattpocock/skills/pull/1505) [`255351f`](https://github.com/harisjavaid85/ai-agent-skills/commit/255351f0a1d3a3a1b6fcf87200c1110f5e8c5777) Thanks [@mattpocock](https://github.com/mattpocock)! - `to-tickets` marks a ticket's Parent section as optional, so a ticket from a standalone spec or a conversation, with no parent issue, can leave it out ([#1501](https://github.com/mattpocock/skills/issues/1501)). Thanks to @t4sh.
+
+- [#1495](https://github.com/mattpocock/skills/pull/1495) [`9223538`](https://github.com/harisjavaid85/ai-agent-skills/commit/9223538ac5d57e33b35e5a5198168c59b12f7fa4) Thanks [@mattpocock](https://github.com/mattpocock)! - `to-tickets` now writes the parent issue's title before its reference in a ticket's Parent section, such as `Spec title [#1](https://github.com/harisjavaid85/ai-agent-skills/issues/1)`, so a ticket says what it belongs to without a click ([#1494](https://github.com/mattpocock/skills/issues/1494)). Thanks to @Haltarys.
+
+- [#1508](https://github.com/mattpocock/skills/pull/1508) [`9d775f4`](https://github.com/harisjavaid85/ai-agent-skills/commit/9d775f407fb793553675fbe2c12749c89263825d) Thanks [@mattpocock](https://github.com/mattpocock)! - `setup-matt-pocock-skills`' GitHub frontier query now reads the map's sub-issues through the API, instead of `gh issue list`, which can't scope to a map and stops at 30 issues ([#1490](https://github.com/mattpocock/skills/issues/1490)). Thanks to @mfroembgen.
+
 ## 1.3.2
 
 ### Patch Changes
