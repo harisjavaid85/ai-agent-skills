@@ -21,3 +21,6 @@ npx skills@latest add harisjavaid85/ai-agent-skills --skill=<name>
 - **[kb-integrate](./kb-integrate/SKILL.md)**: Fold a registered source's insights into a named file-based knowledge base as cited claims in its topic notes, and repair its open markers.
 - **[kb-verify](./kb-verify/SKILL.md)**: Audit a named file-based knowledge base for grounding and reference integrity, marking gaps inline and recording the pass.
 - **[kb-expert](./kb-expert/SKILL.md)**: Answer a question from a file-based knowledge base with cited claims, or summarize one of its registered sources.
+- **[software-factory](./software-factory/SKILL.md)**: Shared language for designing a software factory: the tasks it runs and the services it plugs into. Call it alongside a grilling session. User-invoked.
+- **[chief-of-staff](./chief-of-staff/SKILL.md)**: Delegate the work to fresh subagents and remember what it taught you in a dated wiki, so the next session picks up the thread. User-invoked.
+- **[perfect-docs](./perfect-docs/SKILL.md)**: The target state for a library's docs site: quick starts, Learn, Guides and Reference, one home per fact, concepts in learning-graph order, every code example checked against the source, every export covered, rigorous cross-links and redirects.

@@ -1,6 +1,6 @@
 ## What it does
 
-`open-pr` pushes the current branch and opens (or updates) its GitHub pull request in a standard format: a tagged title, a summary, and a curated change list. It is idempotent: re-running pushes new commits and refreshes the same PR rather than opening a duplicate.
+`open-pr` pushes the current branch and opens (or updates) its GitHub pull request in a standard format: a tagged title, a summary, and a curated change list. It is idempotent: re-running pushes new commits and refreshes the same PR rather than opening a duplicate. The title names the outcome in plain words, and a branch that adds or amends an ADR or a glossary term lists each change under Notes, so a reviewer sees every decision the branch records.
 
 The defining constraint is that it **only opens the PR**: it never commits and never merges. A dirty working tree stays dirty; what exists on the branch is what gets proposed. Nor does it push new commits onto a branch other PRs merge into: those need their own branch and PR.
 
@@ -33,6 +33,7 @@ No. Draft or ready is chosen once, when the PR is created, and a re-run never ch
 
 - Re-running on the same branch updates one PR; a second PR for the branch never appears.
 - The title's tag matches what your commits already use, and the body names only things a reviewer can open.
+- The title reads as an outcome, with no function or column name in it.
 - A PR that merges a branch of already-merged PRs lists them by number, not as a wall of commits.
 
 ## Where it fits

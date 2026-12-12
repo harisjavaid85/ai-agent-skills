@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-skills",
-  "version": "1.2.3",
+  "version": "1.3.2",
   "private": true,
   "description": "Agent skills for real engineering (fork of mattpocock/skills)",
   "repository": {
@@ -11,12 +11,14 @@
   "scripts": {
     "changeset": "changeset",
     "version": "changeset version && node scripts/sync-plugin-version.mjs",
-    "check-plugin-version": "node scripts/sync-plugin-version.mjs --check"
+    "check-plugin-version": "node scripts/sync-plugin-version.mjs --check",
+    "check-frontmatter": "node scripts/check-frontmatter.mjs"
   },
   "devDependencies": {
     "@changesets/changelog-github": "^0.7.0",
     "@changesets/cli": "^2.30.0",
-    "@types/node": "^26.2.0"
+    "@types/node": "^26.2.0",
+    "yaml": "^2.9.1"
   },
   "packageManager": "npm@10.9.4",
   "dependencies": {

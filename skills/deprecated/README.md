@@ -1,5 +1,3 @@
 # Deprecated
 
-Skills I no longer use.
-
-- **[setup-matt-pocock-skills](./setup-matt-pocock-skills/SKILL.md)**: Superseded by [`setup-repo-skills`](../engineering/setup-repo-skills/SKILL.md). Run `/setup-repo-skills` instead.
+Skills I no longer use. This bucket is currently empty: a retired skill is deleted, and the changeset that removes it names whatever replaced it.

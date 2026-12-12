@@ -14,17 +14,27 @@ Create the `docs/adr/` directory lazily: only when the first ADR is needed.
 
 That's it. An ADR can be a single paragraph. The value is in recording *that* a decision was made and *why*, not in filling out sections.
 
+## What belongs
+
+The decision, its why, and the rejected options whose rejection is non-obvious. Every sentence passes the **reversal test**: reversing the decision is the one thing that could make it false. A sentence that a rename, a refactor, a release step, or a tuning change could falsify describes the code, and lives at the code. An identifier passes only when it is itself the decided thing: renaming a `verify:e2e` command the decision named reverses that decision; renaming a helper reverses nothing.
+
 ## Optional sections
 
 Only include these when they add genuine value. Most ADRs won't need them.
 
-- **Status** frontmatter (`proposed | accepted | deprecated | superseded by ADR-NNNN`): useful when decisions are revisited
-- **Considered Options**: only when the rejected alternatives are worth remembering
-- **Consequences**: only when non-obvious downstream effects need to be called out
+- **Considered Options**: only when the rejected alternatives are worth remembering, including an approach an amendment dropped ("we did this, and dropped it, because...")
+- **Consequences**: what this decision rules in or out for later choices, held to the reversal test like every other line
 
 ## Numbering
 
-Scan `docs/adr/` for the highest existing number and increment by one.
+Take the highest number ever used and increment by one. Deleted ADRs keep their numbers, so look past `docs/adr/` to its history (`git log --diff-filter=D --name-only -- docs/adr/`) and to any removal pending in the working tree.
+
+## Editing an ADR
+
+An ADR is a record: the code conforms to it. When the code drifts from an ADR, the ADR stands and the drift is reported. An ADR changes only when its decision changes, as the work item or the user directs:
+
+- A changed decision amends its ADR in place: the whole file reads as the current decision, in settled state, and the approach it dropped goes under Considered Options.
+- A decision that a new ADR replaces, or that no longer holds, is deleted. Git keeps it.
 
 ## When to offer an ADR
 
