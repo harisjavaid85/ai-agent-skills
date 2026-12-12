@@ -116,8 +116,8 @@ upstream's edits to the parts it does not touch.
 
 ### Fork-only skills
 
-`commit`, `open-pr`, `cross-check`, `setup-claude-code`, `write-a-skill`, `bootstrap-glossary`,
-`setup-repo-skills`, and `summarize` in the promoted buckets; `to-done`, `merge`, and the `kb-*`
+`commit`, `open-pr`, `merge`, `cross-check`, `setup-claude-code`, `write-a-skill`, `bootstrap-glossary`,
+`setup-repo-skills`, and `summarize` in the promoted buckets; `to-done` and the `kb-*`
 family in `in-progress/`. Upstream has none of them, so they conflict only where rename detection
 pairs one of their files with an upstream file; otherwise what can break is a dependency on an
 upstream file:
