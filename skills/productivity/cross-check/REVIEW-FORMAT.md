@@ -30,19 +30,19 @@ REQUESTER_HARNESS=claude
 REQUESTER_MODEL=claude-opus-5-5
 REQUESTER_EFFORT=unknown
 REVIEWER_HARNESS=codex
-REVIEWER_MODEL=gpt-6-astra
+REVIEWER_MODEL=
 REVIEWER_EFFORT=high
-REVIEWER_MODEL_RESOLVED=gpt-6-astra
+REVIEWER_MODEL_RESOLVED=gpt-6.3-astra
 ```
 
 - `AUTHOR` and the `REQUESTER_*` values are what the Requester stated on `start`. `unknown` means the Requester could not determine its own value.
-- `REVIEWER_MODEL` and `REVIEWER_EFFORT` are what was passed to the Reviewer harness: the values the user named, else the script's defaults for that harness.
+- `REVIEWER_MODEL` and `REVIEWER_EFFORT` record the values passed on start. An empty model delegates selection to Codex.
 - `REVIEWER_MODEL_RESOLVED` is the model the Reviewer harness reported running. Empty means it reported none. Effort is never reported.
 
 In the report, give each participant as `<harness> / <model> / effort <effort>`:
 
 - Requester: the `REQUESTER_*` values as recorded.
-- Reviewer model: `REVIEWER_MODEL_RESOLVED`, else `REVIEWER_MODEL`.
+- Reviewer model: `REVIEWER_MODEL_RESOLVED`, else `REVIEWER_MODEL`, else `harness default`.
 - Reviewer effort: `REVIEWER_EFFORT`.
 
 ## Initial Request

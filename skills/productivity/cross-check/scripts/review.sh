@@ -7,10 +7,11 @@ readonly SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 readonly REVIEW_INSTRUCTIONS="$SCRIPT_DIR/../REVIEW-INSTRUCTIONS.md"
 readonly REVISION_INSTRUCTIONS="$SCRIPT_DIR/../REVISION-INSTRUCTIONS.md"
 
-# The Reviewer's model and effort when start is given none, per harness.
-readonly CODEX_DEFAULT_MODEL=gpt-6-astra
+# The Reviewer's model and effort when start is given none, per harness. An empty
+# model leaves selection to Codex.
+readonly CODEX_DEFAULT_MODEL=
 readonly CODEX_DEFAULT_EFFORT=high
-readonly CLAUDE_DEFAULT_MODEL=claude-opus-5-5
+readonly CLAUDE_DEFAULT_MODEL=opus
 readonly CLAUDE_DEFAULT_EFFORT=high
 
 usage() {
@@ -30,9 +31,10 @@ and prints:
   NEEDS_USER_DECISION=<count>
   REVIEW_FILE=<path>
 
-Reviewer defaults when start omits them: harness codex; model gpt-6-astra for
-codex and claude-opus-5-5 for claude; effort high. The model and effort are
-passed to the harness unchanged.
+Reviewer defaults when start omits them: harness codex; model none for codex
+(Codex's own default) and opus for claude; effort high. The model and effort
+are passed to the harness unchanged, and a resumed round runs the model the
+session resolved.
 
 The review state (.review-state beside the review file) records the session,
 the review count, the Author, the Requester's harness, model, and effort as
@@ -260,8 +262,9 @@ codex_preflight() {
       codex_resume_sandbox=("${codex_start_sandbox[@]}")
       ;;
   esac
-  codex_options=(--json --output-last-message "$output" --model "$model"
-    --config "model_reasoning_effort=\"$effort\"")
+  codex_options=(--json --output-last-message "$output")
+  [[ -z "$run_model" ]] || codex_options+=(--model "$run_model")
+  codex_options+=(--config "model_reasoning_effort=\"$effort\"")
 }
 
 codex_run_start() {
@@ -294,7 +297,7 @@ codex_resolve_model() {
 claude_preflight() {
   claude_options=(-p --setting-sources "" --output-format stream-json --verbose
     --permission-mode dontAsk --disallowedTools Edit Write NotebookEdit
-    --model "$model" --effort "$effort")
+    --model "$run_model" --effort "$effort")
 }
 
 # The last result event carries the final message; is_error or no result at all
@@ -445,6 +448,7 @@ if [[ "$mode" == "start" ]]; then
       effort=${effort:-$CLAUDE_DEFAULT_EFFORT}
       ;;
   esac
+  run_model=$model
   review_count=1
   prior_review_count=0
 else
@@ -462,9 +466,12 @@ else
   requester_effort=$(read_state_value "$state_file" REQUESTER_EFFORT)
   harness=$(read_state_value "$state_file" REVIEWER_HARNESS)
   validate_harness "$harness" "REVIEWER_HARNESS in $state_file"
-  model=$(read_state_value "$state_file" REVIEWER_MODEL)
+  model=$(read_optional_state_value "$state_file" REVIEWER_MODEL)
+  [[ -n "$model" || "$harness" == codex ]] || fail "$state_file does not contain REVIEWER_MODEL"
   effort=$(read_state_value "$state_file" REVIEWER_EFFORT)
   resolved_model=$(read_optional_state_value "$state_file" REVIEWER_MODEL_RESOLVED)
+  # A default or alias can move between rounds; the session keeps the model it ran.
+  run_model=${resolved_model:-$model}
 
   previous_count=$(read_state_value "$state_file" REVIEW_COUNT)
   [[ "$previous_count" =~ ^[0-9]+$ ]] || fail "invalid review count in $state_file"

@@ -279,7 +279,7 @@ CLAUDE_FLAGS="-p --setting-sources '' --output-format stream-json --verbose --pe
 
 new_repo
 review start --harness claude || fail "claude start should succeed"
-grep -qE "^claude $CLAUDE_FLAGS --model claude-opus-5-5 --effort high --session-id $UUID\$" "$STUB_LOG" ||
+grep -qE "^claude $CLAUDE_FLAGS --model opus --effort high --session-id $UUID\$" "$STUB_LOG" ||
   fail "claude start should run locked down with a fresh session ID"
 sid=$(out_value SESSION_ID)
 [[ "$sid" =~ ^$UUID$ ]] || fail "the session ID should be the generated UUID, got '$sid'"
@@ -287,20 +287,21 @@ sid=$(out_value SESSION_ID)
   fail "the review file should hold the result event's text"
 : >"$STUB_LOG"
 review resume --session-id "$sid" || fail "claude resume should succeed"
-grep -qxF "claude $CLAUDE_FLAGS --model claude-opus-5-5 --effort high --resume $sid" "$STUB_LOG" || fail "claude resume should resume the same session"
+grep -qxF "claude $CLAUDE_FLAGS --model stub-claude --effort high --resume $sid" "$STUB_LOG" ||
+  fail "claude resume should resume the same session on the model it resolved"
 grep -q -- '--fork-session' "$STUB_LOG" && fail "claude resume should never fork"
 grep -q '^exec\|^sandbox' "$STUB_LOG" && fail "a claude review should not touch codex"
 pass "a claude reviewer runs locked down and resumes its own session"
 
 new_repo
-review start --harness claude --model opus-x --effort high || fail "claude start with model and effort should succeed"
+STUB_NO_MODEL=1 review start --harness claude --model opus-x --effort high || fail "claude start with model and effort should succeed"
 grep -q -- "--model opus-x --effort high --session-id" "$STUB_LOG" || fail "claude start should pass --model and --effort"
 grep -qx 'REVIEWER_HARNESS=claude' <(state) || fail "state should record the harness"
 grep -qx 'REVIEWER_MODEL=opus-x' <(state) || fail "state should record the model"
 grep -qx 'REVIEWER_EFFORT=high' <(state) || fail "state should record the effort"
 sid=$(out_value SESSION_ID)
 : >"$STUB_LOG"
-review resume --session-id "$sid" || fail "claude resume should succeed"
+STUB_NO_MODEL=1 review resume --session-id "$sid" || fail "claude resume should succeed"
 grep -q -- "--model opus-x --effort high --resume $sid" "$STUB_LOG" || fail "claude resume should re-pass model and effort from state"
 pass "claude model and effort reach the CLI on start and, from state, on resume"
 
@@ -332,29 +333,30 @@ pass "resume refuses the Reviewer and Requester settings, which are set on start
 new_repo
 review start || fail "start with no harness should succeed"
 grep -qx 'REVIEWER_HARNESS=codex' <(state) || fail "the script-level default harness is codex"
-grep -q -- '--model gpt-6-astra --config model_reasoning_effort="high"' "$STUB_LOG" ||
-  fail "codex start should default to gpt-6-astra at high effort"
-grep -qx 'REVIEWER_MODEL=gpt-6-astra' <(state) && grep -qx 'REVIEWER_EFFORT=high' <(state) ||
+grep -q -- '--model' "$STUB_LOG" && fail "codex start should omit --model"
+grep -q -- '--output-last-message [^ ]* --config model_reasoning_effort="high"' "$STUB_LOG" ||
+  fail "codex start should default to high effort"
+grep -qx 'REVIEWER_MODEL=' <(state) && grep -qx 'REVIEWER_EFFORT=high' <(state) ||
   fail "the codex defaults should be recorded as the values used"
 grep -qx 'REVIEWER_MODEL_RESOLVED=' <(state) || fail "an unresolved model is recorded empty"
 : >"$STUB_LOG"
 review resume --session-id thread-1 || fail "resume should succeed"
-grep -q -- '--model gpt-6-astra --config model_reasoning_effort="high" thread-1 -$' "$STUB_LOG" ||
-  fail "codex resume should re-pass the defaults from state"
+grep -q -- '--output-last-message [^ ]* --config model_reasoning_effort="high" thread-1 -$' "$STUB_LOG" ||
+  fail "codex resume should preserve defaults"
 new_repo
 review start --harness claude || fail "claude start should succeed"
-grep -qx 'REVIEWER_MODEL=claude-opus-5-5' <(state) && grep -qx 'REVIEWER_EFFORT=high' <(state) ||
+grep -qx 'REVIEWER_MODEL=opus' <(state) && grep -qx 'REVIEWER_EFFORT=high' <(state) ||
   fail "the claude defaults should be recorded as the values used"
 new_repo
 review start --effort low || fail "start should succeed"
-grep -qx 'REVIEWER_MODEL=gpt-6-astra' <(state) && grep -qx 'REVIEWER_EFFORT=low' <(state) ||
+grep -qx 'REVIEWER_MODEL=' <(state) && grep -qx 'REVIEWER_EFFORT=low' <(state) ||
   fail "an explicit effort should override only the effort default"
-pass "an omitted model or effort takes the Reviewer harness's default: gpt-6-astra or claude-opus-5-5, at high"
+pass "Reviewer defaults and effort overrides"
 
 new_repo
 review start || fail "start should succeed"
 [ "$(state)" = "$(printf '%s\n' SESSION_ID=thread-1 REVIEW_COUNT=1 AUTHOR=requester REQUESTER_HARNESS=claude \
-  REQUESTER_MODEL=req-model REQUESTER_EFFORT=unknown REVIEWER_HARNESS=codex REVIEWER_MODEL=gpt-6-astra REVIEWER_EFFORT=high \
+  REQUESTER_MODEL=req-model REQUESTER_EFFORT=unknown REVIEWER_HARNESS=codex REVIEWER_MODEL= REVIEWER_EFFORT=high \
   REVIEWER_MODEL_RESOLVED=)" ] || fail "the state should hold exactly the session, both participants, and the Author"
 review resume --session-id thread-1 || fail "resume should succeed"
 grep -qx 'AUTHOR=requester' <(state) && grep -qx 'REQUESTER_MODEL=req-model' <(state) &&
@@ -385,6 +387,9 @@ pass "start requires the Author and the Requester's harness, model, and effort"
 new_repo
 STUB_ROLLOUT=1 review start --effort low || fail "start should succeed"
 grep -qx 'REVIEWER_MODEL_RESOLVED=stub-codex' <(state) || fail "the codex model should be resolved from its rollout"
+: >"$STUB_LOG"
+review resume --session-id thread-1 || fail "resume should succeed"
+grep -q -- '--model stub-codex ' "$STUB_LOG" || fail "codex resume should run the model the session resolved"
 new_repo
 review start --model gpt-x || fail "start should succeed"
 grep -qx 'REVIEWER_MODEL=gpt-x' <(state) && grep -qx 'REVIEWER_MODEL_RESOLVED=' <(state) ||
@@ -457,14 +462,25 @@ review start || fail "start should succeed"
 sed -i "/^REVIEWER_MODEL_RESOLVED=/d" "$repo/.cross-checks/r/.review-state"
 review resume --session-id thread-1 && fail "resume should refuse a state file without a REVIEWER_MODEL_RESOLVED line"
 grep -qF "does not contain REVIEWER_MODEL_RESOLVED" "$TMP_ROOT/output" || fail "the refusal should name the key"
-for key in AUTHOR REQUESTER_HARNESS REQUESTER_MODEL REQUESTER_EFFORT REVIEWER_MODEL REVIEWER_EFFORT; do
+new_repo
+review start || fail "start should succeed"
+sed -i "/^REVIEWER_MODEL=/d" "$repo/.cross-checks/r/.review-state"
+review resume --session-id thread-1 && fail "resume should refuse a state file without a REVIEWER_MODEL line"
+grep -qF "does not contain REVIEWER_MODEL" "$TMP_ROOT/output" || fail "the refusal should name REVIEWER_MODEL"
+new_repo
+review start --harness claude || fail "start should succeed"
+sed -i "s/^REVIEWER_MODEL=.*/REVIEWER_MODEL=/" "$repo/.cross-checks/r/.review-state"
+: >"$STUB_LOG"
+review resume --session-id "$(out_value SESSION_ID)" && fail "resume should refuse an empty claude REVIEWER_MODEL"
+grep -q '^claude' "$STUB_LOG" && fail "the refusal should come before claude runs"
+for key in AUTHOR REQUESTER_HARNESS REQUESTER_MODEL REQUESTER_EFFORT REVIEWER_EFFORT; do
   new_repo
   review start || fail "start should succeed"
   sed -i "s/^$key=.*/$key=/" "$repo/.cross-checks/r/.review-state"
   review resume --session-id thread-1 && fail "resume should refuse an empty $key"
   grep -qF "does not contain $key" "$TMP_ROOT/output" || fail "the refusal should name $key"
 done
-pass "resume reads an empty resolved model, but refuses a missing line or any other empty value"
+pass "resume reads an empty codex model or resolved model, but refuses a missing line or any other empty value"
 
 # The repository checks, under a claude reviewer.
 new_repo

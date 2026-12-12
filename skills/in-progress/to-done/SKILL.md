@@ -51,7 +51,7 @@ Fill in one value per group; the file explains each. Codex is the exception: the
 | `TO_DONE_EFFORT` | Effort for every phase: `low`, `medium`, `high`, `xhigh`, or `max` |
 | `TO_DONE_EFFORT_PLANNER`<br>`TO_DONE_EFFORT_IMPLEMENTER`<br>`TO_DONE_EFFORT_PR_COMPOSER`<br>`TO_DONE_EFFORT_PR_REVIEWER` | Effort for one phase; beats `TO_DONE_EFFORT` |
 
-By default Opus implements and reviews, Sonnet plans and composes. Every phase runs at `medium` effort except the reviewer, which runs at `high` because it is the last gate before a human reads the PR. An effort outside the five levels stops the loop at startup. The loop prints the resolved model and effort per phase on startup, so the console log's `Agents:` line records what produced that run.
+By default `opus` implements and reviews, `sonnet` plans and composes. Claude Code resolves these aliases for your provider. Run `scripts/build-image.sh --no-cache` to refresh the image's CLIs. Every phase runs at `medium` effort except the reviewer, which runs at `high` because it is the last gate before a human reads the PR. An effort outside the five levels stops the loop at startup. Startup logs each phase's configured model and effort in the console log's `Agents:` line.
 
 Anything in this table can also live in the target repo's `.to-done/config`, as `KEY=value` lines; the host environment wins over the file. `config` is committed, so credentials never go there; they go in the gitignored `secrets` beside it.
 

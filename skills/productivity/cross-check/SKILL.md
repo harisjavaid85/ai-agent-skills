@@ -190,7 +190,7 @@ Use this concise final-report shape, giving each participant from `.review-state
 Cross-check: approved after 2 reviews.
 
 Requester: claude / claude-opus-5-5 / effort unknown
-Reviewer: codex / gpt-6-astra / effort high
+Reviewer: codex / gpt-6.3-astra / effort high
 Accepted findings: 3
 Withdrawn findings: 1
 Unresolved findings: 0

@@ -47,10 +47,10 @@ const effort = (phase: string, fallback: Effort): Effort => {
 
 // The reviewer is the last gate before a human reads the PR, so it thinks hardest.
 const AGENTS = {
-  planner: { model: model("PLANNER", "claude-sonnet-5-5"), effort: effort("PLANNER", "medium") },
-  implementer: { model: model("IMPLEMENTER", "claude-opus-5-5"), effort: effort("IMPLEMENTER", "medium") },
-  prComposer: { model: model("PR_COMPOSER", "claude-sonnet-5-5"), effort: effort("PR_COMPOSER", "medium") },
-  prReviewer: { model: model("PR_REVIEWER", "claude-opus-5-5"), effort: effort("PR_REVIEWER", "high") },
+  planner: { model: model("PLANNER", "sonnet"), effort: effort("PLANNER", "medium") },
+  implementer: { model: model("IMPLEMENTER", "opus"), effort: effort("IMPLEMENTER", "medium") },
+  prComposer: { model: model("PR_COMPOSER", "sonnet"), effort: effort("PR_COMPOSER", "medium") },
+  prReviewer: { model: model("PR_REVIEWER", "opus"), effort: effort("PR_REVIEWER", "high") },
 };
 
 const agentFor = (phase: keyof typeof AGENTS) =>

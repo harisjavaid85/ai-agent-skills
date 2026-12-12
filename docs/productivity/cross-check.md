@@ -20,7 +20,7 @@ The **Requester** is whichever agent you are talking to; the **Reviewer** is the
 
 | You say | Reviewer |
 |---|---|
-| nothing about the Reviewer | the other harness from the one you are in, at the [script's default model](https://github.com/harisjavaid85/ai-agent-skills/blob/main/skills/productivity/cross-check/scripts/review.sh) for that harness and `high` effort |
+| nothing about the Reviewer | the other harness from the one you are in, at its default model (see below) and `high` effort |
 | "with Codex" / "with Claude" | that harness, even when it is the one you are in |
 | "with Claude Opus at high effort" | that harness, model, and effort, passed through as given |
 
@@ -43,8 +43,11 @@ Yes, when you ask for it, and the record logs both sides. A same-family review i
 **Which effort values work?**
 Whatever the Reviewer's harness accepts, passed through unchanged: Codex takes `minimal`, `low`, `medium`, `high`, `xhigh`; Claude Code takes `low`, `medium`, `high`, `xhigh`, `max`. The harness rejects anything else.
 
+**Which model does the Reviewer run when I don't name one?**
+A Claude Reviewer gets `opus`, Claude Code's alias for the newest Opus it knows. A Codex Reviewer gets no model, so Codex picks: the `model` line in its `config.toml`, else its recommended model. Update the CLI to pick up a new release. The report shows the resolved model when available, otherwise the requested model or `harness default`.
+
 **Why does the Requester line say `unknown`?**
-The Requester reports on itself, and an agent often cannot see its own settings: effort is usually hidden, and under Codex the model is too. It writes `unknown` rather than guess. The Reviewer line never needs it, because the script always passes the Reviewer an explicit model and effort, and records them.
+The Requester reports on itself, and an agent often cannot see its own settings: effort is usually hidden, and under Codex the model is too. It writes `unknown` rather than guess. The Reviewer line rarely does: the script sets its effort and reads the model its harness reports.
 
 ## It's working if
 
