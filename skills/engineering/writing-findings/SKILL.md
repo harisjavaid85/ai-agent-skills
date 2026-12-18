@@ -59,7 +59,7 @@ Each group opens with its label in bold on its own line, then its items: `**Need
 
 Separate items with a blank line, so each reads as its own block in a terminal.
 
-**Limits**: a title of at most 20 words, a call of at most 35, an option of at most 30. They bind what you write; a title carried from another report keeps its words.
+**Limits**: a title of at most 20 words, a call of at most 35, an option of at most 30, not counting a quoted statement. They bind what you write; a title carried from another report keeps its words.
 
 Write plain Markdown that reads the same raw in a terminal and rendered on GitHub: no tables or HTML inside the groups, and at most one level of nesting.
 

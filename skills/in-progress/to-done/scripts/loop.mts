@@ -285,12 +285,15 @@ type GithubIssue = {
 };
 
 function githubFrontier(): Frontier {
-  const candidates: GithubIssue[] = JSON.parse(
-    sh(
-      `gh issue list --state open --label "${SPEC_LABEL}"` +
-        ` --json number,title,labels,body --limit 200`,
-    ) || "[]",
-  );
+  // gh lists newest first; creation order is the fallback ranking.
+  const candidates: GithubIssue[] = (
+    JSON.parse(
+      sh(
+        `gh issue list --state open --label "${SPEC_LABEL}"` +
+          ` --json number,title,labels,body --limit 200`,
+      ) || "[]",
+    ) as GithubIssue[]
+  ).sort((a, b) => a.number - b.number);
 
   const remaining: Ticket[] = [];
   const workable: Ticket[] = [];
@@ -1020,8 +1023,11 @@ async function finalize(
 
   const missing = reviewPostcondition(pr.number);
   if (missing) console.error(`   ${missing}`);
-  else console.error(`Handed to ${assignee ? `@${assignee}` : LABELS.readyForHuman}.`);
+  else reportHandOver(assignee);
 }
+
+const reportHandOver = (assignee: string): void =>
+  console.error(`Handed to ${assignee ? `@${assignee}` : LABELS.readyForHuman}.`);
 
 // ---------------------------------------------------------------------------
 // The loop
@@ -1721,6 +1727,7 @@ async function main(): Promise<void> {
       await runPrReviewer(pr!.number);
       const missing = reviewPostcondition(pr!.number);
       if (missing) fail(missing);
+      reportHandOver(tokenOwner());
       return;
     }
   }
