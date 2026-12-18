@@ -1,0 +1,3 @@
+interface:
+  display_name: "Writing Findings"
+  short_description: "Format for reporting findings and decisions"

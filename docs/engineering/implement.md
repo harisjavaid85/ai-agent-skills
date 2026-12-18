@@ -2,7 +2,7 @@
 
 `implement` turns one concrete work item into reviewed, verified code and leaves the result uncommitted for a separate commit step. Its source is the exact issue or path you name, or the settled current conversation when you supply no argument; it never selects work from a lifecycle or ticket collection.
 
-It executes autonomously once invoked. Ordinary gaps and conflicts get a decision and an entry under **open questions for a human**, so an unattended run keeps going; it stops with a structured `BLOCKED` result only for a **decision** you never made, which continuing would build on, or a **fault** it cannot get past, such as infrastructure that is down.
+It executes autonomously once invoked. Ordinary gaps and conflicts get a decision and an item under **Needs your decision**, so an unattended run keeps going; it stops with a structured `BLOCKED` result only for a **decision** you never made, which continuing would build on, or a **fault** it cannot get past, such as infrastructure that is down.
 
 ## When to reach for it
 
@@ -30,7 +30,7 @@ The glossary and ADRs are **records**: the code conforms to them. When a ticket 
 
 ## One review, clean handoff
 
-After implementation, `implement` runs [code-review](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/code-review.md) once over the complete included working tree. It fixes findings it judges valid, records why it declines any others, and runs the repository's prescribed verification after remediation. The review is intentionally bounded to one pass.
+After implementation, `implement` runs [code-review](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/code-review.md) once over the complete included working tree. It fixes findings it judges valid, records why it declines any others, and runs the repository's prescribed verification after remediation. The report lists every finding, route, and open question in the [writing-findings](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/writing-findings.md) format: **Needs your decision**, **Declined**, **Fixed**. The review is intentionally bounded to one pass.
 
 The terminal report ends in `COMPLETE` or `BLOCKED` and leaves issue state, PR state, and Git history untouched. Use [commit](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/commit.md) when you are ready to turn the working tree into history; use [cross-check](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/productivity/cross-check.md) separately when the implementation warrants an independent review by another harness or model.
 
@@ -42,11 +42,11 @@ Yes. A comment is how you change or clarify a ticket without rewriting it: a hum
 
 **Does it read the parent spec?**
 
-Yes, when the ticket belongs to one. The spec is context; the ticket is the work. Where they disagree the ticket wins, as the narrower and later decision, and the report lists the conflict under open questions for a human. A ticket with no findable parent proceeds on its own.
+Yes, when the ticket belongs to one. The spec is context; the ticket is the work. Where they disagree the ticket wins, as the narrower and later decision, and the report lists the conflict under **Needs your decision**. A ticket with no findable parent proceeds on its own.
 
 **Why did it put the code somewhere other than the ticket said?**
 
-The placement was a **route**, and the repo's standards won. The report names it under **Routes set aside**. Give a reason in the ticket when a placement matters, and it binds.
+The placement was a **route**, and the repo's standards won. The report lists it under **Declined**, naming the standard. Give a reason in the ticket when a placement matters, and it binds.
 
 ## It's working if
 
@@ -55,7 +55,7 @@ The placement was a **route**, and the repo's standards won. The report names it
 - Behaviour is built in red-green slices through public seams.
 - One Standards + Spec review is remediated before final verification.
 - The terminal reports `COMPLETE`, or `BLOCKED` with its kind and a concrete reason.
-- Every call it made without you appears under open questions for a human, with what it chose and why.
+- Every call it made without you is in the report: a route it set aside under **Declined**, anything you might decide differently under **Needs your decision** with what the code does now, why, and your options.
 - An ADR or glossary entry it files reads exactly as the spec wrote it.
 - The completed working tree remains uncommitted.
 

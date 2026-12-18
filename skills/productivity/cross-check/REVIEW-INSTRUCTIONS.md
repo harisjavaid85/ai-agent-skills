@@ -57,7 +57,7 @@ NEEDS_USER_DECISION: <count>
 
 ## Findings
 
-### F1: Short title
+### F1: <the problem, in at most 20 words>
 - Classification: NEEDS_REVISION | NEEDS_USER_DECISION | RESOLVED | WITHDRAWN
 - Evidence: <repository evidence or concrete reasoning gap>
 - Impact: <why this is material>
@@ -65,7 +65,7 @@ NEEDS_USER_DECISION: <count>
 
 ## Request Or Constraint Risks
 
-### R1: Short title
+### R1: <the risk, in at most 20 words>
 - Impact: <risk created by the request or settled constraint>
 - Recommendation: <suggested user-owned decision>
 

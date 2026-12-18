@@ -26,7 +26,7 @@ An issue or ticket is its body plus its comments, read in order:
 
 An AI disclaimer, in any wording, marks text an agent wrote; whether that text is a report or a brief is its role: an account of work done, or a specification to work from. Where text carries no disclaimer, tell its author by its content.
 
-When the ticket belongs to a spec, also read the parent spec and its comments through the repository's documented issue-tracker workflow. The spec is context; the ticket is the work item. Where the ticket or its comments conflict with the spec, the ticket wins, and the conflict goes under **Open questions for a human** in the final report. A ticket with no parent, or whose parent cannot be found, proceeds on the ticket alone.
+When the ticket belongs to a spec, also read the parent spec and its comments through the repository's documented issue-tracker workflow. The spec is context; the ticket is the work item. Where the ticket or its comments conflict with the spec, the ticket wins, and the conflict is a **Needs your decision** item in the final report. A ticket with no parent, or whose parent cannot be found, proceeds on the ticket alone.
 
 When the ticket has a `## Records` section, resolve the text of each entry it names from the spec it references, as that spec's human comments amend it. An entry whose text cannot be found ends the run `BLOCKED`.
 
@@ -67,7 +67,7 @@ Run the `/code-review` skill exactly once. Pass it:
 - Each departure recorded so far: a route set aside for a standard, or ticket detail set aside for a record, naming the standard or record behind it.
 - Any paths excluded in step 2.
 
-Judge every finding by **Precedence and stopping**, and fix every finding that holds for the work item. An accepted finding that sets a route aside goes under **Routes set aside**, naming the route it replaced. A finding against the text of a filed record goes under **Open questions for a human**, and the filed text stays as the spec wrote it. For each declined finding record what the reviewer asked for and why you declined it. Do not rerun `/code-review`.
+Judge every finding by **Precedence and stopping**, and fix every finding that holds for the work item. Each finding becomes an item in the final report, placed by **Precedence and stopping** when it sets a route aside or contests the text of a filed record; the filed text stays as the spec wrote it. Do not rerun `/code-review`.
 
 After remediation, re-read every line of prose the change wrote, from the files rather than from memory, each against its own format:
 
@@ -92,23 +92,23 @@ The work source owns **what** the change delivers; the repository's standards an
 
 1. **Outcome and contracts bind.** What the work source delivers, the outcome each acceptance criterion verifies, and anything outside the work item depends on: public interfaces, schema, seams, names other tickets or callers use. The test for a contract: does anything outside this work item depend on it?
 2. **Everything else the work source names is a route**, wherever it appears, an acceptance criterion included: file placement, internal helper names and shapes, test layout. A route yields to the repository's standards unless the work source states a reason for it, and to its records always.
-3. **A conflict the first two rules do not settle is the user's.** Act as the table says, and list it under **Open questions for a human**.
+3. **A route is yours to set aside; every other call is the user's.** Act as the table says. A route set aside is a **Declined** item. Every other call the work makes without the user, a conflict settled or a gap filled, is a **Needs your decision** item, the table's action being what the work currently does.
 
 The work lands on a branch a human reviews, where a wrong call is cheap to correct and a stopped run is expensive. Stop only for a **decision** the user never made, which continuing would build on, or a **fault** the run cannot get past:
 
 | Situation | Action |
 | --- | --- |
-| A route with no stated reason conflicts with a standard | Follow the standard; list the route under **Routes set aside** |
+| A route with no stated reason conflicts with a standard, or any route conflicts with a record | Follow the standard or record |
 | A route with a stated reason conflicts with a standard | Follow the route |
-| An outcome or contract conflicts with a standard | Follow the work source; list it under **Open questions for a human** |
-| The work source contradicts a record, and the outcome can still be delivered as the record says | Follow the record; list it under **Open questions for a human** |
-| Ordinary ambiguity | The smallest conservative interpretation (step 3); list it under **Open questions for a human** |
+| An outcome or contract conflicts with a standard | Follow the work source |
+| An outcome or contract contradicts a record, and the outcome can still be delivered as the record says | Follow the record |
+| Ordinary ambiguity | The smallest conservative interpretation (step 3) |
 | A decision only the user can make: a record change the outcome needs and the work item does not authorize, a missing or unresolvable source, a Records entry whose text cannot be found, irreconcilable requirements, an operation with no safe default | `BLOCKED`, kind `decision` |
 | A fault: unavailable required infrastructure, verification that stays red | `BLOCKED`, kind `fault` |
 
-Each entry under **Open questions for a human** says what was chosen and why.
-
 ## Final report
+
+Call the Skill tool with "writing-findings" for the findings groups.
 
 ```markdown
 ## Implementation
@@ -116,6 +116,7 @@ Each entry under **Open questions for a human** says what was chosen and why.
 Status: COMPLETE | BLOCKED
 Source: <issue, path, or current conversation>
 Fixed point: <starting SHA>
+Code review: completed once | not run: <blocker>
 
 ### Changes
 
@@ -127,29 +128,16 @@ Fixed point: <starting SHA>
 - Red-green slices: <brief summary>
 - Exceptions: <non-behavioural changes and why no test applied, if any>
 
-### Code review
-
-- Status: completed once | not run: <blocker>
-- Findings accepted and fixed: <count; omit when not run>
-- Findings declined: <count; omit when not run>
-  - `<file:line>`: <what the reviewer asked for>. Declined: <why, specific enough to judge without asking>
-
 ### Verification
 
 - `<command>`: <outcome>
 
-### Routes set aside
-
-- <the route the work source named> → <the standard followed instead>, <during the build | from finding `<file:line>`>; omit when none
-
-### Open questions for a human
-
-- <what was chosen, and why; omit when none>
+<findings groups>
 
 ### Blocker
 
 - Kind: decision | fault
-- <for `decision`: what must be decided, naming the record and the conflict when it is a record change; for `fault`: the failure and the partial state; only in a `BLOCKED` report>
+- <for `decision`: the F<n> of its Needs your decision item; for `fault`: the failure and the partial state; only in a `BLOCKED` report>
 
 Working tree is uncommitted.
 ```

@@ -101,7 +101,8 @@ upstream's edits to the parts it does not touch.
   from any orchestrating skill. Upstream's later commit-before-review (`fe3b143`) is left out:
   `to-done` relies on the uncommitted handoff to `/commit`. Also carries the Records work below.
 - **`code-review`** *(function)*. Reviews the complete working tree since a fixed point, where
-  upstream reviews the diff; a spec source the caller supplies wins over discovery. Also carries the
+  upstream reviews the diff; a spec source the caller supplies wins over discovery. Reports each
+  finding as a `writing-findings` item, numbered across both axes. Also carries the
   Records work below.
 - **`tdd`** *(function)*. Treats a seam the work source or caller names as agreed, where upstream
   confirms every seam with the user; this is what lets `implement` run autonomously.
@@ -117,7 +118,7 @@ upstream's edits to the parts it does not touch.
 ### Fork-only skills
 
 `commit`, `open-pr`, `merge`, `cross-check`, `setup-claude-code`, `write-a-skill`, `bootstrap-glossary`,
-`setup-repo-skills`, and `summarize` in the promoted buckets; `to-done` and the `kb-*`
+`setup-repo-skills`, `summarize`, and `writing-findings` in the promoted buckets; `to-done` and the `kb-*`
 family in `in-progress/`. Upstream has none of them, so they conflict only where rename detection
 pairs one of their files with an upstream file; otherwise what can break is a dependency on an
 upstream file:
@@ -137,7 +138,10 @@ upstream file:
   upstream renames those terms or files, follow.
 - **`bootstrap-glossary`** *(function)* links the formats in `domain-modeling/`. When upstream moves or
   renames them, repoint.
-- **`to-done`** *(function)* depends on `implement`'s report sections and `BLOCKED` kinds, and on the
+- **`writing-findings`** *(function)* is the report format `implement` and `code-review` load through
+  the Skill tool, as `cross-check` does. Upstream's versions of the first two do not, so
+  a hand-merge keeps those calls and their findings groups.
+- **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, and on the
   runtime dependencies in `package.json`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
@@ -188,7 +192,7 @@ Keep at a conflict:
 - `to-tickets`: `## Records` in both templates and its assignment rule, the title line, and the
   reason line in the acceptance-criteria rules.
 - `implement`: filing Records, `## Precedence and stopping`, the prose re-read, and the report's
-  **Routes set aside** and **Open questions for a human**.
+  findings groups from `writing-findings`.
 - `code-review`: the per-kind standards and the Spec axis's records and departures checks.
 
 The title line, one sentence starting "A title names the outcome", is byte-identical in `commit`,

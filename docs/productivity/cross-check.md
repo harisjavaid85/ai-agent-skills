@@ -54,7 +54,7 @@ The Requester reports on itself, and an agent often cannot see its own settings:
 - Each round leaves a review file under `.cross-checks/<review-slug>/`, and your working tree and staging area are exactly as they were before the round.
 - That directory's `.review-state` names the Requester and the Reviewer, each with harness, model, and effort, and who wrote the artifact.
 - A Reviewer that edits a file, stages one, or commits fails the round with the change already undone, and a Codex whose sandbox cannot start stops with a message instead of a review that quietly read nothing.
-- The final report carries `Requester:` and `Reviewer:` lines, a review count, and an accepted, withdrawn, and unresolved tally, and never claims approval for findings left open.
+- The final report carries `Requester:` and `Reviewer:` lines and a review count, then the findings under **Needs your decision**, **Declined**, and **Fixed** in the [writing-findings](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/writing-findings.md) format, and never claims approval for findings left open.
 
 ## Where it fits
 
