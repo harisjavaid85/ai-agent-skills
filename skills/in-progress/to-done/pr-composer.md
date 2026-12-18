@@ -3,6 +3,7 @@ You are the PR composer for spec `{{SPEC_SLUG}}`. Open or refresh the draft pull
 ## Inputs
 
 - **BRANCH**: `{{BRANCH}}`
+- **BASE**: `{{BASE}}`, the branch the PR targets
 - **SPEC_SLUG**: `{{SPEC_SLUG}}`
 - **TRACKER**: `{{TRACKER}}`, either `github` or `local`
 - **MODE**: `{{MODE}}`, `complete` when the queue drained, `partial` when the loop stopped early
@@ -19,7 +20,7 @@ You are the PR composer for spec `{{SPEC_SLUG}}`. Open or refresh the draft pull
 **Discipline**: {{DISCIPLINE}}
 
 1. **Compose the caller extra block** below whenever the loop stopped early (`partial` mode) or there is stuck work (**WIP_BRANCHES** is non-empty). In `complete` mode with no stuck work, pass no block: `/open-pr`'s own enrichment already reports the spec and every closed ticket, and there is nothing unfinished to describe.
-2. **Run `/open-pr auto {{SPEC_SLUG}} draft`**, passing the block as the caller extra block when there is one. It owns the push, the base branch, existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop; there is no PR to label.
+2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft base={{BASE}}`, passing the block as the caller extra block when there is one. It owns the push, existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop; there is no PR to label.
 3. **Mark it stalled and assign it.** Every PR you open starts here, whatever ended the loop. A finished review is the only thing that clears it, so a run that dies before then leaves an accurate signal instead of none.
    - `gh pr edit <pr> --add-label "{{SPEC_LABEL}}" --add-label "{{STALLED_LABEL}}"`. Create a label first if the repository does not have it: `gh label create "<name>"`.
    - `gh pr edit <pr> --add-assignee "{{ASSIGNEE}}"`, unless **ASSIGNEE** is empty.

@@ -12,6 +12,9 @@ export const shInput = (command: string, input: string): string =>
 
 export const git = (args: string): string => sh(`git ${args}`);
 
+/** One shell word, whatever the value holds: a branch name may carry any character git allows. */
+export const quote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
+
 /**
  * Everything the error says. `execSync` sets `message` to "Command failed: <cmd>"
  * and puts the real reason in `stderr`, so the first line alone names the command

@@ -5,10 +5,11 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { git, message, sh } from "./git.mts";
+import { git, message, quote, sh } from "./git.mts";
 import { classify, IncompleteError } from "./failures.mts";
 import { branchExists, refExists, removeWorktreeFor } from "./branches.mts";
 import { publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
+import { baseRefusal, compareToOrigin, prBaseFailure, resolveBase, reviewTargetFailure } from "./base.mts";
 
 // Drains a spec's agent-ready tickets to a reviewed draft PR:
 //   plan → implement one ticket → re-plan → … → compose PR → review
@@ -106,19 +107,22 @@ const EMPTY_FRONTIER: Frontier = { workable: [], remaining: [], excluded: [] };
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-const USAGE = "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review] [--force]";
+const USAGE =
+  "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review] [base=<branch>] [--force]";
 
 // ---------------------------------------------------------------------------
 // Launch configuration
 // ---------------------------------------------------------------------------
 
-const { slug, phase, phaseArg, force } = parseArgs(process.argv.slice(2));
+const { slug, phase, phaseArg, force, explicitBase } = parseArgs(process.argv.slice(2));
 
 // Repo-relative, because most reads go through a git ref rather than the disk.
 const SCRATCH_DIR = `.scratch/${slug}`;
 const SCRATCH_ISSUES = `${SCRATCH_DIR}/issues`;
 const TRACKER = existsSync(path.resolve(SCRATCH_ISSUES)) ? "local" : "github";
 const BRANCH = `agent/${slug}`;
+// Local git config, so a re-run from any checkout finds the base without base=.
+const BASE_KEY = `branch.${BRANCH}.toDoneBase`;
 const SPEC_LABEL = `spec:${slug}`;
 
 // Run context for the save subsystem, so it reads nothing from module scope.
@@ -148,6 +152,7 @@ reportCodexCredential();
 // After the config trail, so a missing image still shows what would have run.
 requireImage();
 requireQueue();
+const BASE = resolveLaunchBase();
 mkdirSync(LOG_DIR, { recursive: true });
 
 /**
@@ -609,10 +614,15 @@ function ticketIsClosed(ticket: number, ref: string): boolean {
  */
 const ticketBranch = (ticket: number): string => `${BRANCH}-${ticket}`;
 
-/** Seeds whenever the branch carries no queue, so a hand-cut base branch is seeded too. */
+/** Cuts from origin/<base>. Seeds whenever the branch carries no queue, so a hand-cut branch is seeded too. */
 function ensureSharedBranch(): void {
-  if (!branchExists(BRANCH)) git(`branch ${BRANCH}`);
+  if (!branchExists(BRANCH)) git(`branch --no-track ${BRANCH} ${quote(`refs/remotes/origin/${BASE}`)}`);
+  storeBase();
   if (TRACKER === "local" && ticketFilesAt(BRANCH).length === 0) seedQueue();
+}
+
+function storeBase(): void {
+  git(`config ${BASE_KEY} ${quote(BASE)}`);
 }
 
 /**
@@ -771,6 +781,13 @@ async function runPrComposer(
   wipBranches: string[],
   assignee: string,
 ): Promise<void> {
+  // Every attempt: composing for a retargeted PR would open a second PR to the old base.
+  const existing = findPr();
+  const wrongBase = existing && prBaseFailure(existing, BASE);
+  if (wrongBase) {
+    console.error(`   Not composing: ${wrongBase}`);
+    return;
+  }
   await runPhase("pr-composer", () =>
     run({
       sandbox: phaseSandbox(),
@@ -782,6 +799,7 @@ async function runPrComposer(
         SPEC_SLUG: slug,
         TRACKER,
         BRANCH,
+        BASE,
         MODE: mode,
         INCOMPLETE_REASON: reason,
         REMAINING: JSON.stringify(titlesOnly(frontier.remaining)),
@@ -810,6 +828,8 @@ async function runPrReviewer(pr: number): Promise<void> {
     );
   }
 
+  // Computed here, so the prompt carries a commit rather than a branch name to quote.
+  const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${BRANCH}`);
   await runPhase("pr-reviewer", () =>
     run({
       sandbox: phaseSandbox(codex),
@@ -821,6 +841,8 @@ async function runPrReviewer(pr: number): Promise<void> {
         SPEC_SLUG: slug,
         TRACKER,
         BRANCH,
+        BASE,
+        FIXED_POINT: fixedPoint,
         PR: String(pr),
         REVIEW_MARKER,
         STALLED_LABEL: LABELS.needsInfo,
@@ -841,23 +863,49 @@ async function runPrReviewer(pr: number): Promise<void> {
 
 type PullRequest = {
   number: number;
+  baseRefName: string;
   isDraft: boolean;
   headRefOid: string;
+  headRepository: { name: string } | null;
+  headRepositoryOwner: { login: string } | null;
   labels: { name: string }[];
   assignees: { login: string }[];
 };
 
+/** The branch's one open PR, its head in the repository origin pushes to; more than one throws. */
 function findPr(): PullRequest | undefined {
-  const found: PullRequest[] = JSON.parse(
-    sh(
-      `gh pr list --head "${BRANCH}" --state open` +
-        ` --json number,isDraft,headRefOid,labels,assignees --limit 1`,
-    ) || "[]",
-  );
+  const origin = ghRepo("--push origin");
+  const found = (
+    JSON.parse(
+      sh(
+        `gh pr list --head "${BRANCH}" --state open` +
+          ` --json number,baseRefName,isDraft,headRefOid,headRepository,headRepositoryOwner,labels,assignees --limit 100`,
+      ) || "[]",
+    ) as PullRequest[]
+  ).filter((p) => `${p.headRepositoryOwner?.login}/${p.headRepository?.name}`.toLowerCase() === origin);
+  if (found.length > 1) {
+    throw new Error(
+      `${BRANCH} has more than one open PR (${found.map((p) => `#${p.number} to ${p.baseRefName}`).join(", ")}); close all but one.`,
+    );
+  }
   return found[0];
 }
 
 const hasLabel = (pr: PullRequest, name: string): boolean => pr.labels.some((l) => l.name === name);
+
+/** gh's owner/name, lowercased: of the URL a `git remote get-url` call prints, or of gh's own repository. */
+function ghRepo(getUrlArgs?: string): string {
+  const repo = getUrlArgs ? `"$(git remote get-url ${getUrlArgs})"` : "";
+  return sh(`gh repo view ${repo} --json nameWithOwner --jq .nameWithOwner`).toLowerCase();
+}
+
+/** Why the PR cannot be reviewed now: it targets another base, or the local branch is not its head. */
+function reviewTarget(pr: PullRequest): string | undefined {
+  return reviewTargetFailure(pr, BASE, gitOrUndefined(`rev-parse --verify --quiet ${BRANCH}`));
+}
+
+/** Postcondition wording for a PR retargeted mid-run. */
+const targetsBase = (pr: PullRequest): string => `the base \`${BASE}\` (it targets ${pr.baseRefName})`;
 
 /** A PR nobody is told about is a PR nobody reviews. Checked so a missing signal can be retried. */
 function prPostcondition(assignee: string): {
@@ -874,6 +922,7 @@ function prPostcondition(assignee: string): {
 
   const missing: string[] = [];
   if (pr.headRefOid !== git(`rev-parse ${BRANCH}`)) missing.push("the branch tip");
+  if (pr.baseRefName !== BASE) missing.push(targetsBase(pr));
   if (!hasLabel(pr, SPEC_LABEL)) missing.push(`the \`${SPEC_LABEL}\` label`);
   if (!hasLabel(pr, LABELS.needsInfo)) missing.push(`the \`${LABELS.needsInfo}\` label`);
   if (assignee && !pr.assignees.some((a) => a.login === assignee)) {
@@ -908,6 +957,7 @@ function reviewPostcondition(number: number): string | undefined {
 
   const missing: string[] = [];
   if (pr && pr.headRefOid !== git(`rev-parse ${BRANCH}`)) missing.push("the branch tip");
+  if (pr && pr.baseRefName !== BASE) missing.push(targetsBase(pr));
 
   // The reviewer posts a new verdict on every run, so the newest one decides.
   const verdict = comments.findLast((c) => c.body.includes(REVIEW_MARKER));
@@ -958,6 +1008,11 @@ async function finalize(
 
   if (mode === "partial") {
     console.error(`Stopped early. PR #${pr.number} left at \`${LABELS.needsInfo}\`.`);
+    return;
+  }
+  const unreviewable = reviewTarget(pr);
+  if (unreviewable) {
+    console.error(`   Not reviewing: ${unreviewable}`);
     return;
   }
 
@@ -1487,8 +1542,14 @@ function parseArgs(all: string[]): {
   phase: string;
   phaseArg?: string;
   force: boolean;
+  explicitBase?: string;
 } {
-  const argv = all.filter((a) => !a.startsWith("--"));
+  // base=<branch> may sit anywhere, so it comes out before the positional parse.
+  const bases = all.filter((a) => a.startsWith("base="));
+  if (bases.length > 1) fail(`base= given more than once\n${USAGE}`);
+  const explicitBase = bases[0]?.slice("base=".length);
+  if (explicitBase === "") fail(`base= needs a branch name\n${USAGE}`);
+  const argv = all.filter((a) => !a.startsWith("--") && !a.startsWith("base="));
   const force = all.includes("--force");
   const unknown = all.filter((a) => a.startsWith("--") && a !== "--force");
   if (unknown.length > 0) fail(`Unknown option: ${unknown[0]}\n${USAGE}`);
@@ -1501,7 +1562,80 @@ function parseArgs(all: string[]): {
   if (phase === "implement" && !Number.isFinite(Number(phaseArg))) {
     fail("Usage: loop.mts <slug> implement <ticket>");
   }
-  return { slug: slug!, phase, phaseArg, force };
+  return { slug: slug!, phase, phaseArg, force, explicitBase };
+}
+
+// Declarations, not consts: resolveLaunchBase() runs at module scope, past a const's TDZ.
+function gitOrUndefined(args: string): string | undefined {
+  try {
+    return git(args) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isAncestor(a: string, b: string): boolean {
+  try {
+    git(`merge-base --is-ancestor ${a} ${b}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Read once at startup: switching the checkout mid-run changes nothing. */
+function resolveLaunchBase(): string {
+  // gh must target the repository the base is fetched from.
+  let target = "";
+  let fetched = "";
+  try {
+    target = ghRepo();
+    fetched = ghRepo("origin");
+  } catch (e) {
+    fail(`Could not resolve the GitHub repository: ${message(e)}`);
+  }
+  if (target !== fetched) {
+    fail(`Refusing to start: gh targets ${target} but origin fetches from ${fetched}; run gh repo set-default ${fetched}.`);
+  }
+  let pr: PullRequest | undefined;
+  try {
+    pr = findPr();
+  } catch (e) {
+    fail(`Could not check for an open pull request: ${message(e)}`);
+  }
+  const resolved = resolveBase({
+    explicit: explicitBase,
+    stored: gitOrUndefined(`config --get ${BASE_KEY}`),
+    pr: pr && { number: pr.number, base: pr.baseRefName },
+    head: gitOrUndefined("symbolic-ref --short -q HEAD"),
+  });
+  if ("refusal" in resolved) return fail(`Refusing to start: ${resolved.refusal}`);
+
+  const { base, source } = resolved;
+  try {
+    git(`check-ref-format ${quote(`refs/heads/${base}`)}`);
+  } catch {
+    fail(`Refusing to start: ${base} is not a valid branch name.`);
+  }
+  // Fresh, with an explicit refspec: neither a stale cache nor a narrowed fetch config decides.
+  try {
+    git(`fetch --quiet origin ${quote(`+refs/heads/${base}:refs/remotes/origin/${base}`)}`);
+  } catch (e) {
+    fail(`Refusing to start: could not fetch origin/${base}: ${message(e)}`);
+  }
+  const local = gitOrUndefined(`rev-parse --verify --quiet ${quote(`refs/heads/${base}`)}`);
+  const origin = gitOrUndefined(`rev-parse --verify --quiet ${quote(`refs/remotes/origin/${base}`)}`);
+  const cmp = compareToOrigin({
+    local,
+    origin,
+    localInOrigin: !!local && !!origin && isAncestor(local, origin),
+    originInLocal: !!local && !!origin && isAncestor(origin, local),
+  });
+  const refusal = baseRefusal(base, cmp);
+  if (refusal) fail(`Refusing to start: ${refusal}`);
+
+  console.error(`Base: ${base} (${source})`);
+  return base;
 }
 
 async function main(): Promise<void> {
@@ -1512,10 +1646,16 @@ async function main(): Promise<void> {
     case "plan": {
       const frontier = computeFrontier();
       const warnings = launchWarnings(frontier);
-      const ranked = frontier.workable.length > 0 ? await runPlanner(frontier.workable) : [];
+      // The planner runs on the shared branch, which only a launch cuts: inspection writes nothing.
+      const canRank = frontier.workable.length > 0 && branchExists(BRANCH);
+      if (frontier.workable.length > 0 && !canRank) {
+        warnings.push(`workable is in creation order: ${BRANCH} does not exist yet, and the first launch cuts it`);
+      }
+      const ranked = canRank ? await runPlanner(frontier.workable) : frontier.workable;
       console.log(
         JSON.stringify(
           {
+            base: BASE,
             ...frontier,
             workable: titlesOnly(ranked),
             remaining: titlesOnly(frontier.remaining),
@@ -1548,6 +1688,7 @@ async function main(): Promise<void> {
     case "pr": {
       const frontier = computeFrontier();
       const mode = frontier.remaining.length === 0 ? "complete" : "partial";
+      ensureSharedBranch();
       const assignee = tokenOwner();
       await runPrComposer(
         mode,
@@ -1564,6 +1705,9 @@ async function main(): Promise<void> {
     case "review": {
       const pr = findPr();
       if (!pr) fail(`No open pull request for ${BRANCH}.`);
+      const unreviewable = reviewTarget(pr!);
+      if (unreviewable) fail(`Not reviewing: ${unreviewable}`);
+      storeBase();
       // A handed-over PR is stalled again first, so a review that dies or comes
       // back unavailable does not leave it claiming ready.
       if (hasLabel(pr!, LABELS.readyForHuman)) {

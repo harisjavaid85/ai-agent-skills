@@ -141,8 +141,8 @@ upstream file:
 - **`writing-findings`** *(function)* is the report format `implement` and `code-review` load through
   the Skill tool, as `cross-check` does. Upstream's versions of the first two do not, so
   a hand-merge keeps those calls and their findings groups.
-- **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, and on the
-  runtime dependencies in `package.json`.
+- **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
+  `base=` argument, and on the runtime dependencies in `package.json`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
   unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.

@@ -28,9 +28,9 @@ Callers may also supply an **extra markdown block** (see **Caller extra block**)
 1. **Preflight.** Confirm a GitHub remote exists and `gh` is authenticated (`git remote -v`, `gh auth status`). If either fails, report the blocker and stop, because a PR is impossible. Both modes.
 2. **Check the branch.** Resolve the base (see **Base**). Then:
    - HEAD **is** the resolved base → refuse; a branch can't PR itself. Tell the user to branch first.
-   - No commits ahead of base (`git log <base>..HEAD` empty) → report "nothing to PR" and stop.
+   - No commits ahead of base (`git log <base-sha>..HEAD` empty) → report "nothing to PR" and stop.
    - Working tree **dirty** → _Review:_ stop, "uncommitted changes; run `/commit` first" (approval is not a license to commit them). _Auto:_ push only committed work and report what was left uncommitted.
-3. **Detect an existing PR:** `gh pr list --head <branch> --base <base> --json number,url --limit 1`. Capture the number if one exists: this is the update path.
+3. **Detect an existing PR:** the branch's PR (see **Base**) targeting `<base>`. Capture its number if one exists: this is the update path.
 4. **Compose** the title and body per **Format**.
 5. **Build the plan:** title, base, draft/ready, body preview, and any warnings (dirty tree, ambiguous tag, suspected non-default base). In Review, wait for approval; in Auto, print it as a trail and proceed.
 6. **Push:** `git push -u origin <branch>` (sets upstream if unset). Pushing new commits refreshes the PR's diff on its own. Skip the push when the branch already matches `origin/<branch>`. A **Long-lived branch** with new commits to push stops the run, both modes.
@@ -49,7 +49,9 @@ Draft/ready is set only at create time. A re-run never toggles it.
 
 ## Base
 
-Resolve in order: `base=<branch>`; then the base of the branch's open PR (`gh pr list --head <branch> --json number,baseRefName`); then GitHub's default branch (`gh repo view --json defaultBranchRef -q .defaultBranchRef.name`). When the branch has more than one open PR and no `base=` is given, Review asks which; Auto stops and reports them. When resolution falls through to the default: in Review, if the branch's tracking info or merge-base points at a non-default base, surface it and ask; in Auto, use the default silently. The change list derives from `git log <base>..HEAD`, so the body stays consistent with the chosen base.
+The **branch's PR** is an open PR whose head is this branch in the repository `origin` pushes to; a same-named branch in another repository is not it. List them with `gh pr list --head <branch> --json number,url,baseRefName,headRepository,headRepositoryOwner` and keep those whose `<headRepositoryOwner.login>/<headRepository.name>` is `gh repo view "$(git remote get-url --push origin)" --json nameWithOwner -q .nameWithOwner`.
+
+Resolve in order: `base=<branch>`; then the base of the branch's PR; then GitHub's default branch (`gh repo view --json defaultBranchRef -q .defaultBranchRef.name`). When the branch has more than one open PR and no `base=` is given, Review asks which; Auto stops and reports them. When resolution falls through to the default: in Review, if the branch's tracking info or merge-base points at a non-default base, surface it and ask; in Auto, use the default silently. Every git comparison runs against `<base-sha>`, the base as the PR's target repository (`gh repo view --json nameWithOwner,url`) holds it, never a local `<base>`, which can be stale or absent. Fetch it fresh, `git fetch <source> refs/heads/<base>`, and take `<base-sha>` from `git rev-parse FETCH_HEAD`. `<source>` is the git remote whose URL `gh repo view <url> --json nameWithOwner` resolves to that repository (usually `origin`), else the repository's `url`. A failed fetch stops the run, both modes. The change list derives from `git log <base-sha>..HEAD`, so the body stays consistent with the chosen base.
 
 ## Long-lived branch
 
@@ -80,7 +82,7 @@ If neither probe answers, do **not** fail. Warn, skip enrichment, and open the s
 
 ## PR stack
 
-A branch is a PR stack when every first-parent commit in `<base>..HEAD` (`git log --first-parent`) is the commit GitHub recorded for merging a PR, whatever its subject: `gh api repos/{owner}/{repo}/commits/<sha>/pulls` returns a merged PR whose `merge_commit_sha` is that commit. Its PRs were already reviewed one by one, so the body lists them rather than their commits.
+A branch is a PR stack when every first-parent commit in `<base-sha>..HEAD` (`git log --first-parent`) is the commit GitHub recorded for merging a PR, whatever its subject: `gh api repos/{owner}/{repo}/commits/<sha>/pulls` returns a merged PR whose `merge_commit_sha` is that commit. Its PRs were already reviewed one by one, so the body lists them rather than their commits.
 
 ## Caller extra block
 
@@ -103,7 +105,7 @@ Pick the **dominant** tag across the branch's commits. Tag source, in order:
 
 1. If `docs/agents/commit-tags.md` is present → use its vocabulary and subject template.
 2. Otherwise:
-   - Infer from the branch's own commit subjects (`git log <base>..HEAD`); mirror their style (bracketed `[Feature]`, Conventional `feat:`, etc.).
+   - Infer from the branch's own commit subjects (`git log <base-sha>..HEAD`); mirror their style (bracketed `[Feature]`, Conventional `feat:`, etc.).
    - If commits carry no recognizable tags → no bracket; the title is the summary alone. Never fabricate a tag.
 
 Review asks when the commits' tags are genuinely mixed or ambiguous; Auto picks the dominant silently.
@@ -119,7 +121,7 @@ Compose the sections in the following order, with these conditions:
 - **Changes** appears when the branch has more than one logical change; omit it when a single clean commit makes the Summary sufficient.
 - **Testing** appears only when real verification was performed: state what was run, never an aspirational plan; omit otherwise.
 - **Notes** appears only when there's a genuine callout: out-of-scope / follow-ups, a known limitation or risk, a deliberate deviation from a reader-visible plan/spec (describe the deviation itself; never name a local plan file), a migration/deploy caveat, a pointer to where a reviewer should start or the riskiest part to scrutinize, or, for UI changes, a reminder to attach before/after screenshots. Terse bullets; omit the section otherwise.
-- **Records** joins the Notes whenever the branch adds, amends, or removes an ADR or a glossary term, and is reason enough for Notes to appear. Derive it from the branch diff (`git diff --name-status <base>...HEAD` for ADR files, and the diff of each `GLOSSARY.md` for its terms), one numbered entry per change: `Added ADR <path>: <title>`, `Amended ADR <path>: <title>`, `Removed ADR <path>: <title>`, or `Glossary terms added | updated | removed (<path>): <terms>`.
+- **Records** joins the Notes whenever the branch adds, amends, or removes an ADR or a glossary term, and is reason enough for Notes to appear. Derive it from the branch diff (`git diff --name-status <base-sha>...HEAD` for ADR files, and the diff of each `GLOSSARY.md` for its terms), one numbered entry per change: `Added ADR <path>: <title>`, `Amended ADR <path>: <title>`, `Removed ADR <path>: <title>`, or `Glossary terms added | updated | removed (<path>): <terms>`.
 
 Those two sections reference their tickets in the form the answering probe resolves:
 
@@ -143,7 +145,7 @@ A local permalink pins the commit (`<repo-url>/blob/<sha>/<path>` for the file t
 
 ## Changes
 
-<Commits: 3-6 thematic bullets grouped by logical change, not one per commit. Derive from `git log <base>..HEAD` and the diff, but curate: merge WIP/fixup commits into the change they serve.
+<Commits: 3-6 thematic bullets grouped by logical change, not one per commit. Derive from `git log <base-sha>..HEAD` and the diff, but curate: merge WIP/fixup commits into the change they serve.
 PR stack: one bullet per PR, oldest first, as `#<n> <PR title>` (title from `gh pr view <n> --json title`).>
 
 - <change>

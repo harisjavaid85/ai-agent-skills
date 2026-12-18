@@ -26,6 +26,9 @@ A branch whose history is nothing but merged PRs, such as a release branch heade
 **Why did it stop instead of pushing my commits?**
 The branch is long-lived: it is the default branch, the repo's agent instructions name it, GitHub protects it, or other PRs have merged into it. New commits there belong on their own branch with their own PR.
 
+**Why does the change list differ from my local `main`?**
+The skill compares with the base as GitHub holds it, fetched fresh, never your local copy, so a stale or missing local base cannot change the body. When the base cannot be fetched, it stops and says so.
+
 **Will it mark my draft PR ready?**
 No. Draft or ready is chosen once, when the PR is created, and a re-run never changes it.
 

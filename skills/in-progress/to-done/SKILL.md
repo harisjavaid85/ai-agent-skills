@@ -14,10 +14,11 @@ This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` ha
 
 ## Arguments
 
-`/to-done <slug> [phase]`
+`/to-done <slug> [phase] [base=<branch>]`
 
 - `<slug>`: a `spec:<slug>` label on the issue tracker, or a `.scratch/<slug>/` directory. The loop detects which.
 - `[phase]`: run a single phase and stop, for inspection. Omit to run the whole loop.
+- `base=<branch>`: the branch the spec lands on, by default the branch checked out at launch. See **The shared branch**.
 
 | Phase | Does |
 | --- | --- |
@@ -73,7 +74,7 @@ Three things that bite:
 
 The loop inherits whatever state it starts from, and it runs for hours without a human. Confirm, in the target repo:
 
-- The base commit is the one intended, and the verify tier from the repo's agent guide passes on it. Every phase runs in a worktree of `agent/<slug>`, so uncommitted host work is never in the container; commit anything the tickets build on. A red baseline makes every ticket look broken.
+- `origin/<base>` is the commit intended, and the verify tier from the repo's agent guide passes on it. Every phase runs in a worktree of `agent/<slug>`, so uncommitted or unpushed host work is never in the container; commit and push anything the tickets build on. A red baseline makes every ticket look broken.
 - The host can push. The loop pushes the shared branch itself, using the `GH_TOKEN` from `secrets`.
 - `docs/agents/triage-labels.md` exists and maps `ready-for-agent`, `ready-for-human`, and `wontfix`. The loop reads this repo's actual label strings from it and refuses to start without it, rather than guessing and finding an empty queue.
 - `.sandcastle/` is gitignored (the loop writes worktrees there) and `.to-done/.gitignore` covers `logs/` and `secrets`.
@@ -84,7 +85,14 @@ Report any failure and stop. Do not repair the baseline as part of this skill.
 
 ### The shared branch
 
-The loop creates `agent/<slug>` from `HEAD` if it does not exist. To run against a different base, create it first; the loop uses whatever it finds.
+The **base** is the branch the spec lands on: the loop cuts `agent/<slug>` from `origin/<base>` when it does not exist (and uses it as it is when it does), the PR targets the base, and the review diffs against where the branch left it. Startup resolves it once: the open PR's base, else the base the first launch stored in local git config (`branch.agent/<slug>.toDoneBase`), else `base=`, else the branch checked out at launch. It logs `Base: <branch> (<where it came from>)`, and refuses to start when:
+
+- HEAD is detached and no `base=` was given.
+- `base=` disagrees with the open PR's or the stored base, since retargeting is a human's call (`gh pr edit --base`).
+- The base is an `agent/*` branch, or not a valid branch name.
+- `origin/<base>` does not exist, or cannot be fetched.
+- The local base has commits `origin/<base>` lacks, or has diverged from it. Push or reconcile it first.
+- `gh` resolves a different repository than the one `origin` fetches from, so the PR would target a base the loop did not fetch. `gh repo set-default` fixes it.
 
 For a `.scratch/<slug>/` queue, nothing needs committing by hand. The loop copies the queue onto the branch itself, so the agents can read a ticket and record closing it. That seed is the handover: **before it, the working copy is the queue; after it, the branch is**, which is what the implementers write to, and the local analogue of the GitHub remote.
 
@@ -97,10 +105,12 @@ Run from the target repo's root. Substitute this skill's base directory for `<sk
 ```sh
 mkdir -p .to-done/logs
 console=".to-done/logs/console-$(date -u +%Y%m%dT%H%M%SZ).log"
-setsid sh -c 'echo $$ > .to-done/logs/run.pid; exec node <skill-dir>/scripts/loop.mts <slug>' \
+setsid sh -c 'echo $$ > .to-done/logs/run.pid; exec node "$@"' sh <skill-dir>/scripts/loop.mts <slug> [phase] ['base=<branch>'] \
   > "$console" 2>&1 < /dev/null &
 echo "$console"
 ```
+
+Keep the phase and `base=<branch>` the user gave, and drop each otherwise. Quote the `base=` argument as one shell word: a branch name can hold `$` or `;`.
 
 `setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session dies mid-ticket the moment that session ends. A new session detaches it from that. Nothing is then watching stdout, hence the redirect: `$console` is the run's own narrative, and its first line names the directory the per-phase logs land in. Report both. `run.pid` is how the run is stopped.
 
@@ -110,7 +120,7 @@ If it refuses, report the reason and stop. Do not pass `--force` on the user's b
 
 It also refuses if the sandbox image is missing, naming `scripts/build-image.sh`. Run that from the target repo's root, let it finish, then retry. If it instead *warns* that the image bakes an older skills commit, report the warning: the run will proceed on skills as they were at that commit, which is a rebuild away from being fixed but silent if ignored.
 
-To inspect without launching, `... <slug> plan` prints `workable`, `remaining`, `excluded`, and the same warnings, and writes nothing.
+To inspect without launching, `... <slug> plan [base=<branch>]` prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, leaving the work branch and the queue unchanged. Before the first launch has cut `agent/<slug>`, `workable` is in creation order, since the planner ranks on that branch.
 
 If your harness allows, watch `$console` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `PR #`, `Stopped early`, `Handed to`) and the `run.pid` process ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
 
