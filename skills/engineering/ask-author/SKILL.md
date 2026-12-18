@@ -65,7 +65,7 @@ Three model-invoked references that run *beneath* the other skills, each the sin
 
 - **`/domain-modeling`**: sharpen the project's *domain* language: challenge a fuzzy term, resolve an overloaded word ("account" doing three jobs), record a hard-to-reverse decision as an ADR. It's the active discipline `/grill-with-context` drives to keep `GLOSSARY.md` a clean glossary.
 - **`/codebase-design`** is the deep-module vocabulary (module, interface, depth, seam, adapter, leverage, locality) for designing a module's *shape*: a lot of behaviour behind a small interface at a clean seam. `/tdd` and `/improve-codebase-architecture` both speak it.
-- **`/writing-findings`** is the one format for the findings a report hands you: grouped as **Needs your decision**, **Declined**, and **Fixed**, each titled as the problem and naming its source and the call made. `/cross-check`, `/implement`, and `/code-review` all report in it, so their reports merge by heading.
+- **`/writing-findings`** is the one format for the findings a report hands you: grouped as **Needs your decision**, **Declined**, and **Fixed**, each titled as the problem and naming its source and the call made. `/cross-check`, `/implement`, `/code-review`, and the `to-done` review all report in it, so their reports merge by heading.
 
 ## Phase boundaries
 

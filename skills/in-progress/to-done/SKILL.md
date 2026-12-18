@@ -134,8 +134,8 @@ The PR's labels say which of the two it is, and the loop verifies both states ra
 
 | Labels | Means |
 | --- | --- |
-| `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not finish. Unstick it; do not review yet. A `Cross-check: unavailable` verdict names what to fix before re-running the `review` phase |
-| `spec:<slug>` + `ready-for-human` | Drained and reviewed. Yours to look at |
+| `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not finish or approve. With no new verdict, unstick it; do not review yet. With one, settle what it names, a `Cross-check: unavailable` cause or its **Needs your decision** items, then re-run the `review` phase |
+| `spec:<slug>` + `ready-for-human` | Drained, and the cross-check approved. Yours to look at |
 
 To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed to the shared branch `agent/<slug>`.
 

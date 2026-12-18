@@ -139,7 +139,7 @@ upstream file:
 - **`bootstrap-glossary`** *(function)* links the formats in `domain-modeling/`. When upstream moves or
   renames them, repoint.
 - **`writing-findings`** *(function)* is the report format `implement` and `code-review` load through
-  the Skill tool, as `cross-check` does. Upstream's versions of the first two do not, so
+  the Skill tool, as `cross-check` and `to-done` do. Upstream's versions of the first two do not, so
   a hand-merge keeps those calls and their findings groups.
 - **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
   `base=` argument, and on the runtime dependencies in `package.json`.
