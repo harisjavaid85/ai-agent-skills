@@ -61,7 +61,7 @@ in `SKILL.md` frontmatter are quoted YAML scalars when they contain a colon.
 
 | Path | At a conflict | See |
 | --- | --- | --- |
-| `skills/engineering/{implement,code-review,tdd,to-tickets,resolving-merge-conflicts}/**`, `skills/productivity/handoff/**` | hand-merge | Behaviour changed on upstream skills |
+| `skills/engineering/{implement,code-review,tdd,to-tickets,resolving-merge-conflicts}/**`, `skills/productivity/handoff/**` | hand-merge | Behaviour changed on upstream skills; Fork-only skills |
 | `skills/engineering/to-spec/SKILL.md` | hand-merge | Spec lifecycle; Records, titles and review precedence |
 | `skills/engineering/domain-modeling/**`, `skills/engineering/setup-repo-skills/domain.md` | hand-merge | KNOWLEDGE.md; Records, titles and review precedence |
 | `skills/engineering/ask-author/**` | hand-merge | Renamed skills |
@@ -111,7 +111,7 @@ upstream's edits to the parts it does not touch.
   Records work below.
 - **`resolving-merge-conflicts`** *(function)*. Upstream deleted it (`daa01d8`); the fork keeps the
   skill, its live docs page, and its README, `plugin.json`, and `ask-author` entries. `merge` depends
-  on it.
+  on it. It reports in `writing-findings`' format.
 - **`handoff`** *(function)*. Writes to `.handoffs/` in the repo, where upstream writes to the OS temp
   directory, so a handoff survives a reboot.
 
@@ -138,12 +138,13 @@ upstream file:
   upstream renames those terms or files, follow.
 - **`bootstrap-glossary`** *(function)* links the formats in `domain-modeling/`. When upstream moves or
   renames them, repoint.
-- **`writing-findings`** *(function)* is the report format `implement` and `code-review` load through
-  the Skill tool, as `cross-check` and `to-done` do. Upstream's versions of the first two do not, so
-  a hand-merge keeps those calls and their findings groups.
+- **`writing-findings`** *(function)* is the report format `implement`, `code-review`, and
+  `resolving-merge-conflicts` load through the Skill tool, as `cross-check`, `to-done`, and `merge` do.
+  Upstream's `implement` and `code-review` do not, so a hand-merge keeps those calls and their
+  findings groups.
 - **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
   `base=` argument, and on the runtime dependencies in `package.json`.
-- **`merge`** *(function)* depends on `resolving-merge-conflicts`.
+- **`merge`** *(function)* depends on `resolving-merge-conflicts` and `writing-findings`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
   unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.
 

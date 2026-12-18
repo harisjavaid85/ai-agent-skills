@@ -5,7 +5,7 @@ description: "Finish an in-progress git merge or rebase by resolving each confli
 
 # Resolving merge conflicts
 
-Carry an in-progress merge or rebase to a finished, checked result, resolving every conflict by the **intent** behind each side rather than by its text, and report each non-trivial resolution in one line the user can check and override. Read GitHub freely; write only to the local repository.
+Carry an in-progress merge or rebase to a finished, checked result, resolving every conflict by the **intent** behind each side rather than by its text, and report each non-trivial resolution as an item the user can check and override. Read GitHub freely; write only to the local repository.
 
 ## Arguments
 
@@ -13,7 +13,7 @@ All optional, and usually passed by the caller:
 
 - **Base** and **head**: the two sides, named per **Base and head**.
 - **PR**: the pull request landing the head, a known starting point for the head's sources.
-- **Decisions**: decisions the user already made on these conflicts, each naming the point, the side kept, and its timestamp.
+- **Decisions**: decisions the user already made on these conflicts, each naming its title, the side kept, and its timestamp.
 
 ## Reference
 
@@ -51,11 +51,11 @@ A PR body and commit messages are the change's account of itself, whoever wrote 
 
 ### Governing statement
 
-Where the two intents disagree on a point, the decision belongs to the **governing statement**: the most recent **deciding statement** on either side, once each spec statement that a deciding statement in its own child issue answers is set aside. A deciding statement is specification text (an issue or spec body, an agent brief, a human comment or review) or a user decision that picks one side's behaviour for the disputed point itself. A user decision is one wherever it is recorded: the **Decisions** argument, the conversation, or a report or record line it decided.
+Where the two intents disagree on a point, the decision belongs to the **governing statement**: the most recent **deciding statement** on either side, once each spec statement that a deciding statement in its own child issue answers is set aside. A deciding statement is specification text (an issue or spec body, an agent brief, a human comment or review) or a user decision that picks one side's behaviour for the disputed point itself. A user decision is one wherever it is recorded: the **Decisions** argument, the conversation, or a report or record item it decided.
 
 - Date a statement from when its deciding text was written, to the second with its timezone: its creation, or the edit that introduced that text where the edit history shows it. Statements that cannot be ordered decide nothing between them.
 - A statement that only touches the same area informs the intent and decides nothing.
-- A statement that asks for behaviour neither side has decides nothing; quote it in the conflict's report line.
+- A statement that asks for behaviour neither side has decides nothing; quote it in the conflict's call.
 
 ### Resolution tiers
 
@@ -86,14 +86,7 @@ Checks: passed | <check> fails
 Conflicts resolved:
 `<base>` merged into `<head>` | `<head>` rebased onto `<base>` | Fixes after either: <n> conflicts.
 
-Needs your decision:
-- `<file>:<line>`[, `<file>:<line>` ...] <point>: kept base's <X> over head's <Y>. Why: no statement decides it; <each side's intent and its source>. Override: <the change that restores head's side>.
-
-Chosen by a governing statement:
-- `<file>:<line>` <point>: kept <X> over <Y>. Why: <statement, author, date, link>: "<quote>".
-
-Combined:
-- `<file>:<line>` <point>: <how both intents were kept>, per <each side's source>.
+<findings groups>
 
 Trivial: <count> (<short list of what they were>)
 
@@ -101,19 +94,36 @@ Warnings:
 - <limits on the read, such as GitHub unavailable, or a set-aside patch that did not re-apply>
 ```
 
-Each group is a label, not a heading. Omit any group with nothing in it. Each non-trivial conflict is one line naming every place it touched, and counts are of conflicts (`1 conflict`, `2 conflicts`). A line's **point** names what the two sides disagree on in a few words; with the kept side it is the line's identity, so a conflict that matches a known decision reuses that decision's point verbatim. A user's approval of a **Needs your decision** line is appended to it with the ISO 8601 time the user gave it, `Decided <timestamp>: approved.`, and moves the line to **Chosen by a governing statement**; an override is a new resolution with its own line. Example:
+Call the Skill tool with "writing-findings" for the findings groups. Each non-trivial conflict is one item, and counts are of conflicts (`1 conflict`, `2 conflicts`). Trivial and Warnings stay outside the groups; omit either when empty.
+
+- **Title**: the conflict's **point**, what the two sides disagree on, named by the behaviour or component it touches. The same point keeps one title across runs, whatever its group: read the titles in every record not on the base (`git log --format=%B HEAD <other> --not <base>`, where `<other>` is `MERGE_HEAD` in a merge and `ORIG_HEAD` in a rebase, below each marker line) and in **Decisions**, reuse the title of a point already named, and give a different point a different title.
+- **Source**: the `conflict` source, then the governing statement's own key when it is specification text (`comment 2481`).
+- **Call**, by tier:
+  - Needs your decision: `Currently keeps base's <X> in <short sha>, because no statement decides it: <each side's intent and its source>. Your call:`, then two options, keeping base and taking head's side (the change that restores it), recommended by the two intents. A record leaves out `in <short sha>`, as `writing-findings` leaves out a record's refs.
+  - Chosen, as Fixed: `Fixed by keeping <side>'s <X> over <side>'s <Y>, per <governing statement>.`, the statement given by its kind: a user decision as `your decision at <ISO 8601 time>`; specification text as `<author>'s <kind> on <ref> (<date>): "<quote>"`.
+  - Combined, as Fixed: `Fixed by <how both intents were kept>, per <each side's source>.`
+
+Example, as joined:
 
 ```markdown
-Needs your decision:
-- `src/retry.ts:88` retry log level: kept base's `debug` over head's `warn`. Why: no statement decides it; #61 lowered network logging "to cut noise", head's #42 sets no level. Override: log at `warn` in `logRetry`.
+**Needs your decision (1):**
 
-Chosen by a governing statement:
-- `src/config/defaults.ts:12` default timeout: kept `30s` over head's `60s`. Why: human comment on #42 (2026-10-30, <link>): "60 is too long, users see a hang; use 30 and retry instead".
+- F1: Retry log level (conflict src/retry.ts:88)
+  Currently keeps base's debug in a1b2c3d, because no statement decides it: #61 lowered network logging to cut noise, head's #42 sets no level. Your call:
+  - Keep debug (recommended): nothing changes; #61's goal holds, and #42 asked for no level.
+  - Log at warn: one change in logRetry; every retry shows in production logs.
+
+**Fixed (1):**
+
+- F2: Default timeout (conflict src/config/defaults.ts:12, comment 2481)
+  Fixed by keeping base's 30s over head's 60s, per Dana's comment on #42 (2026-10-30): "use 30 and retry instead", in a1b2c3d.
 ```
 
 ### Record
 
-A resolution's **record** is part of the commit it records. It is the marker line `<!-- conflict-record -->` followed by the report from `Conflicts resolved:` to its end, covering only what that commit did, written into the commit's message body after a blank line below the subject. A commit this skill makes carries one whenever it resolved a conflict or holds a fix: the merge commit, each replayed commit that stopped in a rebase, and the fix commit. A commit carries at most one record, describing it as it now stands: writing a record replaces any record its message already holds. The printed report joins the run's records under one `Conflicts resolved:` label, each record's first line on its own line; `Status`, `Commits`, and `Checks` are for the caller to act on.
+A resolution's **record** is part of the commit it records. It is the marker line `<!-- conflict-record -->` followed by the report from `Conflicts resolved:` to its end, covering only what that commit did, written into the commit's message body after a blank line below the subject. A commit this skill makes carries one whenever it resolved a conflict or holds a fix: the merge commit, each replayed commit that stopped in a rebase, and the fix commit. A commit carries at most one record, describing it as it now stands: writing a record replaces any record its message already holds.
+
+**Joining** records into one report: each record's first line with `(in <short sha>)`, oldest first, under one `Conflicts resolved:` label; their Trivial counts summed and Warnings kept; and one item per title, from the latest record holding it, with that record's commit as its ref, grouped and numbered per `writing-findings`. The printed report joins the run's records; `Status`, `Commits`, and `Checks` are for the caller to act on.
 
 ## Workflow
 
@@ -133,7 +143,7 @@ For every conflicted hunk, read each side's sources per **Intent** and state eac
 
 Edit each hunk to its resolution, stage its path, and assign each conflict its tier per **Resolution tiers**. Carry the operation through: abort is never a resolution.
 
-**Complete when:** no conflict markers remain (`git grep -nE '^(<{7}|={7}|>{7})( |$)' -- <paths>` finds none), every conflicted path is staged, and every conflict has a tier and, unless Trivial, its report line.
+**Complete when:** no conflict markers remain (`git grep -nE '^(<{7}|={7}|>{7})( |$)' -- <paths>` finds none), every conflicted path is staged, and every conflict has a tier and, unless Trivial, its item.
 
 ### 4. Finish the operation
 
@@ -153,4 +163,4 @@ Then restore what step 1 set aside per **Changes outside the operation**.
 
 Print the **Report**.
 
-**Complete when:** the report is printed with every non-trivial conflict, fixes included, on its own line.
+**Complete when:** the report is printed with every non-trivial conflict, fixes included, as its own item.

@@ -132,6 +132,8 @@ Code review: completed once | not run: <blocker>
 
 - `<command>`: <outcome>
 
+### Findings
+
 <findings groups>
 
 ### Blocker

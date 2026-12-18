@@ -25,7 +25,7 @@ The run's writes depend on which kind each branch is. A **long-lived** branch is
 
 ## Conflicts and your decisions
 
-Conflicts are resolved by **intent** through [resolving-merge-conflicts](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/resolving-merge-conflicts.md), and every resolution the PR lands is gathered into one conflict report comment on the PR, including resolutions someone made by hand before the run. While any line in it still **needs your decision**, the run asks before merging: go ahead, override some, or hold. Your answer is recorded on the PR and passed to every later resolution on it.
+Conflicts are resolved by **intent** through [resolving-merge-conflicts](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/resolving-merge-conflicts.md), and every resolution the PR lands is gathered into one conflict report comment on the PR, including resolutions someone made by hand before the run. While any item in it still **needs your decision**, the run asks before merging: go ahead, override some, or hold. Your answer is recorded on the PR and passed to every later resolution on it.
 
 ## Common questions
 
@@ -42,7 +42,7 @@ No. It always merges with a merge commit, so each commit and its resolution reco
 
 - The PR closes as merged with a merge commit, and the head branch is gone unless the report says why it was kept.
 - A conflicting PR gets one conflict report comment, updated in place on re-runs.
-- The run pauses before merging only when a conflict line needs your decision.
+- The run pauses before merging only when a conflict item needs your decision.
 - The report lists every CI and post-merge run with its conclusion, and any failed attempt.
 
 ## Where it fits

@@ -1,5 +1,3 @@
-> **Archived.** This skill was removed from the plugin in v1.3.0 and is no longer maintained. Nothing replaces it: the agent works through a merge or rebase conflict without a dedicated skill. The page stays up for reference.
-
 ## What it does
 
 `resolving-merge-conflicts` works through an in-progress git merge or rebase, hunk by hunk, finishes the operation with a commit, checks the result with the project's own checks, and reports how it resolved each conflict and why.
@@ -28,16 +26,16 @@ An issue counts as its body amended by its comments and by its PR's human commen
 
 ## The resolution report
 
-Every non-trivial conflict gets one line, sorted by how much it needs you:
+Every non-trivial conflict is one item in the [writing-findings](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/writing-findings.md) format, titled as the point the two sides disagree on and grouped by how much it needs you:
 
 | Group | What happened | What you do |
 | --- | --- | --- |
-| Needs your decision | the intents clash and no statement on either side decides it, so the base side was kept | approve it, or apply the override the line names |
-| Chosen by a governing statement | the intents clash and a later statement settled it, linked and quoted | check the statement was read right |
-| Combined | both intents survive, adapted to fit | skim |
-| Trivial | independent additions, or a regenerated lockfile | counted, not listed |
+| Needs your decision | the intents clash and no statement on either side decides it, so the base side was kept | pick an option: keep base, or take head's side; the one the intents favour comes first, marked recommended |
+| Fixed | a later statement settled the clash (a spec or comment, quoted, or your own decision with its time), or both intents survive, adapted to fit | check the statement was read right; skim the rest |
 
-Each line names the file and line, what was kept over what, and why, so overriding a call never means re-reading the whole merge. The same lines are written into the message of the commit that carries the resolution, so the reasoning survives in `git log`, and a resolution you ran yourself is still asked about when the branch is later landed through [merge](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/merge.md). When nothing decides a clash, keeping the base side changes nothing already reviewed and landed, and the line names the one edit that restores the head's side. A merge run through [merge](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/merge.md) pauses before landing for exactly these lines.
+Trivial conflicts (independent additions, a regenerated lockfile) are counted below the groups, not listed.
+
+Each item names every place the conflict touched, what was kept over what, and why, so overriding a call never means re-reading the whole merge. The items are written into the message of the commit that carries the resolution, so the reasoning survives in `git log`, and a resolution you ran yourself is still asked about when the branch is later landed through [merge](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/merge.md). A report that joins several commits' records adds each item's commit. When nothing decides a clash, keeping the base side changes nothing already reviewed and landed, and the other option names the edit that restores the head's side. A merge run through [merge](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/merge.md) pauses before landing for exactly these items.
 
 ## Common questions
 
@@ -62,12 +60,12 @@ Aborting throws away the resolution work and returns you to the same conflict, u
 ## It's working if
 
 - The agent quotes commit messages, PRs or issues at you while resolving, not just diff hunks.
-- Every conflict ends up with both sides' behaviour, or with one report line naming what was dropped, why, and the statement that decided it.
-- Clashes nothing decides sit at the top of the report, each with an override you could apply in one edit.
+- Every conflict ends up with both sides' behaviour, or with one report item naming what was dropped, why, and the statement that decided it.
+- Clashes nothing decides sit at the top of the report, each with its options and a recommendation.
 - Nothing appears in the result that was on neither branch.
 - Typecheck, tests and format were located and run green on the finished merge, with any fix in its own commit, or the report names the failing check and whether the base already fails it.
 - You end with everything it changed committed and the operation completed, including every remaining commit in a multi-commit rebase.
 
 ## Where it fits
 
-A reach-for-it-anytime standalone with no dependencies on any other skill: it starts when git stalls and ends when everything it changed is committed. It reads GitHub but writes only to the local repository, which is why the [merge](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/merge.md) skill can call it mid-run and own the push and the PR comment itself. Its only real neighbour is [diagnosing-bugs](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/diagnosing-bugs.md), which takes over at the point where a merge resolved cleanly but the merged code misbehaves: a diagnosis problem, not a conflict one. It sits off the main idea-to-ship flow entirely, so [ask-author](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/ask-author.md) is the map for what runs before and after it.
+A reach-for-it-anytime standalone that depends only on [writing-findings](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/writing-findings.md), the format of its report: it starts when git stalls and ends when everything it changed is committed. It reads GitHub but writes only to the local repository, which is why the [merge](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/merge.md) skill can call it mid-run and own the push and the PR comment itself. Its only real neighbour is [diagnosing-bugs](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/diagnosing-bugs.md), which takes over at the point where a merge resolved cleanly but the merged code misbehaves: a diagnosis problem, not a conflict one. It sits off the main idea-to-ship flow entirely, so [ask-author](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/ask-author.md) is the map for what runs before and after it.
