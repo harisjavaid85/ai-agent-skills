@@ -32,6 +32,7 @@ cat >"$TMP_ROOT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "repo view")
+    case "$3" in *example.invalid*) echo "push repository lookup failed" >&2; exit 1 ;; esac
     if [ "$3" != "--json" ]; then echo "${FAKE_ORIGIN_REPO:-me/smoke}"; else echo "${FAKE_GH_REPO:-me/smoke}"; fi ;;
   "pr list") echo "${FAKE_PRS:-[]}" ;;
   *) echo "[]" ;;
@@ -67,7 +68,7 @@ git -C "$target" fetch -q origin
 launch() {
   local want="$1" arg="$2"
   shift 2
-  local args=(demo plan)
+  local args=(demo "${PHASE:-plan}")
   [ "$arg" = "-" ] || args+=("$arg")
   (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" "${args[@]}") \
     >"$TMP_ROOT/output" 2>&1
@@ -128,5 +129,65 @@ git -C "$target" config --unset branch.agent/demo.toDoneBase
 
 FAKE_ORIGIN_REPO=me/fork launch 2 - "Refusing to start: gh targets me/smoke but origin fetches from me/fork"
 pass "gh resolving another repository than origin is refused"
+
+# A publishing phase: refused before any container starts, so 'pr' is safe here.
+refused() {
+  (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" demo pr) >"$TMP_ROOT/output" 2>&1
+  [ $? = 2 ] || fail "expected exit 2"
+  grep -qF "Refusing to start: $1" "$TMP_ROOT/output" || fail "expected: Refusing to start: $1"
+}
+git -C "$target" commit -q --allow-empty -m unpublished
+git -C "$target" branch -q agent/demo HEAD
+git -C "$target" reset -q --hard origin/main
+refused "agent/demo has commits that were never published."
+pass "an unpublished agent branch with its own commits is refused"
+
+git -C "$target" push -q origin "main:refs/heads/agent/demo"
+refused "agent/demo has commits its remote lacks, left by an earlier run."
+pass "an agent branch ahead of its push remote is refused"
+
+git -C "$target" config remote.origin.pushurl "$TMP_ROOT/absent.git"
+refused "could not read agent/demo on its push remote. Check access with git ls-remote"
+grep -qF "absent.git" "$TMP_ROOT/output" && fail "the refusal must not print the push URL"
+pass "an unreadable push remote is refused, not taken as unpublished"
+
+git init -q --bare -b main "$TMP_ROOT/push.git"
+git -C "$target" push -q "$TMP_ROOT/push.git" "main:refs/heads/main" "agent/demo:refs/heads/agent/demo"
+git -C "$target" config remote.origin.pushurl "$TMP_ROOT/push.git"
+git -C "$target" push -q "$origin" "agent/demo:refs/heads/agent/demo"
+git -C "$TMP_ROOT/push.git" update-ref refs/heads/agent/demo "$(git -C "$target" rev-parse main)"
+refused "agent/demo has commits its remote lacks, left by an earlier run."
+pass "the push remote decides, not the fetch remote"
+git -C "$target" config --unset remote.origin.pushurl
+
+# Behind or missing locally: refused with the command that levels it; nothing is moved.
+git -C "$target" commit -q --allow-empty -m published-elsewhere
+git -C "$target" push -q origin "+HEAD:refs/heads/agent/demo"
+remote_tip="$(git -C "$target" rev-parse HEAD)"
+git -C "$target" reset -q --hard origin/main
+git -C "$target" branch -q -f agent/demo origin/main
+local_tip="$(git -C "$target" rev-parse agent/demo)"
+refused "agent/demo is behind its remote. Bring it level first: git fetch \"\$(git remote get-url --push origin)\" 'agent/demo:agent/demo'"
+[ "$(git -C "$target" rev-parse agent/demo)" = "$local_tip" ] || fail "agent/demo must not move"
+pass "a local agent branch behind its push remote is refused, not levelled"
+
+git -C "$target" branch -q -D agent/demo
+refused "agent/demo exists on its remote but is missing locally. Fetch it first: git fetch \"\$(git remote get-url --push origin)\" 'agent/demo:agent/demo'"
+git -C "$target" rev-parse -q --verify refs/heads/agent/demo >/dev/null && fail "agent/demo must not be created"
+pass "a missing local agent branch is refused, not created"
+
+# 'review' with no open PR stops right after the guard: a level branch passes it.
+git -C "$target" fetch -q origin "agent/demo:agent/demo"
+PHASE=review launch 2 - "No open pull request"
+[ "$(git -C "$target" rev-parse agent/demo)" = "$remote_tip" ] || fail "agent/demo should be at the remote tip"
+pass "a local agent branch level with its push remote starts"
+
+git -C "$target" config remote.origin.pushurl "https://user:s3cret@example.invalid/x.git"
+(cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" demo pr) >"$TMP_ROOT/output" 2>&1
+[ $? = 2 ] || fail "expected exit 2"
+grep -qF "push repository lookup failed" "$TMP_ROOT/output" || fail "expected the push repository lookup to fail"
+grep -qF "s3cret" "$TMP_ROOT/output" && fail "a failed lookup must not print the push URL"
+git -C "$target" config --unset remote.origin.pushurl
+pass "a failed repository lookup does not print the push URL"
 
 echo "1..$pass_count"

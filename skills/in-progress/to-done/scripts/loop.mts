@@ -9,7 +9,8 @@ import { git, message, quote, sh } from "./git.mts";
 import { classify, IncompleteError } from "./failures.mts";
 import { branchExists, refExists, removeWorktreeFor } from "./branches.mts";
 import { publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
-import { baseRefusal, compareToOrigin, prBaseFailure, resolveBase, reviewTargetFailure } from "./base.mts";
+import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
+import { Lifecycle, PrMismatch, shellHost, type Config as LifecycleConfig } from "./lifecycle.mts";
 
 // Drains a spec's agent-ready tickets to a reviewed draft PR:
 //   plan → implement one ticket → re-plan → … → compose PR → review
@@ -152,7 +153,24 @@ reportCodexCredential();
 // After the config trail, so a missing image still shows what would have run.
 requireImage();
 requireQueue();
-const BASE = resolveLaunchBase();
+const LAUNCH = resolveLaunchBase();
+// Resolved once: hand-over requires the same assignee repair and adoption gave the PR.
+const ASSIGNEE = phase === "plan" ? "" : tokenOwner();
+const BASE = LAUNCH.base;
+// Every push, label and hand-over goes through here (lifecycle.mts).
+const lc = new Lifecycle(shellHost(lifecycleConfig(BASE), handOverRemaining), lifecycleConfig(BASE), LAUNCH.pr);
+if (phase !== "plan") {
+  const refusal = lc.refusal();
+  if (refusal) fail(`Refusing to start: ${refusal}`);
+  // A run that died after opening the PR left it without its labels or assignee.
+  let missing: string | undefined;
+  try {
+    missing = lc.repair(ASSIGNEE);
+  } catch (e) {
+    fail(`Refusing to start: ${message(e)}`);
+  }
+  if (missing) fail(`Refusing to start: ${missing}; fix it on GitHub, then retry.`);
+}
 mkdirSync(LOG_DIR, { recursive: true });
 
 /**
@@ -277,6 +295,14 @@ function computeFrontier(): Frontier {
   return TRACKER === "github" ? githubFrontier() : localFrontier();
 }
 
+/** For hand-over: one unguarded read of the branch's queue, so a failed read throws instead of reading as empty. */
+function handOverRemaining(): number {
+  if (TRACKER === "github") return githubFrontier().remaining.length;
+  const files = git(`ls-tree --name-only ${BRANCH}:${SCRATCH_ISSUES}`).split("\n");
+  if (ticketsIn(files).length === 0) throw new Error(`no queue on ${BRANCH}`);
+  return localFrontier(readLocalTickets(BRANCH, files)).remaining.length;
+}
+
 type GithubIssue = {
   number: number;
   title: string;
@@ -289,7 +315,7 @@ function githubFrontier(): Frontier {
   const candidates: GithubIssue[] = (
     JSON.parse(
       sh(
-        `gh issue list --state open --label "${SPEC_LABEL}"` +
+        `gh issue list --state open --label ${quote(SPEC_LABEL)}` +
           ` --json number,title,labels,body --limit 200`,
       ) || "[]",
     ) as GithubIssue[]
@@ -404,8 +430,7 @@ type LocalTicket = {
   blockedBy: number[] | undefined;
 };
 
-function localFrontier(): Frontier {
-  const tickets = readLocalTickets(queueRef());
+function localFrontier(tickets = readLocalTickets(queueRef())): Frontier {
 
   const remaining: Ticket[] = [];
   const workable: Ticket[] = [];
@@ -531,9 +556,9 @@ function whyNoQueue(ref: string | null): string {
 }
 
 /** The one implementation of the local ticket format. */
-function readLocalTickets(ref: string | null): Map<number, LocalTicket> {
+function readLocalTickets(ref: string | null, files = ticketFilesAt(ref)): Map<number, LocalTicket> {
   const tickets = new Map<number, LocalTicket>();
-  for (const file of ticketsIn(ticketFilesAt(ref))) {
+  for (const file of ticketsIn(files)) {
     const number = Number(file.match(/^(\d+)/)?.[1]);
     if (!Number.isFinite(number)) continue;
     const body =
@@ -577,7 +602,7 @@ function launchWarnings(frontier: Frontier): string[] {
   if (TRACKER === "local") {
     try {
       const onGithub = JSON.parse(
-        sh(`gh issue list --state open --label "${SPEC_LABEL}" --json number --limit 1`) || "[]",
+        sh(`gh issue list --state open --label ${quote(SPEC_LABEL)} --json number --limit 1`) || "[]",
       );
       if (onGithub.length > 0) {
         warnings.push(
@@ -782,13 +807,14 @@ async function runPrComposer(
   reason: string,
   frontier: Frontier,
   wipBranches: string[],
-  assignee: string,
 ): Promise<void> {
   // Every attempt: composing for a retargeted PR would open a second PR to the old base.
-  const existing = findPr();
-  const wrongBase = existing && prBaseFailure(existing, BASE);
-  if (wrongBase) {
-    console.error(`   Not composing: ${wrongBase}`);
+  try {
+    lc.track();
+  } catch (e) {
+    // A lookup failure propagates, so withRetry can retry it.
+    if (!(e instanceof PrMismatch)) throw e;
+    console.error(`   Not composing: ${e.message}`);
     return;
   }
   await runPhase("pr-composer", () =>
@@ -808,9 +834,6 @@ async function runPrComposer(
         REMAINING: JSON.stringify(titlesOnly(frontier.remaining)),
         EXCLUDED: JSON.stringify(frontier.excluded),
         WIP_BRANCHES: JSON.stringify(wipBranches),
-        SPEC_LABEL,
-        STALLED_LABEL: LABELS.needsInfo,
-        ASSIGNEE: assignee,
         DISCIPLINE,
       },
       maxIterations: LIMITS.prComposerMaxIter,
@@ -820,7 +843,8 @@ async function runPrComposer(
   );
 }
 
-async function runPrReviewer(pr: number): Promise<void> {
+/** Runs the reviewer once; returns the verdicts that predate it, so only its own counts. */
+async function runPrReviewer(pr: number): Promise<Set<string>> {
   // The one phase that requires codex, so the refusal lives here. Read once and
   // handed to phaseSandbox, so the check and the container see the same credential.
   const codex = resolveCodexCredential();
@@ -831,6 +855,8 @@ async function runPrReviewer(pr: number): Promise<void> {
     );
   }
 
+  // Every attempt: the PR is checked and stalled, and only a verdict this attempt posts counts.
+  const before = lc.beginReview(pr);
   // Computed here, so the prompt carries a commit rather than a branch name to quote.
   const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${BRANCH}`);
   await runPhase("pr-reviewer", () =>
@@ -848,8 +874,6 @@ async function runPrReviewer(pr: number): Promise<void> {
         FIXED_POINT: fixedPoint,
         PR: String(pr),
         REVIEW_MARKER,
-        STALLED_LABEL: LABELS.needsInfo,
-        HANDOFF_LABEL: LABELS.readyForHuman,
         DISCIPLINE,
         DISCLAIMER,
       },
@@ -859,82 +883,24 @@ async function runPrReviewer(pr: number): Promise<void> {
     }),
   );
 
-  // The reviewer is forbidden from pushing; push its accepted fixes here, so the
-  // standalone `review` phase cannot leave them local.
-  await withRetry("push", () => git(`push origin ${BRANCH}`));
+  return before;
 }
 
-type PullRequest = {
-  number: number;
-  baseRefName: string;
-  isDraft: boolean;
-  headRefOid: string;
-  headRepository: { name: string } | null;
-  headRepositoryOwner: { login: string } | null;
-  labels: { name: string }[];
-  assignees: { login: string }[];
-};
-
-/** The branch's one open PR, its head in the repository origin pushes to; more than one throws. */
-function findPr(): PullRequest | undefined {
-  const origin = ghRepo("--push origin");
-  const found = (
-    JSON.parse(
-      sh(
-        `gh pr list --head "${BRANCH}" --state open` +
-          ` --json number,baseRefName,isDraft,headRefOid,headRepository,headRepositoryOwner,labels,assignees --limit 100`,
-      ) || "[]",
-    ) as PullRequest[]
-  ).filter((p) => `${p.headRepositoryOwner?.login}/${p.headRepository?.name}`.toLowerCase() === origin);
-  if (found.length > 1) {
-    throw new Error(
-      `${BRANCH} has more than one open PR (${found.map((p) => `#${p.number} to ${p.baseRefName}`).join(", ")}); close all but one.`,
-    );
-  }
-  return found[0];
-}
-
-const hasLabel = (pr: PullRequest, name: string): boolean => pr.labels.some((l) => l.name === name);
-
-/** gh's owner/name, lowercased: of the URL a `git remote get-url` call prints, or of gh's own repository. */
+/** owner/name, lowercased: of the URL a `git remote get-url` call prints, or of gh's own repository. */
 function ghRepo(getUrlArgs?: string): string {
   const repo = getUrlArgs ? `"$(git remote get-url ${getUrlArgs})"` : "";
   return sh(`gh repo view ${repo} --json nameWithOwner --jq .nameWithOwner`).toLowerCase();
 }
 
-/** Why the PR cannot be reviewed now: it targets another base, or the local branch is not its head. */
-function reviewTarget(pr: PullRequest): string | undefined {
-  return reviewTargetFailure(pr, BASE, gitOrUndefined(`rev-parse --verify --quiet ${BRANCH}`));
-}
-
-/** Postcondition wording for a PR retargeted mid-run. */
-const targetsBase = (pr: PullRequest): string => `the base \`${BASE}\` (it targets ${pr.baseRefName})`;
-
-/** A PR nobody is told about is a PR nobody reviews. Checked so a missing signal can be retried. */
-function prPostcondition(assignee: string): {
-  pr?: PullRequest;
-  failure?: string;
-} {
-  let pr: PullRequest | undefined;
-  try {
-    pr = findPr();
-  } catch (e) {
-    return { failure: `could not check for the pull request: ${message(e)}` };
-  }
-  if (!pr) return { failure: `no open pull request for ${BRANCH}` };
-
-  const missing: string[] = [];
-  if (pr.headRefOid !== git(`rev-parse ${BRANCH}`)) missing.push("the branch tip");
-  if (pr.baseRefName !== BASE) missing.push(targetsBase(pr));
-  if (!hasLabel(pr, SPEC_LABEL)) missing.push(`the \`${SPEC_LABEL}\` label`);
-  if (!hasLabel(pr, LABELS.needsInfo)) missing.push(`the \`${LABELS.needsInfo}\` label`);
-  if (assignee && !pr.assignees.some((a) => a.login === assignee)) {
-    missing.push(`an assignment to @${assignee}`);
-  }
-
-  return missing.length === 0
-    ? { pr }
-    : { pr, failure: `PR #${pr.number} is missing ${missing.join(" and ")}` };
+function lifecycleConfig(base: string): LifecycleConfig {
+  return {
+    branch: BRANCH,
+    base,
+    specLabel: SPEC_LABEL,
+    stalled: LABELS.needsInfo,
+    ready: LABELS.readyForHuman,
+    marker: REVIEW_MARKER,
+  };
 }
 
 /** The login the PR is handed to: the owner of the token that opened it. */
@@ -947,44 +913,15 @@ function tokenOwner(): string {
   }
 }
 
-/** The verdict and promotion out of stalled: a review that dies partway stays `needs-info`. */
-function reviewPostcondition(number: number): string | undefined {
-  let comments: { body: string }[];
-  let pr: PullRequest | undefined;
-  try {
-    comments = JSON.parse(sh(`gh pr view ${number} --json comments --jq .comments`) || "[]");
-    pr = findPr();
-  } catch (e) {
-    return `could not check the review outcome: ${message(e)}`;
-  }
+const publish = (): Promise<void> => withRetry("push", () => lc.publish());
 
-  const missing: string[] = [];
-  if (pr && pr.headRefOid !== git(`rev-parse ${BRANCH}`)) missing.push("the branch tip");
-  if (pr && pr.baseRefName !== BASE) missing.push(targetsBase(pr));
-
-  // The reviewer posts a new verdict on every run, so the newest one decides.
-  const verdict = comments.findLast((c) => c.body.includes(REVIEW_MARKER));
-  if (!verdict) missing.push("a verdict comment");
-  else {
-    // The verdict comment is the only place the loop can observe the cross-check:
-    // it ran in a destroyed container worktree with a git-excluded audit record.
-    const crossCheck = verdict.body.match(/^Cross-check:\s*(.+)$/m)?.[1]?.trim();
-    if (!crossCheck) missing.push("a `Cross-check:` line in the verdict");
-    else if (!/^performed\b/i.test(crossCheck)) {
-      missing.push(`an independent cross-check: ${crossCheck}`);
-    }
-  }
-
-  if (pr && !hasLabel(pr, LABELS.readyForHuman)) {
-    missing.push(`the \`${LABELS.readyForHuman}\` label`);
-  }
-  if (pr && hasLabel(pr, LABELS.needsInfo)) {
-    missing.push(`removal of the \`${LABELS.needsInfo}\` label`);
-  }
-
-  return missing.length === 0
-    ? undefined
-    : `PR #${number} is missing ${missing.join(" and ")}, so it stays a stalled PR`;
+/** Reviews the PR, publishes the fixes, then hands it over or keeps it stalled. Returns what it lacks. */
+async function reviewAndHandOver(pr: number, assignee: string): Promise<string | undefined> {
+  const unreviewable = lc.reviewable(pr);
+  if (unreviewable) return `Not reviewing: ${unreviewable}`;
+  const before = await withRetry("pr-reviewer", () => runPrReviewer(pr));
+  await publish();
+  return withRetry("hand over", () => lc.handOver(pr, before, assignee));
 }
 
 async function finalize(
@@ -995,39 +932,29 @@ async function finalize(
   const wipBranches = await withRetry("publish stuck work", () =>
     publishStuckBranches(BRANCH, (ticket) => ticketIsClosed(ticket, BRANCH)),
   );
-  const assignee = tokenOwner();
+  const assignee = ASSIGNEE;
 
-  await withRetry("push", () => git(`push origin ${BRANCH}`));
-  await withRetry("pr-composer", () =>
-    runPrComposer(mode, reason, frontier, wipBranches, assignee),
-  );
+  await publish();
+  await withRetry("pr-composer", () => runPrComposer(mode, reason, frontier, wipBranches));
 
   // Every PR lands stalled; only a finished review promotes it, so a run that
   // dies anywhere still leaves an accurate signal.
-  const { pr, failure } = prPostcondition(assignee);
+  const failure = lc.adopt(assignee);
   if (failure) console.error(`   ${failure}`);
-  if (!pr) return;
-  console.error(`PR #${pr.number}${pr.isDraft ? " (draft)" : ""}`);
+  const pr = lc.pr;
+  if (pr === undefined) return;
 
   if (mode === "partial") {
-    console.error(`Stopped early. PR #${pr.number} left at \`${LABELS.needsInfo}\`.`);
+    console.error(`Stopped early. PR #${pr} left at \`${LABELS.needsInfo}\`.`);
     return;
   }
-  const unreviewable = reviewTarget(pr);
-  if (unreviewable) {
-    console.error(`   Not reviewing: ${unreviewable}`);
-    return;
-  }
-
-  await withRetry("pr-reviewer", () => runPrReviewer(pr.number));
-
-  const missing = reviewPostcondition(pr.number);
+  const missing = await reviewAndHandOver(pr, assignee);
   if (missing) console.error(`   ${missing}`);
-  else reportHandOver(assignee);
+  else reportHandOver(pr, assignee);
 }
 
-const reportHandOver = (assignee: string): void =>
-  console.error(`Handed to ${assignee ? `@${assignee}` : LABELS.readyForHuman}.`);
+const reportHandOver = (pr: number, assignee: string): void =>
+  console.error(`Handed PR #${pr} to ${assignee ? `@${assignee}` : LABELS.readyForHuman}.`);
 
 // ---------------------------------------------------------------------------
 // The loop
@@ -1145,7 +1072,7 @@ async function auto(): Promise<void> {
 
       if (!failed) {
         fastForwardShared(branch);
-        await withRetry("push", () => git(`push origin ${BRANCH}`));
+        await publish();
         dropTicketBranch(branch);
         consecutiveFailures = 0;
         console.error(`✓ ticket ${ticket.number} closed`);
@@ -1400,7 +1327,7 @@ function trustWorkspaceCommand(): string {
  * Installs whichever codex credential resolved; a no-op when none did. No success
  * gate (`codex login status` passes for any well-formed file); a credential the
  * API later refuses surfaces as `Cross-check: unavailable`, which
- * reviewPostcondition refuses to promote. `--with-access-token` is unused: it
+ * handOver refuses to promote. `--with-access-token` is unused: it
  * wants a Business/Enterprise token, not a personal `auth.json`.
  */
 function codexLoginCommand(): string {
@@ -1590,7 +1517,7 @@ function isAncestor(a: string, b: string): boolean {
 }
 
 /** Read once at startup: switching the checkout mid-run changes nothing. */
-function resolveLaunchBase(): string {
+function resolveLaunchBase(): { base: string; pr?: number } {
   // gh must target the repository the base is fetched from.
   let target = "";
   let fetched = "";
@@ -1603,9 +1530,10 @@ function resolveLaunchBase(): string {
   if (target !== fetched) {
     fail(`Refusing to start: gh targets ${target} but origin fetches from ${fetched}; run gh repo set-default ${fetched}.`);
   }
-  let pr: PullRequest | undefined;
+  let pr: { number: number; baseRefName: string } | undefined;
   try {
-    pr = findPr();
+    // Base-free: listing the branch's PRs does not depend on the base being resolved.
+    pr = new Lifecycle(shellHost(lifecycleConfig(""), () => 0), lifecycleConfig("")).find();
   } catch (e) {
     fail(`Could not check for an open pull request: ${message(e)}`);
   }
@@ -1641,7 +1569,7 @@ function resolveLaunchBase(): string {
   if (refusal) fail(`Refusing to start: ${refusal}`);
 
   console.error(`Base: ${base} (${source})`);
-  return base;
+  return { base, pr: pr?.number };
 }
 
 async function main(): Promise<void> {
@@ -1687,6 +1615,7 @@ async function main(): Promise<void> {
       }
       fastForwardShared(branch);
       dropTicketBranch(branch);
+      await publish();
       console.log(JSON.stringify(result.output, null, 2));
       return;
     }
@@ -1695,39 +1624,27 @@ async function main(): Promise<void> {
       const frontier = computeFrontier();
       const mode = frontier.remaining.length === 0 ? "complete" : "partial";
       ensureSharedBranch();
-      const assignee = tokenOwner();
+      // Before the composer: open-pr pushes too, and knows nothing of labels.
+      await publish();
       await runPrComposer(
         mode,
         mode === "partial" ? "run by hand" : "",
         frontier,
         publishStuckBranches(BRANCH, (t) => ticketIsClosed(t, BRANCH)),
-        assignee,
       );
-      const { failure } = prPostcondition(assignee);
+      const failure = lc.adopt(ASSIGNEE);
       if (failure) fail(failure);
       return;
     }
 
     case "review": {
-      const pr = findPr();
-      if (!pr) fail(`No open pull request for ${BRANCH}.`);
-      const unreviewable = reviewTarget(pr!);
-      if (unreviewable) fail(`Not reviewing: ${unreviewable}`);
+      const pr = lc.pr;
+      if (pr === undefined) return fail(`No open pull request for ${BRANCH}.`);
       storeBase();
-      // A handed-over PR is stalled again first, so a review that dies or comes
-      // back unavailable does not leave it claiming ready.
-      if (hasLabel(pr!, LABELS.readyForHuman)) {
-        await withRetry("re-stall PR", () =>
-          sh(
-            `gh pr edit ${pr!.number} --add-label "${LABELS.needsInfo}"` +
-              ` --remove-label "${LABELS.readyForHuman}"`,
-          ),
-        );
-      }
-      await runPrReviewer(pr!.number);
-      const missing = reviewPostcondition(pr!.number);
+      const assignee = ASSIGNEE;
+      const missing = await reviewAndHandOver(pr, assignee);
       if (missing) fail(missing);
-      reportHandOver(tokenOwner());
+      reportHandOver(pr, assignee);
       return;
     }
   }

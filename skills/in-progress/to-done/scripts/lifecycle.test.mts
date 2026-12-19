@@ -1,0 +1,401 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Lifecycle, PrMismatch, type Comment, type Host, type Pr, type RemoteBranch } from "./lifecycle.mts";
+
+const cfg = {
+  branch: "agent/s",
+  base: "dev",
+  specLabel: "spec:s",
+  stalled: "needs-info",
+  ready: "ready-for-human",
+  marker: "<!-- to-done:reviewed -->",
+};
+
+type State = {
+  prs: Pr[];
+  comments: Comment[];
+  repoLabels: Set<string>;
+  local?: string;
+  remote: RemoteBranch;
+  baseTip: string;
+  /** child -> parent */
+  parents: Record<string, string>;
+  remaining: number | Error;
+  failing: Set<string>;
+  calls: string[];
+  /** Runs inside editLabels, after the write: another actor changing the PR. */
+  onEdit?: () => void;
+};
+
+function fake(over: Partial<State> = {}, launchPr?: number) {
+  const s: State = {
+    prs: [],
+    comments: [],
+    repoLabels: new Set([cfg.stalled, cfg.ready, cfg.specLabel]),
+    local: "c1",
+    remote: { state: "present", tip: "c1" },
+    baseTip: "b0",
+    parents: { c1: "b0", c2: "c1", c3: "c2", x1: "b0" },
+    remaining: 0,
+    failing: new Set(),
+    calls: [],
+    ...over,
+  };
+  const guard = (op: string) => {
+    s.calls.push(op);
+    if (s.failing.has(op.split(" ")[0])) throw new Error(op + " failed");
+  };
+  const find = (n: number) => s.prs.find((p) => p.number === n)!;
+  const host: Host = {
+    openPrs: () => (guard("openPrs"), s.prs.map((p) => ({ ...p, labels: [...p.labels], assignees: [...p.assignees] }))),
+    comments: () => (guard("comments"), s.comments),
+    ensureLabel: (name) => {
+      guard("ensureLabel " + name);
+      s.repoLabels.add(name);
+    },
+    editLabels: (n, add, remove) => {
+      guard("editLabels " + n + " +" + add.join(",") + " -" + remove.join(","));
+      for (const l of add) if (!s.repoLabels.has(l)) throw new Error("label " + l + " not found");
+      const p = find(n);
+      p.labels = [...p.labels.filter((l) => !remove.includes(l)), ...add.filter((l) => !p.labels.includes(l))];
+      s.onEdit?.();
+    },
+    assign: (n, login) => {
+      guard("assign " + n + " " + login);
+      find(n).assignees.push(login);
+    },
+    localTip: () => s.local,
+    remoteBranch: () => (guard("remoteBranch"), s.remote),
+    baseTip: () => s.baseTip,
+    isAncestor: (a, b) => {
+      for (let c: string | undefined = b; c; c = s.parents[c]) if (c === a) return true;
+      return false;
+    },
+    push: () => {
+      guard("push");
+      for (const p of s.prs) p.headRefOid = s.local!;
+      s.remote = { state: "present", tip: s.local! };
+    },
+    remaining: () => {
+      guard("remaining");
+      if (s.remaining instanceof Error) throw s.remaining;
+      return s.remaining;
+    },
+  };
+  return { s, lc: new Lifecycle(host, cfg, launchPr) };
+}
+
+const pr = (over: Partial<Pr> = {}): Pr => ({
+  number: 7,
+  baseRefName: "dev",
+  headRefOid: "c1",
+  labels: [cfg.specLabel, cfg.stalled],
+  assignees: ["owner"],
+  ...over,
+});
+
+const verdict = (id: string, line: string, mine = true): Comment => ({
+  id,
+  body: cfg.marker + "\nCross-check: " + line + "\n\nbody",
+  viewerDidAuthor: mine,
+});
+
+const writes = (s: State) => s.calls.filter((c) => /^(editLabels|assign|ensureLabel|push)/.test(c));
+
+// Invariant 6: no run starts by publishing commits an earlier run left behind.
+
+test("startup accepts a local branch level with its remote", () => {
+  assert.equal(fake().lc.refusal(), undefined);
+});
+
+test("startup accepts a first launch: no local, no remote branch", () => {
+  assert.equal(fake({ local: undefined, remote: { state: "absent" } }).lc.refusal(), undefined);
+});
+
+test("startup accepts an unpublished branch with nothing beyond the base", () => {
+  assert.equal(fake({ local: "b0", remote: { state: "absent" } }).lc.refusal(), undefined);
+});
+
+test("startup refuses a never-published branch with commits beyond the base", () => {
+  assert.match(fake({ local: "c1", remote: { state: "absent" } }).lc.refusal()!, /never published.*git push origin 'agent\/s'/s);
+});
+
+for (const [name, local, tip, pattern] of [
+  ["ahead", "c2", "c1", /commits its remote lacks.*git push origin/s],
+  ["behind", "c1", "c2", /behind its remote.*git fetch "\$\(git remote get-url --push origin\)" 'agent\/s:agent\/s'/s],
+  ["diverged", "x1", "c1", /diverged.*git log --oneline --left-right/s],
+  ["missing locally", undefined, "c1", /missing locally.*git fetch "\$\(git remote get-url --push origin\)"/s],
+] as const) {
+  test("startup refuses a local branch " + name + " of its remote", () => {
+    const { lc, s } = fake({ local, remote: { state: "present", tip } });
+    assert.match(lc.refusal()!, pattern);
+    assert.deepEqual(writes(s), []);
+  });
+}
+
+test("startup refuses an unreadable remote, distinct from an absent one", () => {
+  const r = fake({ remote: { state: "unreadable" } }).lc.refusal()!;
+  assert.match(r, /could not read.*git ls-remote "\$\(git remote get-url --push origin\)"/s);
+  assert.doesNotMatch(r, /never published/);
+});
+
+// Invariant 7: the loop owns every PR metadata write.
+
+test("adopting a new PR applies spec label, stalled label and assignee, creating missing labels", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [], assignees: [] })], repoLabels: new Set() });
+  assert.equal(lc.adopt("owner"), undefined);
+  assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
+  assert.deepEqual(s.prs[0]!.assignees, ["owner"]);
+  assert.equal(lc.pr, 7);
+});
+
+test("adopting with no resolvable assignee skips the assignment", () => {
+  const { lc, s } = fake({ prs: [pr({ assignees: [] })] });
+  assert.equal(lc.adopt(""), undefined);
+  assert.ok(!s.calls.some((c) => c.startsWith("assign")));
+});
+
+test("adopting reports a write that failed, as missing parts", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [], assignees: [] })] });
+  s.failing.add("assign");
+  assert.equal(lc.adopt("owner"), "PR #7 is missing an assignment to @owner");
+});
+
+test("adopting reports no PR, a wrong base, and a head that is not the tip", () => {
+  assert.match(fake().lc.adopt("owner")!, /no open pull request for agent\/s/);
+  assert.match(fake({ prs: [pr({ baseRefName: "main" })] }).lc.adopt("owner")!, /targets main, not dev/);
+  assert.match(fake({ prs: [pr({ headRefOid: "c0" })] }).lc.adopt("owner")!, /missing the branch tip/);
+});
+
+test("repair completes an incomplete ready PR and stalls it", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.ready], assignees: [] })] });
+  assert.equal(lc.repair("owner"), undefined);
+  assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
+  assert.deepEqual(s.prs[0]!.assignees, ["owner"]);
+  assert.equal(lc.pr, 7);
+});
+
+test("repair reports a failed stall even when the assignment succeeds", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready], assignees: [] })] });
+  s.failing.add("editLabels");
+  assert.equal(lc.repair("owner"), "PR #7 is missing the `needs-info` label and removal of the `ready-for-human` label");
+  assert.deepEqual(s.prs[0]!.assignees, ["owner"]);
+});
+
+test("a PR seen by an earlier composer attempt cannot be swapped", () => {
+  const { lc, s } = fake({ prs: [pr()] });
+  lc.track();
+  s.prs = [pr({ number: 8 })];
+  assert.match(lc.adopt("owner")!, /PR #7 is no longer .* \(found #8\)/);
+  assert.throws(() => lc.publish(), /PR #7 is no longer/);
+});
+
+test("track tells a PR mismatch from a failed lookup", () => {
+  const { lc, s } = fake({ prs: [pr({ baseRefName: "main" })] });
+  assert.throws(() => lc.track(), PrMismatch);
+  s.failing.add("openPrs");
+  assert.throws(() => lc.track(), (e: unknown) => e instanceof Error && !(e instanceof PrMismatch));
+  s.failing.clear();
+  s.prs = [pr()];
+  assert.equal(lc.track()?.number, 7);
+});
+
+test("repair leaves a complete ready PR ready", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+  assert.equal(lc.repair("owner"), undefined);
+  assert.deepEqual(writes(s), []);
+});
+
+test("the PR found at launch cannot vanish or be swapped", () => {
+  assert.throws(() => fake({}, 7).lc.repair("owner"), /PR #7 is no longer/);
+  assert.throws(() => fake({}, 7).lc.publish(), /PR #7 is no longer/);
+  const swapped = fake({ prs: [pr({ number: 8 })] }, 7);
+  assert.match(swapped.lc.adopt("owner")!, /PR #7 is no longer .* \(found #8\)/);
+  assert.equal(swapped.lc.pr, 7);
+});
+
+test("repair resolves both lifecycle labels to stalled", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready, cfg.stalled] })] });
+  lc.repair("owner");
+  assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
+});
+
+test("repair writes nothing when the PR is complete or absent", () => {
+  for (const f of [fake({ prs: [pr()] }), fake()]) {
+    assert.equal(f.lc.repair("owner"), undefined);
+    assert.deepEqual(writes(f.s), []);
+  }
+});
+
+// Invariant 5: every push goes through publish.
+
+test("publish pushes without a PR while none exists, every time", () => {
+  const { lc, s } = fake({ local: "c2" });
+  lc.publish();
+  s.local = "c3";
+  lc.publish();
+  assert.deepEqual(writes(s), ["push", "push"]);
+});
+
+test("publish stalls a ready PR before pushing", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], local: "c2" });
+  lc.repair("owner");
+  s.calls.length = 0;
+  lc.publish();
+  const w = writes(s);
+  assert.equal(w.at(-1), "push");
+  assert.ok(w.indexOf("editLabels 7 +needs-info -ready-for-human") < w.indexOf("push"));
+  assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
+});
+
+test("publish refuses once the expected PR is gone, pushing nothing", () => {
+  const { lc, s } = fake({ prs: [pr()] });
+  lc.repair("owner");
+  s.prs = [];
+  assert.throws(() => lc.publish(), /PR #7 is no longer agent\/s's open PR/);
+  assert.ok(!s.calls.includes("push"));
+});
+
+test("publish refuses a retargeted PR, pushing nothing", () => {
+  const { lc, s } = fake({ prs: [pr()] });
+  lc.repair("owner");
+  s.prs[0]!.baseRefName = "main";
+  assert.throws(() => lc.publish(), /targets main, not dev/);
+  assert.ok(!s.calls.includes("push"));
+});
+
+test("publish adopts a PR that appeared mid-run and checks its base", () => {
+  const { lc, s } = fake();
+  lc.publish();
+  s.prs = [pr({ baseRefName: "main" })];
+  assert.throws(() => lc.publish(), /targets main/);
+  assert.equal(s.calls.filter((c) => c === "push").length, 1);
+});
+
+test("a failed stall stops publish before the push", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.ready] })] });
+  s.failing.add("editLabels");
+  assert.throws(() => lc.publish());
+  assert.ok(!s.calls.includes("push"));
+});
+
+// Invariant 4: every review starts on a stalled PR whose identity and base match.
+
+test("beginReview stalls a ready PR and returns the verdicts that predate it", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], comments: [verdict("v1", "approved")] });
+  const before = lc.beginReview(7);
+  assert.deepEqual([...before], ["v1"]);
+  assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
+});
+
+test("beginReview refuses a closed or retargeted PR without writing", () => {
+  for (const prs of [[], [pr({ baseRefName: "main" })], [pr({ number: 8 })]]) {
+    const { lc, s } = fake({ prs });
+    assert.throws(() => lc.beginReview(7));
+    assert.deepEqual(writes(s), []);
+  }
+});
+
+test("a retarget during the stall stops the review and the push", () => {
+  const retarget = (f: ReturnType<typeof fake>) => (f.s.onEdit = () => (f.s.prs[0]!.baseRefName = "main"));
+  const review = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+  retarget(review);
+  assert.throws(() => review.lc.beginReview(7), /could not stall/);
+  const push = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] }, 7);
+  retarget(push);
+  assert.throws(() => push.lc.publish(), /could not stall/);
+  assert.ok(!push.s.calls.includes("push"));
+});
+
+test("reviewable names a published head that is not the local tip", () => {
+  assert.equal(fake({ prs: [pr()] }).lc.reviewable(7), undefined);
+  assert.match(fake({ prs: [pr()], local: "c2" }).lc.reviewable(7)!, /not PR #7's head/);
+  assert.match(fake().lc.reviewable(7)!, /no longer/);
+});
+
+test("beginReview stops when the stall fails", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.ready] })] });
+  s.failing.add("editLabels");
+  assert.throws(() => lc.beginReview(7));
+});
+
+// Invariants 1 to 3: only handOver marks ready, and only when everything holds.
+
+function reviewed(over: Partial<State> = {}, comments = [verdict("v2", "approved")]) {
+  const f = fake({ prs: [pr()], comments: [verdict("v1", "approved")], ...over });
+  const before = f.lc.beginReview(7);
+  f.s.comments = [...f.s.comments, ...comments];
+  return { ...f, before };
+}
+
+test("handOver marks an approved, drained, published PR ready", () => {
+  const { lc, s, before } = reviewed();
+  assert.equal(lc.handOver(7, before, "owner"), undefined);
+  assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.ready, cfg.specLabel].sort());
+});
+
+const stalledFor = (r: ReturnType<typeof reviewed>, pattern: RegExp) => {
+  const out = r.lc.handOver(7, r.before, "owner")!;
+  assert.match(out, /^PR #7 is missing .*, so it stays a stalled PR$/);
+  assert.match(out, pattern);
+  assert.ok(!r.s.prs[0] || !r.s.prs[0].labels.includes(cfg.ready));
+};
+
+test("handOver keeps a not-approved review stalled", () => {
+  stalledFor(reviewed({}, [verdict("v2", "not approved (budget spent)")]), /an independent cross-check: not approved \(budget spent\)/);
+});
+
+test("handOver keeps an unavailable review stalled", () => {
+  stalledFor(reviewed({}, [verdict("v2", "unavailable (no login)")]), /an independent cross-check: unavailable/);
+});
+
+test("handOver ignores a verdict from before this attempt", () => {
+  stalledFor(reviewed({}, []), /a verdict comment/);
+});
+
+test("handOver ignores a copied approval posted by someone else", () => {
+  stalledFor(reviewed({}, [verdict("v2", "unavailable (x)"), verdict("v3", "approved", false)]), /unavailable/);
+});
+
+test("handOver ignores a comment quoting the marker mid-text", () => {
+  const quoted = { id: "v2", body: "see\n" + cfg.marker + "\nCross-check: approved", viewerDidAuthor: true };
+  stalledFor(reviewed({}, [quoted]), /a verdict comment/);
+});
+
+test("handOver ignores an indented marker", () => {
+  stalledFor(reviewed({}, [{ id: "v2", body: "  " + cfg.marker + "\nCross-check: approved", viewerDidAuthor: true }]), /a verdict comment/);
+});
+
+test("handOver needs the spec label and the assignee", () => {
+  const r = reviewed();
+  r.s.prs[0]!.labels = [cfg.stalled];
+  r.s.prs[0]!.assignees = [];
+  stalledFor(r, /the .spec:s. label and an assignment to @owner/);
+});
+
+test("handOver needs a Cross-check line", () => {
+  stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nno line", viewerDidAuthor: true }]), /a .Cross-check:. line/);
+});
+
+test("handOver keeps a partial queue stalled", () => {
+  stalledFor(reviewed({ remaining: 2 }), /a drained queue \(2 tickets remain\)/);
+});
+
+test("handOver treats an unreadable queue as not drained", () => {
+  stalledFor(reviewed({ remaining: new Error("rate limited") }), /a drained queue \(could not read it\)/);
+});
+
+test("handOver needs the published head to be the local tip", () => {
+  const r = reviewed();
+  r.s.local = "c2";
+  stalledFor(r, /the branch tip/);
+});
+
+test("handOver needs the same PR on the expected base", () => {
+  const r = reviewed();
+  r.s.prs[0]!.baseRefName = "main";
+  stalledFor(r, /the base .dev. \(it targets main\)/);
+  const gone = reviewed();
+  gone.s.prs = [];
+  assert.equal(gone.lc.handOver(7, gone.before, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
+});

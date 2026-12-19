@@ -82,3 +82,7 @@ export function reviewTargetFailure(
 export function prBaseFailure(pr: { number: number; baseRefName: string }, base: string): string | undefined {
   return pr.baseRefName === base ? undefined : `PR #${pr.number} targets ${pr.baseRefName}, not ${base}; retargeting is a human's call.`;
 }
+
+/** Postcondition wording for a PR retargeted mid-run. */
+export const targetsBase = (pr: { baseRefName: string }, base: string): string =>
+  `the base \`${base}\` (it targets ${pr.baseRefName})`;

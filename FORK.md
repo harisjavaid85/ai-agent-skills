@@ -143,7 +143,8 @@ upstream file:
   Upstream's `implement` and `code-review` do not, so a hand-merge keeps those calls and their
   findings groups.
 - **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
-  `base=` argument, and on the runtime dependencies in `package.json`.
+  `base=` argument, on `cross-check`'s verdict line (its loop hands a PR over only on an approved one),
+  and on the runtime dependencies in `package.json`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts` and `writing-findings`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
   unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.

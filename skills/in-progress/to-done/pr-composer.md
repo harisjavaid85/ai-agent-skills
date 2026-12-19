@@ -11,22 +11,16 @@ You are the PR composer for spec `{{SPEC_SLUG}}`. Open or refresh the draft pull
 - **REMAINING** (JSON array of `{ "number", "title" }`): `{{REMAINING}}`
 - **EXCLUDED** (JSON array of `{ "number", "reason" }`): `{{EXCLUDED}}`: tickets the loop could not read well enough to dispatch
 - **WIP_BRANCHES** (JSON array of branch names): `{{WIP_BRANCHES}}`
-- **SPEC_LABEL**: `{{SPEC_LABEL}}`, the lifecycle label the spec's tickets carry
-- **STALLED_LABEL**: `{{STALLED_LABEL}}`, this repo's label for "a human has to unblock this"
-- **ASSIGNEE**: `{{ASSIGNEE}}`, the login to hand the PR to. Empty when the loop could not resolve one; skip the assignment then.
 
 ## Procedure
 
 **Discipline**: {{DISCIPLINE}}
 
 1. **Compose the caller extra block** below whenever the loop stopped early (`partial` mode) or there is stuck work (**WIP_BRANCHES** is non-empty). In `complete` mode with no stuck work, pass no block: `/open-pr`'s own enrichment already reports the spec and every closed ticket, and there is nothing unfinished to describe.
-2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft base={{BASE}}`, passing the block as the caller extra block when there is one. It owns the push, existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop; there is no PR to label.
-3. **Mark it stalled and assign it.** Every PR you open starts here, whatever ended the loop. A finished review is the only thing that clears it, so a run that dies before then leaves an accurate signal instead of none.
-   - `gh pr edit <pr> --add-label "{{SPEC_LABEL}}" --add-label "{{STALLED_LABEL}}"`. Create a label first if the repository does not have it: `gh label create "<name>"`.
-   - `gh pr edit <pr> --add-assignee "{{ASSIGNEE}}"`, unless **ASSIGNEE** is empty.
-4. Report the PR number and URL it returns.
+2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft base={{BASE}}`, passing the block as the caller extra block when there is one. It owns the push, existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop.
+3. Report the PR number and URL it returns.
 
-The PR stays a draft. Promoting it to ready and merging it are the human's calls.
+Leave the PR's labels and assignee to the loop. The PR stays a draft.
 
 ## Caller extra block
 

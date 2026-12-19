@@ -18,13 +18,13 @@ This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` ha
 
 - `<slug>`: a `spec:<slug>` label on the issue tracker, or a `.scratch/<slug>/` directory. The loop detects which.
 - `[phase]`: run a single phase and stop, for inspection. Omit to run the whole loop.
-- `base=<branch>`: the branch the spec lands on, by default the branch checked out at launch. See **The shared branch**.
+- `base=<branch>`: the branch the spec lands on. See **The shared branch**.
 
 | Phase | Does |
 | --- | --- |
 | `auto` (default) | Plan → implement → commit → repeat until the queue drains, then open and review the PR |
 | `plan` | Print the frontier and stop. Writes nothing |
-| `implement <ticket>` | Take one ticket from open to closed |
+| `implement <ticket>` | Take one ticket from open to closed, and publish it |
 | `pr` | Open or refresh the draft PR |
 | `review` | Review the PR |
 
@@ -85,18 +85,11 @@ Report any failure and stop. Do not repair the baseline as part of this skill.
 
 ### The shared branch
 
-The **base** is the branch the spec lands on: the loop cuts `agent/<slug>` from `origin/<base>` when it does not exist (and uses it as it is when it does), the PR targets the base, and the review diffs against where the branch left it. Startup resolves it once: the open PR's base, else the base the first launch stored in local git config (`branch.agent/<slug>.toDoneBase`), else `base=`, else the branch checked out at launch. It logs `Base: <branch> (<where it came from>)`, and refuses to start when:
-
-- HEAD is detached and no `base=` was given.
-- `base=` disagrees with the open PR's or the stored base, since retargeting is a human's call (`gh pr edit --base`).
-- The base is an `agent/*` branch, or not a valid branch name.
-- `origin/<base>` does not exist, or cannot be fetched.
-- The local base has commits `origin/<base>` lacks, or has diverged from it. Push or reconcile it first.
-- `gh` resolves a different repository than the one `origin` fetches from, so the PR would target a base the loop did not fetch. `gh repo set-default` fixes it.
+The first launch sets the base, `base=` or else the branch checked out; later runs keep it, and an open PR's base wins. The loop cuts `agent/<slug>` from `origin/<base>` if it does not exist, and uses whatever it finds otherwise. The PR targets the base.
 
 For a `.scratch/<slug>/` queue, nothing needs committing by hand. The loop copies the queue onto the branch itself, so the agents can read a ticket and record closing it. That seed is the handover: **before it, the working copy is the queue; after it, the branch is**, which is what the implementers write to, and the local analogue of the GitHub remote.
 
-So a queue edited after the run starts is ignored, and the loop warns when it spots that. To change the queue mid-spec, commit to `agent/<slug>`; to start the spec over, delete the branch and relaunch. Do not check the branch out and leave it checked out. The loop moves the ref without touching a working tree, which would show as a phantom diff in yours.
+So a queue edited after the run starts is ignored, and the loop warns when it spots that. To change the queue mid-spec, commit to `agent/<slug>` and push it; to start the spec over, delete the branch locally and on origin, then relaunch. Do not check the branch out and leave it checked out. The loop moves the ref without touching a working tree, which would show as a phantom diff in yours.
 
 ## 2. Launch
 
@@ -110,19 +103,17 @@ setsid sh -c 'echo $$ > .to-done/logs/run.pid; exec node "$@"' sh <skill-dir>/sc
 echo "$console"
 ```
 
-Keep the phase and `base=<branch>` the user gave, and drop each otherwise. Quote the `base=` argument as one shell word: a branch name can hold `$` or `;`.
-
 `setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session dies mid-ticket the moment that session ends. A new session detaches it from that. Nothing is then watching stdout, hence the redirect: `$console` is the run's own narrative, and its first line names the directory the per-phase logs land in. Report both. `run.pid` is how the run is stopped.
 
-The loop checks its own launch and **refuses to start** when a ticket could not be read, when nothing is workable, or when a `.scratch/<slug>/` directory shadows a live GitHub queue. These are the mistakes no runtime guard catches, because they are about whether the loop was aimed at the right thing at all.
+The loop checks its own launch and **refuses to start** when a ticket could not be read, when nothing is workable, when a `.scratch/<slug>/` directory shadows a live GitHub queue, when the base is ambiguous or `origin/<base>` lacks commits the local base has, or, for every phase but `plan`, when `agent/<slug>` differs from its remote branch. These are the mistakes no runtime guard catches, because they are about whether the loop was aimed at the right thing at all.
 
 If it refuses, report the reason and stop. Do not pass `--force` on the user's behalf: that flag is for a human who has read the warning and decided it is fine anyway.
 
 It also refuses if the sandbox image is missing, naming `scripts/build-image.sh`. Run that from the target repo's root, let it finish, then retry. If it instead *warns* that the image bakes an older skills commit, report the warning: the run will proceed on skills as they were at that commit, which is a rebuild away from being fixed but silent if ignored.
 
-To inspect without launching, `... <slug> plan [base=<branch>]` prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, leaving the work branch and the queue unchanged. Before the first launch has cut `agent/<slug>`, `workable` is in creation order, since the planner ranks on that branch.
+To inspect without launching, `... <slug> plan [base=<branch>]` prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, and writes nothing.
 
-If your harness allows, watch `$console` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `PR #`, `Stopped early`, `Handed to`) and the `run.pid` process ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
+If your harness allows, watch `$console` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `is missing`, `Stopped early`, `Handed PR`) and the `run.pid` process ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
 
 **Complete when:** the loop is running detached, the user has the console log and the log directory, and the run is being watched if your harness allows.
 
@@ -134,10 +125,10 @@ The PR's labels say which of the two it is, and the loop verifies both states ra
 
 | Labels | Means |
 | --- | --- |
-| `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not finish or approve. With no new verdict, unstick it; do not review yet. With one, settle what it names, a `Cross-check: unavailable` cause or its **Needs your decision** items, then re-run the `review` phase |
+| `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not approve. If it stopped early, unstick it and relaunch; do not review yet. Otherwise settle what the latest verdict names, then re-run the `review` phase |
 | `spec:<slug>` + `ready-for-human` | Drained, and the cross-check approved. Yours to look at |
 
-To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed to the shared branch `agent/<slug>`.
+To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
 
 It is assigned to the token owner either way. Repeat any "missing" line the loop prints, because a draft PR with no label looks exactly like one still being worked on.
 

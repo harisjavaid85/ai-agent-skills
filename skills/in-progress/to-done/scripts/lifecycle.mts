@@ -1,0 +1,377 @@
+// The PR lifecycle: the one place to-done finds its PR, publishes, stalls,
+// labels, and hands over. Each write has one function; GitHub and git come in
+// through Host, so every rule is tested against a fake (lifecycle.test.mts).
+//
+// Invariants (the reasons behind each function):
+// 1. Only handOver marks a PR ready.
+// 2. Ready needs, read after the push: the same open PR on the base, its head
+//    at the local tip, a drained queue, and a new approved verdict from the
+//    review attempt that completed.
+// 3. A verdict is a comment by the loop's own user that opens with the marker.
+// 4. A review starts on a stalled PR whose identity and base match.
+// 5. Every push goes through publish, which checks the expected PR, stalls it
+//    if ready, then pushes.
+// 6. No run starts by publishing commits an earlier run left behind.
+// 7. The loop owns every PR label and the assignee.
+
+import { compareToOrigin, prBaseFailure, reviewTargetFailure, targetsBase } from "./base.mts";
+import { git, quote, sh } from "./git.mts";
+
+export type Pr = { number: number; baseRefName: string; headRefOid: string; labels: string[]; assignees: string[] };
+/** viewerDidAuthor: posted by the GitHub user the loop runs as. */
+export type Comment = { id: string; body: string; viewerDidAuthor: boolean };
+export type RemoteBranch = { state: "absent" } | { state: "unreadable" } | { state: "present"; tip: string };
+
+export interface Host {
+  /** Open PRs whose head is the branch in origin's push repository. */
+  openPrs(): Pr[];
+  comments(pr: number): Comment[];
+  /** Creates the label in the repository when it lacks it. */
+  ensureLabel(name: string): void;
+  editLabels(pr: number, add: string[], remove: string[]): void;
+  assign(pr: number, login: string): void;
+  localTip(): string | undefined;
+  /** The branch at origin's push URL, fetched so ancestry can be checked. */
+  remoteBranch(): RemoteBranch;
+  baseTip(): string;
+  isAncestor(a: string, b: string): boolean;
+  push(): void;
+  /** Open tickets left in the queue; throws when the queue cannot be read. */
+  remaining(): number;
+}
+
+export type Config = {
+  branch: string;
+  base: string;
+  specLabel: string;
+  stalled: string;
+  ready: string;
+  marker: string;
+};
+
+/** The PR is not the one this run works on: a human's call, never retried. Other errors are lookups that may be. */
+export class PrMismatch extends Error {}
+
+const missingLine = (number: number, parts: string[]) => "PR #" + number + " is missing " + parts.join(" and ");
+const stays = (number: number, parts: string[]) => missingLine(number, parts) + ", so it stays a stalled PR";
+// Shell text, not the URL: a push URL can carry a credential, and commands end up in logs.
+const PUSH_URL = '"$(git remote get-url --push origin)"';
+const labelPart = (name: string) => "the `" + name + "` label";
+
+export class Lifecycle {
+  #pr: number | undefined;
+  private readonly host: Host;
+  private readonly cfg: Config;
+
+  /** pr: the PR found at launch, so a run never loses or swaps the one it started with. */
+  constructor(host: Host, cfg: Config, pr?: number) {
+    this.host = host;
+    this.cfg = cfg;
+    this.#pr = pr;
+  }
+
+  /** The PR this run works on, once one is known. */
+  get pr(): number | undefined {
+    return this.#pr;
+  }
+
+  /** The branch's one open PR; more than one throws. */
+  find(): Pr | undefined {
+    const prs = this.host.openPrs();
+    if (prs.length > 1) {
+      const list = prs.map((p) => "#" + p.number + " to " + p.baseRefName).join(", ");
+      throw new Error(this.cfg.branch + " has more than one open PR (" + list + "); close all but one.");
+    }
+    return prs[0];
+  }
+
+  /** Invariant 6: why this run must not start, or undefined. Writes nothing. */
+  refusal(): string | undefined {
+    const { branch } = this.cfg;
+    const b = quote(branch);
+    const remote = this.host.remoteBranch();
+    const local = this.host.localTip();
+    if (remote.state === "unreadable") {
+      return "could not read " + branch + " on its push remote. Check access with git ls-remote " + PUSH_URL + " " + quote("refs/heads/" + branch) + ", then retry.";
+    }
+    if (remote.state === "absent") {
+      if (local && !this.host.isAncestor(local, this.host.baseTip())) {
+        return branch + " has commits that were never published. Push it (git push origin " + b + ") or delete it (git branch -D " + b + ") first.";
+      }
+      return undefined;
+    }
+    const fetch = "git fetch " + PUSH_URL + " " + quote(branch + ":" + branch);
+    switch (
+      compareToOrigin({
+        local,
+        origin: remote.tip,
+        localInOrigin: !!local && this.host.isAncestor(local, remote.tip),
+        originInLocal: !!local && this.host.isAncestor(remote.tip, local),
+      })
+    ) {
+      case "missing":
+        return branch + " exists on its remote but is missing locally. Fetch it first: " + fetch;
+      case "behind":
+        return branch + " is behind its remote. Bring it level first: " + fetch;
+      case "ahead":
+        return branch + " has commits its remote lacks, left by an earlier run. Push them (git push origin " + b + ") or reset the branch to its remote first.";
+      case "diverged":
+        return branch + " and its remote have diverged. Compare them with git fetch " + PUSH_URL + " " + quote("refs/heads/" + branch) + " && git log --oneline --left-right " + quote(branch + "...FETCH_HEAD") + ", then push or reset the branch.";
+      default:
+        return undefined;
+    }
+  }
+
+  /** Invariant 7, at startup: completes a PR's metadata. Returns what is still missing. */
+  repair(assignee: string): string | undefined {
+    const pr = this.find();
+    if (this.#pr !== undefined && pr?.number !== this.#pr) {
+      throw new Error("PR #" + this.#pr + " is no longer " + this.cfg.branch + "'s open PR.");
+    }
+    if (!pr) return undefined;
+    this.#pr = pr.number;
+    const missing = this.#metadata(pr, assignee);
+    return missing.length > 0 ? missingLine(pr.number, missing) : undefined;
+  }
+
+  /** Invariant 7, after the composer: takes the PR it opened and gives it its metadata. */
+  adopt(assignee: string): string | undefined {
+    const pr = this.find();
+    if (!pr) return "no open pull request for " + this.cfg.branch;
+    if (this.#pr !== undefined && pr.number !== this.#pr) {
+      return "PR #" + this.#pr + " is no longer " + this.cfg.branch + "'s open PR (found #" + pr.number + ")";
+    }
+    const wrongBase = prBaseFailure(pr, this.cfg.base);
+    if (wrongBase) return wrongBase;
+    this.#pr = pr.number;
+    const missing = this.#metadata(pr, assignee);
+    if (pr.headRefOid !== this.host.localTip()) missing.unshift("the branch tip");
+    return missing.length > 0 ? missingLine(pr.number, missing) : undefined;
+  }
+
+  /**
+   * The PR as it stands: once known, the same open PR on the base; before that,
+   * whichever one appeared, which then becomes known. Throws on a mismatch.
+   */
+  track(): Pr | undefined {
+    if (this.#pr !== undefined) return this.#require(this.#pr);
+    const pr = this.find();
+    if (pr) {
+      const wrongBase = prBaseFailure(pr, this.cfg.base);
+      if (wrongBase) throw new PrMismatch(wrongBase);
+      this.#pr = pr.number;
+    }
+    return pr;
+  }
+
+  /** Invariant 5: the one push of the branch. */
+  publish(): void {
+    const pr = this.track();
+    if (pr?.labels.includes(this.cfg.ready)) this.#stall(pr.number);
+    this.host.push();
+  }
+
+  /** Before the first reviewer attempt: why the published PR is not what the reviewer would read, or undefined. */
+  reviewable(number: number): string | undefined {
+    const pr = this.find();
+    if (pr?.number !== number) return "PR #" + number + " is no longer " + this.cfg.branch + "'s open PR.";
+    return reviewTargetFailure(pr, this.cfg.base, this.host.localTip());
+  }
+
+  /** Invariant 4: before each reviewer attempt. Returns the verdicts that predate it. */
+  beginReview(number: number): Set<string> {
+    const pr = this.#require(number);
+    this.#pr = number;
+    if (pr.labels.includes(this.cfg.ready) || !pr.labels.includes(this.cfg.stalled)) this.#stall(number);
+    return this.#verdictIds(this.host.comments(number));
+  }
+
+  /**
+   * Invariants 1 to 3, after the review's fixes are published: marks the PR
+   * ready, or keeps it stalled. Returns what it lacks, or undefined.
+   */
+  handOver(number: number, before: Set<string>, assignee: string): string | undefined {
+    const pr = this.find();
+    if (pr?.number !== number) return stays(number, ["an open pull request"]);
+    const missing: string[] = [];
+    if (pr.headRefOid !== this.host.localTip()) missing.push("the branch tip");
+    if (pr.baseRefName !== this.cfg.base) missing.push(targetsBase(pr, this.cfg.base));
+    if (!pr.labels.includes(this.cfg.specLabel)) missing.push(labelPart(this.cfg.specLabel));
+    if (assignee && !pr.assignees.includes(assignee)) missing.push("an assignment to @" + assignee);
+    let remaining: number | undefined;
+    try {
+      remaining = this.host.remaining();
+    } catch {
+      missing.push("a drained queue (could not read it)");
+    }
+    if (remaining) missing.push("a drained queue (" + remaining + " tickets remain)");
+
+    const comments = this.host.comments(number);
+    const fresh = this.#verdictIds(comments);
+    const verdict = comments.findLast((c) => fresh.has(c.id) && !before.has(c.id));
+    if (!verdict) missing.push("a verdict comment");
+    else {
+      const line = verdict.body.match(/^Cross-check:\s*(.+)$/m)?.[1]?.trim();
+      if (!line) missing.push("a `Cross-check:` line in the verdict");
+      else if (line !== "approved") missing.push("an independent cross-check: " + line);
+    }
+
+    if (missing.length > 0) {
+      this.#stall(number, false);
+      return stays(number, missing);
+    }
+    this.host.ensureLabel(this.cfg.ready);
+    this.host.editLabels(number, [this.cfg.ready], [this.cfg.stalled]);
+    const after = this.find();
+    if (after?.number !== number) return stays(number, ["an open pull request"]);
+    const labels: string[] = [];
+    if (!after.labels.includes(this.cfg.ready)) labels.push(labelPart(this.cfg.ready));
+    if (after.labels.includes(this.cfg.stalled)) labels.push("removal of " + labelPart(this.cfg.stalled));
+    return labels.length > 0 ? stays(number, labels) : undefined;
+  }
+
+  /** The same open PR, on the base; throws otherwise. */
+  #require(number: number): Pr {
+    const pr = this.find();
+    if (pr?.number !== number) throw new PrMismatch("PR #" + number + " is no longer " + this.cfg.branch + "'s open PR.");
+    const wrongBase = prBaseFailure(pr, this.cfg.base);
+    if (wrongBase) throw new PrMismatch(wrongBase);
+    return pr;
+  }
+
+  /** Moves the PR to stalled and confirms it, on the base unless the caller already reports a retarget; throws when it cannot. */
+  #stall(number: number, checkBase = true): void {
+    const { stalled, ready } = this.cfg;
+    this.host.ensureLabel(stalled);
+    this.host.editLabels(number, [stalled], [ready]);
+    const pr = this.find();
+    if (pr?.number !== number || pr.labels.includes(ready) || !pr.labels.includes(stalled) || (checkBase && prBaseFailure(pr, this.cfg.base))) {
+      throw new Error("could not stall PR #" + number);
+    }
+  }
+
+  /** Spec label, assignee, exactly one of stalled or ready; any repair sets stalled. Returns what is still missing. */
+  #metadata(pr: Pr, assignee: string): string[] {
+    const { specLabel, stalled, ready } = this.cfg;
+    const add: string[] = [];
+    const remove: string[] = [];
+    const assign = !!assignee && !pr.assignees.includes(assignee);
+    const isReady = pr.labels.includes(ready);
+    const isStalled = pr.labels.includes(stalled);
+    if (!pr.labels.includes(specLabel)) add.push(specLabel);
+    // Only a complete PR keeps ready: creation and recovery set stalled.
+    const repairing = add.length > 0 || assign || isReady === isStalled;
+    if (repairing) {
+      if (!isStalled) add.push(stalled);
+      if (isReady) remove.push(ready);
+    }
+    try {
+      for (const name of add) this.host.ensureLabel(name);
+      if (add.length > 0 || remove.length > 0) this.host.editLabels(pr.number, add, remove);
+    } catch {
+      // Reported below, from what the PR then carries.
+    }
+    try {
+      if (assign) this.host.assign(pr.number, assignee);
+    } catch {
+      // Reported below.
+    }
+    const after = add.length > 0 || remove.length > 0 || assign ? this.find() : pr;
+    if (after?.number !== pr.number) return ["an open pull request"];
+    const missing: string[] = [];
+    if (!after.labels.includes(specLabel)) missing.push(labelPart(specLabel));
+    const r = after.labels.includes(ready);
+    const s = after.labels.includes(stalled);
+    if (repairing || r === s) {
+      if (!s) missing.push(labelPart(stalled));
+      if (r) missing.push("removal of " + labelPart(ready));
+    }
+    if (assignee && !after.assignees.includes(assignee)) missing.push("an assignment to @" + assignee);
+    return missing;
+  }
+
+  #verdictIds(comments: Comment[]): Set<string> {
+    return new Set(comments.filter((c) => c.viewerDidAuthor && c.body.startsWith(this.cfg.marker)).map((c) => c.id));
+  }
+}
+
+/** The real Host: gh and git on this machine. */
+export function shellHost(cfg: Config, remaining: () => number): Host {
+  const branchRef = quote("refs/heads/" + cfg.branch);
+  let pushRepo: string | undefined;
+  type Listed = {
+    number: number;
+    baseRefName: string;
+    headRefOid: string;
+    headRepository: { name: string } | null;
+    headRepositoryOwner: { login: string } | null;
+    labels: { name: string }[];
+    assignees: { login: string }[];
+  };
+  return {
+    openPrs() {
+      pushRepo ??= sh("gh repo view " + PUSH_URL + " --json nameWithOwner --jq .nameWithOwner").toLowerCase();
+      const listed = JSON.parse(
+        sh(
+          "gh pr list --head " + quote(cfg.branch) + " --state open" +
+            " --json number,baseRefName,headRefOid,headRepository,headRepositoryOwner,labels,assignees --limit 100",
+        ) || "[]",
+      ) as Listed[];
+      return listed
+        .filter((p) => (p.headRepositoryOwner?.login + "/" + p.headRepository?.name).toLowerCase() === pushRepo)
+        .map((p) => ({
+          number: p.number,
+          baseRefName: p.baseRefName,
+          headRefOid: p.headRefOid,
+          labels: p.labels.map((l) => l.name),
+          assignees: p.assignees.map((a) => a.login),
+        }));
+    },
+    comments: (pr) =>
+      (JSON.parse(sh("gh pr view " + pr + " --json comments --jq .comments") || "[]") as Comment[]).map(
+        ({ id, body, viewerDidAuthor }) => ({ id, body, viewerDidAuthor }),
+      ),
+    ensureLabel(name) {
+      const names = sh("gh label list --search " + quote(name) + " --limit 100 --json name --jq '.[].name'").split("\n");
+      if (!names.includes(name)) sh("gh label create " + quote(name));
+    },
+    editLabels(pr, add, remove) {
+      const args = [...add.map((l) => "--add-label " + quote(l)), ...remove.map((l) => "--remove-label " + quote(l))];
+      sh("gh pr edit " + pr + " " + args.join(" "));
+    },
+    assign: (pr, login) => void sh("gh pr edit " + pr + " --add-assignee " + quote(login)),
+    localTip() {
+      try {
+        return git("rev-parse --verify --quiet " + branchRef) || undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    remoteBranch() {
+      const url = PUSH_URL;
+      // ls-remote exits 2 only when the ref is absent; any other failure is unknown.
+      const out = sh("git ls-remote --exit-code " + url + " " + branchRef + " 2>/dev/null; echo \"exit=$?\"");
+      const exit = out.match(/exit=(\d+)$/)?.[1];
+      if (exit === "2") return { state: "absent" };
+      const tip = out.match(/^([0-9a-f]{40,64})\s/)?.[1];
+      if (exit !== "0" || !tip) return { state: "unreadable" };
+      try {
+        git("fetch --quiet " + url + " " + branchRef);
+      } catch {
+        return { state: "unreadable" };
+      }
+      return { state: "present", tip };
+    },
+    baseTip: () => git("rev-parse " + quote("refs/remotes/origin/" + cfg.base)),
+    isAncestor(a, b) {
+      try {
+        git("merge-base --is-ancestor " + quote(a) + " " + quote(b));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    push: () => void git("push origin " + quote(cfg.branch)),
+    remaining,
+  };
+}
