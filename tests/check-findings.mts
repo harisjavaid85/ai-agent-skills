@@ -51,6 +51,13 @@ export function checkFindings(text: string): { problems: string[]; items: number
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.replace(/\s+$/, "");
+    // Each section of a report (code-review's Standards and Spec) orders its own groups; numbering spans the report.
+    if (/^#+ /.test(line) && !/^#+ (Needs your decision|Declined|Fixed|Reported) \(/.test(line)) {
+      closeGroup();
+      group = undefined;
+      lastGroup = -1;
+      continue;
+    }
     const label = line.match(/^(?:\*\*|#+ )(Needs your decision|Declined|Fixed|Reported) \((\d+)\):?(?:\*\*)?$/);
     if (label) {
       closeGroup();
