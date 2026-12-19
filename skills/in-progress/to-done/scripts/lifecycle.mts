@@ -204,7 +204,7 @@ export class Lifecycle {
     } catch {
       missing.push("a drained queue (could not read it)");
     }
-    if (remaining) missing.push("a drained queue (" + remaining + " tickets remain)");
+    if (remaining) missing.push("a drained queue (" + remaining + (remaining === 1 ? " ticket remains)" : " tickets remain)"));
 
     const comments = this.host.comments(number);
     const fresh = this.#verdictIds(comments);

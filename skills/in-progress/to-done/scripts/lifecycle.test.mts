@@ -379,6 +379,7 @@ test("handOver needs a Cross-check line", () => {
 
 test("handOver keeps a partial queue stalled", () => {
   stalledFor(reviewed({ remaining: 2 }), /a drained queue \(2 tickets remain\)/);
+  stalledFor(reviewed({ remaining: 1 }), /a drained queue \(1 ticket remains\)/);
 });
 
 test("handOver treats an unreadable queue as not drained", () => {
