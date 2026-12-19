@@ -41,7 +41,7 @@ Each item is titled as the **problem**, not the outcome, and ends with its **sou
 The same report is read raw in a terminal, rendered in a GitHub comment, stored in a commit message, and parsed by tools. Plain lines read the same in all of them. A `#` heading would not: git drops `#` lines from a commit message whenever an editor opens it.
 
 **Is there a validator?**
-No. The agent re-reads its report against the format before it hands it over, and a tool that reads reports flags what it cannot parse instead of rejecting it.
+No. The agent re-reads its report against the format before it hands it over.
 
 ## It's working if
 

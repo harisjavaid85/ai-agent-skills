@@ -98,4 +98,4 @@ Every report shares this grammar, so merging is putting lines under the right la
 
 ## Done when
 
-Re-read the finished report against this format: every item sits in its group under its fixed label, each call opens as its group requires, every decision offers options with the recommended one first, numbering runs F1 upward without gaps, and every limit holds. Tools that read these reports parse tolerantly and flag what does not parse, so the re-read is the check.
+Re-read the finished report against this format: every item sits in its group under its fixed label, each call opens as its group requires, every decision offers options with the recommended one first, numbering runs F1 upward without gaps, and every limit holds.

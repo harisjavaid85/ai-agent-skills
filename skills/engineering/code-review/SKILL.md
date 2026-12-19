@@ -79,7 +79,7 @@ Send a single message with two `Agent` tool calls, in the foreground, and aggreg
 
 - The change-set commands and commit list.
 - The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it). Paste each format from step 3 in full too, but only when the change set touches its kind: `ADR-FORMAT.md` for an ADR, `GLOSSARY-FORMAT.md` for a glossary, the commit skill's subject rules when the commit list is non-empty.
-- The brief: "Report, per file/hunk where relevant, (a) every place the change set violates a documented standard or format for its kind: cite the standard (file + the rule); and (b) any baseline smell you spot in code: name it and quote the change. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. For each finding give the problem as a short statement, the rule or smell, hard or judgement call, and what to change and why. Under 400 words."
+- The brief: "Report, per file/hunk where relevant, (a) every place the change set violates a documented standard or format for its kind: cite the standard (file + the rule); and (b) any baseline smell you spot in code: name it and quote the change. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. For each finding give the problem as a short statement, and what to change and why. Under 400 words."
 
 **Spec sub-agent prompt** should include:
 

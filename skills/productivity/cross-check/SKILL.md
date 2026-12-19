@@ -79,7 +79,7 @@ at the repository root. Build `<review-slug>` from a short kebab-case task or ar
 p2a-implementation-plan-20260616-143022
 ```
 
-Keep review records local. Ensure `.cross-checks/` is listed in the repository's exclude file, the path `git rev-parse --git-path info/exclude` prints (a linked worktree has no `.git` directory); leave the tracked `.gitignore` untouched.
+Keep review records local. Ensure `.cross-checks/` is listed in the repository's exclude file, the path `git rev-parse --git-path info/exclude` prints; leave the tracked `.gitignore` untouched.
 
 Create `request.md` as defined in the review format. Record the starting commit SHA and `git status --short`, but do not include a diff or selected evidence in the initial review packet.
 
@@ -135,11 +135,9 @@ Do not blindly follow the Reviewer. Do not continue the loop for style preferenc
 
 ### 5. Pause For User Decisions
 
-If the Reviewer reports any `NEEDS_USER_DECISION`, or you classify a finding as needing a user decision, stop immediately. Call the Skill tool with "writing-findings" and present each decision as a **Needs your decision** item.
+If the Reviewer reports any `NEEDS_USER_DECISION`, or you classify a finding as needing a user decision, stop and report as step 7 describes, each decision a **Needs your decision** item. When the user decides, update the settled constraints, revise when necessary, and resume the same review session. A user-decision pause does not consume a round.
 
-After the user decides, update the settled constraints, revise when necessary, and resume the same review session. A user-decision pause does not consume a round.
-
-**Complete when:** the user has decided every open decision, or no decision was needed.
+**Complete when:** no decision is open, or the report carrying the open ones is delivered.
 
 ### 6. Revise And Resume
 
@@ -192,6 +190,6 @@ Audit record: .cross-checks/<review-slug>/
 <findings groups>
 ```
 
-The verdict line says whether the review approved, and when the last revision was not re-reviewed. Below the header, the findings groups, each item titled with the Reviewer's own title. A finding is still open while a decision on it is pending, while the Reviewer holds it as blocking after seeing your last response on it, or while you have accepted it but not revised; every request or constraint risk (`cross-check R<k>`) is open too. The Reviewer's classifications stay in the audit record; the group follows the call that settled the finding. Non-blocking notes, and findings the Reviewer withdrew with no rejection from you, stay in the audit record too. When a caller runs this skill unattended, the report is what it carries back, its decisions included; it resumes nothing on the user's behalf. For pre-response reviews, disclose the review outcome and number of rounds in the final answer.
+The verdict line says whether the review approved, and when the last revision was not re-reviewed. Below the header, the findings groups, each item titled with the Reviewer's own title. A finding is still open while a decision on it is pending, while the Reviewer holds it as blocking after seeing your last response on it, or while you have accepted it but not revised; every request or constraint risk (`cross-check R<k>`) is open too. The Reviewer's classifications stay in the audit record; the group follows the call that settled the finding. Non-blocking notes, and findings the Reviewer withdrew with no rejection from you, stay in the audit record too. For pre-response reviews, disclose the review outcome and number of rounds in the final answer.
 
 **Complete when:** the report is delivered in this shape.
