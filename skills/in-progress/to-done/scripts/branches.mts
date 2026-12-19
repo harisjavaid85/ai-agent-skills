@@ -4,12 +4,14 @@ import { git, message } from "./git.mts";
 // the save subsystem. The shared branch is passed in, not read from module
 // scope, so these run against any repo a test points them at.
 
+/** Exit 1 is git's "no such ref"; any other failure throws, so it never passes for an absent ref. */
 export function refExists(ref: string): boolean {
   try {
     git(`show-ref --verify --quiet ${ref}`);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if ((e as { status?: number }).status === 1) return false;
+    throw e;
   }
 }
 

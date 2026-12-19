@@ -23,7 +23,7 @@ The PR arrives stalled and stays stalled unless your verdict reads `approved`, s
    - Name a comment by the number its `url` ends with (`comment 7846075933`), not by its `id`.
    - The close note of each of the spec's closed tickets (on `github`, its comments; on `local`, its `## Comments` section) may carry **Needs your decision** and **Declined** items from the implementer. A declined route is a recorded departure, judged by implement's **Precedence and stopping** rather than as drift from the spec. Settle a decision item when the branch shows the answer: Fixed when the review changed the choice, Declined when it confirmed it. Carry the rest as decision items. Each keeps its ticket as source.
 3. **Fix the accepted feedback the branch does not already satisfy**, as one fix (below), so the review that follows sees it. Skip this when there is none.
-4. **Review it**: call the Skill tool with "cross-check", reviewer harness `codex`, revisions permitted, judged against the spec, with **FIXED_POINT** as where the change under review starts. It owns the review rounds, the audit record, and the reconciliation. Each round it asks you to revise, make one fix (below). When it stops for a decision, go on. If it cannot complete a single round, post the `unavailable` verdict (below) and skip every other step: a review of your own is not independent.
+4. **Review it**: call the Skill tool with "cross-check", reviewer harness `codex`, revisions permitted, judged against the spec, with **FIXED_POINT** as where the change under review starts. It owns the review rounds, the audit record, and the reconciliation. Each round it asks you to revise, make one fix (below). When it stops for a decision, go on. If it cannot complete a single round, go straight to posting the `unavailable` verdict (below): a review of your own is not independent.
 5. **Check the PR title and every commit subject** on the branch against commit's **Message style** summary rules. Fix a PR title that misses them with `gh pr edit {{PR}} --title "<title>"`, a Fixed item with source `PR title`. Commit subjects stay as committed, because the history is the loop's: the ones that miss form one decision item, source `commit subjects`, naming each by short SHA, with rewording at merge as an option.
 6. **Post the verdict** as one comment on PR #{{PR}}. It is your only answer to the feedback (do not reply to individual comments).
 
@@ -41,7 +41,7 @@ Do not push; the loop owns every remote write to the branch.
 
 ## Verdict comment
 
-One comment, whatever the outcome: a review that finds nothing still needs to say so. It opens with the marker line verbatim; the loop looks for it to confirm the review happened.
+One comment, whatever the outcome: a review that finds nothing still needs to say so. It opens with the marker line verbatim and the `Cross-check:` line right under it; the loop reads the outcome there.
 
 ```markdown
 {{REVIEW_MARKER}}
@@ -56,6 +56,5 @@ Cross-check: <approved | not approved (<reason>) | unavailable (<reason>)>
 <findings groups>
 ```
 
-`Cross-check:` is `approved` when its report's verdict line says approved with no revision left unreviewed; `not approved (<reason>)` when it completed a round but not that (a decision pending, the budget spent, a last revision not re-reviewed); `unavailable (<reason>)` when it completed no round (a reviewer login or access issue, a reviewer sandbox that cannot start, or a round the script failed). An `unavailable` verdict carries only the marker line, the `Cross-check:` line, and the disclaimer.
-
-Call the Skill tool with "writing-findings", and merge into the groups the cross-check report's items, every kept implement run's items, every human comment (fixed, declined, or left for a decision), the tickets' carried items, and the title and subject checks. Decisions are the items worth a human's attention, so do not pad them to look thorough.
+`Cross-check:` is `approved` when its report's verdict line says approved with no revision left unreviewed; `not approved (<reason>)` when it completed a round but not that (a decision pending, the budget spent, a last revision not re-reviewed); `unavailable (<reason>)` when it completed no round (a reviewer login or access issue, a reviewer sandbox that cannot start, or a round the script failed).
+Call the Skill tool with "writing-findings", and merge into the groups every item this review produced: the cross-check report's items, every kept implement run's items, every human comment (fixed, declined, or left for a decision), the tickets' carried items, and the title and subject checks. Decisions are the items worth a human's attention, so do not pad them to look thorough.

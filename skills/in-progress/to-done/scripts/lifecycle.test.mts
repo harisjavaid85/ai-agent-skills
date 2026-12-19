@@ -330,12 +330,12 @@ function reviewed(over: Partial<State> = {}, comments = [verdict("v2", "approved
 
 test("handOver marks an approved, drained, published PR ready", () => {
   const { lc, s, before } = reviewed();
-  assert.equal(lc.handOver(7, before, "owner"), undefined);
+  assert.equal(lc.handOver(7, { before }, "owner"), undefined);
   assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.ready, cfg.specLabel].sort());
 });
 
 const stalledFor = (r: ReturnType<typeof reviewed>, pattern: RegExp) => {
-  const out = r.lc.handOver(7, r.before, "owner")!;
+  const out = r.lc.handOver(7, { before: r.before }, "owner")!;
   assert.match(out, /^PR #7 is missing .*, so it stays a stalled PR$/);
   assert.match(out, pattern);
   assert.ok(!r.s.prs[0] || !r.s.prs[0].labels.includes(cfg.ready));
@@ -373,6 +373,17 @@ test("handOver needs the spec label and the assignee", () => {
   stalledFor(r, /the .spec:s. label and an assignment to @owner/);
 });
 
+test("handOver reads the outcome only from the line under the marker", () => {
+  stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + " note\nCross-check: approved", viewerDidAuthor: true }]), /a verdict comment/);
+  stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nnote\nCross-check: approved", viewerDidAuthor: true }]), /a .Cross-check:. line/);
+});
+
+test("handOver keeps an unfinished review attempt stalled", () => {
+  const { lc, s, before } = reviewed();
+  assert.match(lc.handOver(7, { before, unfinished: "it left uncommitted changes" }, "owner")!, /a finished review attempt \(it left uncommitted changes\)/);
+  assert.ok(s.prs[0]!.labels.includes(cfg.stalled));
+});
+
 test("handOver needs a Cross-check line", () => {
   stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nno line", viewerDidAuthor: true }]), /a .Cross-check:. line/);
 });
@@ -398,5 +409,5 @@ test("handOver needs the same PR on the expected base", () => {
   stalledFor(r, /the base .dev. \(it targets main\)/);
   const gone = reviewed();
   gone.s.prs = [];
-  assert.equal(gone.lc.handOver(7, gone.before, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
+  assert.equal(gone.lc.handOver(7, { before: gone.before }, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
 });

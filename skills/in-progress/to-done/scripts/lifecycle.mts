@@ -5,10 +5,12 @@
 // Invariants (the reasons behind each function):
 // 1. Only handOver marks a PR ready.
 // 2. Ready needs, read after the push: the same open PR on the base, its head
-//    at the local tip, a drained queue, and a new approved verdict from the
-//    review attempt that completed.
-// 3. A verdict is a comment by the loop's own user that opens with the marker.
-// 4. A review starts on a stalled PR whose identity and base match.
+//    at the local tip, a drained queue, a finished review attempt, and a new
+//    approved verdict from that attempt.
+// 3. A verdict is a comment by the loop's own user whose first line is the
+//    marker; its second line, `Cross-check: <outcome>`, is its outcome.
+// 4. A review stalls the PR, and checks its identity and base, before
+//    anything else it does.
 // 5. Every push goes through publish, which checks the expected PR, stalls it
 //    if ready, then pushes.
 // 6. No run starts by publishing commits an earlier run left behind.
@@ -20,10 +22,12 @@ import { git, quote, sh } from "./git.mts";
 export type Pr = { number: number; baseRefName: string; headRefOid: string; labels: string[]; assignees: string[] };
 /** viewerDidAuthor: posted by the GitHub user the loop runs as. */
 export type Comment = { id: string; body: string; viewerDidAuthor: boolean };
+/** One reviewer attempt: the verdicts that predate it, and why it did not finish, when it did not. */
+export type Attempt = { before: Set<string>; unfinished?: string };
 export type RemoteBranch = { state: "absent" } | { state: "unreadable" } | { state: "present"; tip: string };
 
 export interface Host {
-  /** Open PRs whose head is the branch in origin's push repository. */
+  /** Open PRs whose head is the branch in the loop's repository. */
   openPrs(): Pr[];
   comments(pr: number): Comment[];
   /** Creates the label in the repository when it lacks it. */
@@ -190,7 +194,7 @@ export class Lifecycle {
    * Invariants 1 to 3, after the review's fixes are published: marks the PR
    * ready, or keeps it stalled. Returns what it lacks, or undefined.
    */
-  handOver(number: number, before: Set<string>, assignee: string): string | undefined {
+  handOver(number: number, attempt: Attempt, assignee: string): string | undefined {
     const pr = this.find();
     if (pr?.number !== number) return stays(number, ["an open pull request"]);
     const missing: string[] = [];
@@ -205,14 +209,15 @@ export class Lifecycle {
       missing.push("a drained queue (could not read it)");
     }
     if (remaining) missing.push("a drained queue (" + remaining + (remaining === 1 ? " ticket remains)" : " tickets remain)"));
+    if (attempt.unfinished) missing.push("a finished review attempt (" + attempt.unfinished + ")");
 
     const comments = this.host.comments(number);
     const fresh = this.#verdictIds(comments);
-    const verdict = comments.findLast((c) => fresh.has(c.id) && !before.has(c.id));
+    const verdict = comments.findLast((c) => fresh.has(c.id) && !attempt.before.has(c.id));
     if (!verdict) missing.push("a verdict comment");
     else {
-      const line = verdict.body.match(/^Cross-check:\s*(.+)$/m)?.[1]?.trim();
-      if (!line) missing.push("a `Cross-check:` line in the verdict");
+      const line = lines(verdict.body)[1]?.match(/^Cross-check:\s*(.+)$/)?.[1]?.trim();
+      if (!line) missing.push("a `Cross-check:` line under the verdict's marker");
       else if (line !== "approved") missing.push("an independent cross-check: " + line);
     }
 
@@ -291,14 +296,15 @@ export class Lifecycle {
   }
 
   #verdictIds(comments: Comment[]): Set<string> {
-    return new Set(comments.filter((c) => c.viewerDidAuthor && c.body.startsWith(this.cfg.marker)).map((c) => c.id));
+    return new Set(comments.filter((c) => c.viewerDidAuthor && lines(c.body)[0] === this.cfg.marker).map((c) => c.id));
   }
 }
 
-/** The real Host: gh and git on this machine. */
-export function shellHost(cfg: Config, remaining: () => number): Host {
+const lines = (body: string): string[] => body.split("\n").map((l) => l.trimEnd());
+
+/** The real Host: gh and git on this machine. `repo` is the loop's one repository (owner/name, lowercased), resolved once at startup. */
+export function shellHost(cfg: Config, remaining: () => number, repo: string): Host {
   const branchRef = quote("refs/heads/" + cfg.branch);
-  let pushRepo: string | undefined;
   type Listed = {
     number: number;
     baseRefName: string;
@@ -310,7 +316,6 @@ export function shellHost(cfg: Config, remaining: () => number): Host {
   };
   return {
     openPrs() {
-      pushRepo ??= sh("gh repo view " + PUSH_URL + " --json nameWithOwner --jq .nameWithOwner").toLowerCase();
       const listed = JSON.parse(
         sh(
           "gh pr list --head " + quote(cfg.branch) + " --state open" +
@@ -318,7 +323,7 @@ export function shellHost(cfg: Config, remaining: () => number): Host {
         ) || "[]",
       ) as Listed[];
       return listed
-        .filter((p) => (p.headRepositoryOwner?.login + "/" + p.headRepository?.name).toLowerCase() === pushRepo)
+        .filter((p) => (p.headRepositoryOwner?.login + "/" + p.headRepository?.name).toLowerCase() === repo)
         .map((p) => ({
           number: p.number,
           baseRefName: p.baseRefName,

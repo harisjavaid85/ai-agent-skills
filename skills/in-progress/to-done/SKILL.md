@@ -10,7 +10,7 @@ Drain a ticket queue to a draft PR, unattended.
 
 Every ticket gets a **fresh context** (a new container, a new agent, one ticket) so the last ticket is implemented as sharply as the first. Between tickets the loop re-plans against live tracker state, so a ticket that lands, stalls, or gets relabelled mid-run changes what comes next.
 
-This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` has already published.
+This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` has already published. The queue is the spec's open tickets, except those left to a human (`ready-for-human`) or dropped (`wontfix`); it drains when none is left, and only `ready-for-agent` tickets are dispatched.
 
 ## Arguments
 
@@ -24,7 +24,7 @@ This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` ha
 | --- | --- |
 | `auto` (default) | Plan → implement → commit → repeat until the queue drains, then open and review the PR |
 | `plan` | Print the frontier and stop. Writes nothing |
-| `implement <ticket>` | Take one ticket from open to closed, and publish it |
+| `implement <ticket>` | Take one workable ticket from open to closed, and publish it |
 | `pr` | Open or refresh the draft PR |
 | `review` | Review the PR |
 
@@ -76,7 +76,7 @@ The loop inherits whatever state it starts from, and it runs for hours without a
 
 - `origin/<base>` is the commit intended, and the verify tier from the repo's agent guide passes on it. Every phase runs in a worktree of `agent/<slug>`, so uncommitted or unpushed host work is never in the container; commit and push anything the tickets build on. A red baseline makes every ticket look broken.
 - The host can push. The loop pushes the shared branch itself, using the `GH_TOKEN` from `secrets`.
-- `docs/agents/triage-labels.md` exists and maps `ready-for-agent`, `ready-for-human`, and `wontfix`. The loop reads this repo's actual label strings from it and refuses to start without it, rather than guessing and finding an empty queue.
+- `docs/agents/triage-labels.md` exists and maps `ready-for-agent`, `needs-info`, `ready-for-human`, and `wontfix`. The loop reads this repo's actual label strings from it and refuses to start without it, rather than guessing and finding an empty queue.
 - `.sandcastle/` is gitignored (the loop writes worktrees there) and `.to-done/.gitignore` covers `logs/` and `secrets`.
 
 Report any failure and stop. Do not repair the baseline as part of this skill.
@@ -130,7 +130,7 @@ The PR's labels say which of the two it is, and the loop verifies both states ra
 
 To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
 
-It is assigned to the token owner either way. Repeat any "missing" line the loop prints, because a draft PR with no label looks exactly like one still being worked on.
+It is assigned to the token owner whenever the loop can resolve that login. Repeat any "missing" line the loop prints, because a draft PR with no label looks exactly like one still being worked on.
 
 When a run leaves unfinished tickets, the PR's **Stuck work** section names each stuck ticket and its one remote branch `agent/<slug>-wip-<N>`, which holds that ticket's latest attempt. Every attempt's work stays in the local repo as `agent/<slug>-wip-<N>-<k>`. None of it is merged: take what is useful by hand.
 

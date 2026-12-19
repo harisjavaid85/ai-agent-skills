@@ -26,13 +26,14 @@ pass() {
 }
 
 # Stub gh: 'repo view' prints FAKE_GH_REPO, or FAKE_ORIGIN_REPO when given a
-# URL; 'pr list' prints FAKE_PRS; anything else prints an empty list.
+# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS; anything
+# else prints an empty list.
 mkdir -p "$TMP_ROOT/bin"
 cat >"$TMP_ROOT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "repo view")
-    case "$3" in *example.invalid*) echo "push repository lookup failed" >&2; exit 1 ;; esac
+    case "$3" in *example.invalid*) echo "push repository lookup failed: $3" >&2; exit 1 ;; *fork.git) echo "me/fork"; exit 0 ;; esac
     if [ "$3" != "--json" ]; then echo "${FAKE_ORIGIN_REPO:-me/smoke}"; else echo "${FAKE_GH_REPO:-me/smoke}"; fi ;;
   "pr list") echo "${FAKE_PRS:-[]}" ;;
   *) echo "[]" ;;
@@ -185,9 +186,28 @@ pass "a local agent branch level with its push remote starts"
 git -C "$target" config remote.origin.pushurl "https://user:s3cret@example.invalid/x.git"
 (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" demo pr) >"$TMP_ROOT/output" 2>&1
 [ $? = 2 ] || fail "expected exit 2"
-grep -qF "push repository lookup failed" "$TMP_ROOT/output" || fail "expected the push repository lookup to fail"
+grep -qF "gh could not resolve the repository of git remote get-url --push origin" "$TMP_ROOT/output" || fail "expected the push repository lookup to fail"
 grep -qF "s3cret" "$TMP_ROOT/output" && fail "a failed lookup must not print the push URL"
 git -C "$target" config --unset remote.origin.pushurl
 pass "a failed repository lookup does not print the push URL"
+
+git -C "$target" remote set-url origin "https://user:s3cret@example.invalid/x.git"
+(cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" demo pr) >"$TMP_ROOT/output" 2>&1
+[ $? = 2 ] || fail "expected exit 2"
+grep -qF "gh could not resolve the repository of git remote get-url origin" "$TMP_ROOT/output" || fail "expected the fetch repository lookup to fail"
+grep -qF "s3cret" "$TMP_ROOT/output" && fail "a failed lookup must not print the fetch URL"
+git -C "$target" remote set-url origin "$origin"
+pass "a failed fetch repository lookup does not print its URL"
+
+git -C "$target" config remote.origin.pushurl "$TMP_ROOT/fork.git"
+refused "origin pushes to me/fork but fetches from me/smoke"
+git -C "$target" config --unset remote.origin.pushurl
+pass "origin pushing to another repository is refused"
+
+# A shared branch whose queue cannot be read refuses, rather than reading as no queue.
+missing_tree=$(printf '040000 tree %s\t.scratch\n' 1111111111111111111111111111111111111111 | git -C "$target" mktree --missing)
+git -C "$target" update-ref refs/heads/agent/demo "$(git -C "$target" commit-tree "$missing_tree" -m unreadable)"
+launch 2 - "Could not read agent/demo to find the demo queue"
+pass "an unreadable queue on the shared branch is refused"
 
 echo "1..$pass_count"
