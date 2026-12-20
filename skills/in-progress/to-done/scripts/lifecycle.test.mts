@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Lifecycle, PrMismatch, type Comment, type Host, type Pr, type RemoteBranch } from "./lifecycle.mts";
+import { Lifecycle, PrMismatch, SETTLE_MS, type Comment, type Host, type Pr, type RemoteBranch } from "./lifecycle.mts";
 
 const cfg = {
   branch: "agent/s",
@@ -25,6 +25,11 @@ type State = {
   calls: string[];
   /** Runs inside editLabels, after the write: another actor changing the PR. */
   onEdit?: () => void;
+  /** How many reads after each write still show the PRs as they were before it. */
+  lag: number;
+  /** The stale view those reads return, and how many remain. */
+  stale?: { prs: Pr[]; reads: number };
+  waited: number;
 };
 
 function fake(over: Partial<State> = {}, launchPr?: number) {
@@ -39,7 +44,14 @@ function fake(over: Partial<State> = {}, launchPr?: number) {
     remaining: 0,
     failing: new Set(),
     calls: [],
+    lag: 0,
+    waited: 0,
     ...over,
+  };
+  const copy = (prs: Pr[]) => prs.map((p) => ({ ...p, labels: [...p.labels], assignees: [...p.assignees] }));
+  /** Before a write to a PR: later reads lag it by s.lag. */
+  const lagging = () => {
+    if (s.lag > 0 && !s.stale) s.stale = { prs: copy(s.prs), reads: s.lag };
   };
   const guard = (op: string) => {
     s.calls.push(op);
@@ -47,7 +59,12 @@ function fake(over: Partial<State> = {}, launchPr?: number) {
   };
   const find = (n: number) => s.prs.find((p) => p.number === n)!;
   const host: Host = {
-    openPrs: () => (guard("openPrs"), s.prs.map((p) => ({ ...p, labels: [...p.labels], assignees: [...p.assignees] }))),
+    openPrs: () => {
+      guard("openPrs");
+      if (s.stale && s.stale.reads-- > 0) return copy(s.stale.prs);
+      s.stale = undefined;
+      return copy(s.prs);
+    },
     comments: () => (guard("comments"), s.comments),
     ensureLabel: (name) => {
       guard("ensureLabel " + name);
@@ -56,12 +73,14 @@ function fake(over: Partial<State> = {}, launchPr?: number) {
     editLabels: (n, add, remove) => {
       guard("editLabels " + n + " +" + add.join(",") + " -" + remove.join(","));
       for (const l of add) if (!s.repoLabels.has(l)) throw new Error("label " + l + " not found");
+      lagging();
       const p = find(n);
       p.labels = [...p.labels.filter((l) => !remove.includes(l)), ...add.filter((l) => !p.labels.includes(l))];
       s.onEdit?.();
     },
     assign: (n, login) => {
       guard("assign " + n + " " + login);
+      lagging();
       find(n).assignees.push(login);
     },
     localTip: () => s.local,
@@ -73,8 +92,12 @@ function fake(over: Partial<State> = {}, launchPr?: number) {
     },
     push: () => {
       guard("push");
+      lagging();
       for (const p of s.prs) p.headRefOid = s.local!;
       s.remote = { state: "present", tip: s.local! };
+    },
+    wait: (ms) => {
+      s.waited += ms;
     },
     remaining: () => {
       guard("remaining");
@@ -410,4 +433,34 @@ test("handOver needs the same PR on the expected base", () => {
   const gone = reviewed();
   gone.s.prs = [];
   assert.equal(gone.lc.handOver(7, { before: gone.before }, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
+});
+
+// Invariant 8: every read of the PR shows the loop's own writes.
+
+test("a push GitHub shows late still hands over, after waiting for it", () => {
+  const { lc, s, before } = reviewed({ lag: 3 });
+  s.local = "c2";
+  lc.publish();
+  assert.equal(lc.handOver(7, { before }, "owner"), undefined);
+  assert.ok(s.waited > 0 && s.waited < SETTLE_MS, String(s.waited));
+});
+
+test("a push GitHub never shows keeps the PR stalled once SETTLE_MS has passed", () => {
+  const { lc, s, before } = reviewed({ lag: 1000 });
+  s.local = "c2";
+  lc.publish();
+  stalledFor({ lc, s, before }, /the branch tip/);
+  assert.ok(s.waited >= SETTLE_MS, String(s.waited));
+});
+
+test("a stall GitHub shows late still stalls", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], lag: 2 });
+  lc.beginReview(7);
+  assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && s.waited > 0);
+});
+
+test("reads wait only for the loop's own writes", () => {
+  const { lc, s } = fake({ prs: [pr()], lag: 5 });
+  lc.find();
+  assert.equal(s.waited, 0);
 });

@@ -615,7 +615,6 @@ if (process.env.CONTRACT_CASE) {
   for (const [label, kept] of [
     ["HEAD", "HEAD"],
     ["a branch name", "agent/x"],
-    ["a short id", "$(git rev-parse --short HEAD)"],
     ["an id naming no object", "1111111111111111111111111111111111111111"],
     ["a tree id", "$(git rev-parse HEAD^{tree})"],
     ["a commit outside the review", "$(git rev-parse main)"],
@@ -635,6 +634,13 @@ if (process.env.CONTRACT_CASE) {
     const r = driver(f, "review");
     assert.equal(G(f.target, "rev-parse", "agent/demo"), f.start, r.stderr);
     assert.match(r.stderr, /it reported no valid outcome/);
+  });
+
+  test("kept given as a short id lands that commit", () => {
+    const f = reviewFixture("hooks; init; transcript; " + fix(1) + "kept=$(git rev-parse --short HEAD); " + fix(2) + VERDICT + "; " + outcome("$kept"));
+    const r = driver(f, "review");
+    assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo"), "fix1", r.stderr);
+    assert.doesNotMatch(r.stderr, /it reported no valid outcome/);
   });
 
   test("an outcome the retry corrects, with no completion signal, lands and hands over", () => {

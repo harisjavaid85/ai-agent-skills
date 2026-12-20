@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { git, message, quote, sh, word } from "./git.mts";
+import { commitOf, git, message, quote, sh, word } from "./git.mts";
 import { causes, classify, ContractError, IncompleteError, Refusal } from "./failures.mts";
 import { branchExists, isSlug, namespaceTags, reviewBranch, ticketBranch } from "./branches.mts";
 import { clearReview, clearTicket, publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
@@ -1042,21 +1042,20 @@ async function runPrComposer(
 const reviewOutcomeSchema = z.object({ kept: z.string() });
 
 /**
- * The reviewer's `kept`, checked before any git call uses it: a full object id
- * of a commit between the review's start and its branch's tip. Undefined
- * otherwise.
+ * The reviewer's `kept`, checked before any git call uses it: the full id of
+ * the one commit it names, between the review's start and its branch's tip.
+ * Undefined otherwise.
  */
 function reviewPostcondition(kept: unknown, reviewStart: string): string | undefined {
-  const digits = git("rev-parse --show-object-format") === "sha256" ? 64 : 40;
-  if (typeof kept !== "string" || !new RegExp(`^[0-9a-f]{${digits}}$`).test(kept)) return undefined;
   try {
-    if (git(`cat-file -t ${quote(kept)}`) !== "commit") return undefined;
-    git(`merge-base --is-ancestor ${quote(reviewStart)} ${quote(kept)}`);
-    git(`merge-base --is-ancestor ${quote(kept)} ${quote(`refs/heads/${REVIEW_BRANCH}`)}`);
+    const id = typeof kept === "string" ? commitOf(".", kept) : undefined;
+    if (!id) return undefined;
+    git(`merge-base --is-ancestor ${quote(reviewStart)} ${quote(id)}`);
+    git(`merge-base --is-ancestor ${quote(id)} ${quote(`refs/heads/${REVIEW_BRANCH}`)}`);
+    return id;
   } catch {
     return undefined;
   }
-  return kept;
 }
 
 /**

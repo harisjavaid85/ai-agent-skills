@@ -4,8 +4,7 @@
 //
 // Invariants (the reasons behind each function):
 // 1. Only handOver marks a PR ready.
-// 2. Ready needs, read after the push: the same open PR on the base, its head
-//    at the local tip, a drained queue, a finished review attempt, and a new
+// 2. Ready needs the same open PR on the base, its head at the local tip, a drained queue, a finished review attempt, and a new
 //    approved verdict from that attempt.
 // 3. A verdict is a comment by the loop's own user whose first line is the
 //    marker; its second line, `Cross-check: <outcome>`, is its outcome.
@@ -15,6 +14,9 @@
 //    if ready, then pushes.
 // 6. No run starts by publishing commits an earlier run left behind.
 // 7. The loop owns every PR label and the assignee.
+// 8. Every read of the PR shows the loop's own writes to it (the pushed tip,
+//    labels, assignee): GitHub lags a write by seconds, so a read waits up to
+//    SETTLE_MS for them before any check judges what it sees.
 
 import { compareToOrigin, prBaseFailure, reviewTargetFailure, targetsBase } from "./base.mts";
 import { git, quote, sh } from "./git.mts";
@@ -40,6 +42,8 @@ export interface Host {
   baseTip(): string;
   isAncestor(a: string, b: string): boolean;
   push(): void;
+  /** Blocks for ms. */
+  wait(ms: number): void;
   /** Open tickets left in the queue; throws when the queue cannot be read. */
   remaining(): number;
 }
@@ -61,9 +65,19 @@ const stays = (number: number, parts: string[]) => missingLine(number, parts) + 
 // Shell text, not the URL: a push URL can carry a credential, and commands end up in logs.
 const PUSH_URL = '"$(git remote get-url --push origin)"';
 const labelPart = (name: string) => "the `" + name + "` label";
+export const SETTLE_MS = 30_000;
+const SETTLE_STEP_MS = 2_000;
+
+/** What the loop last wrote to one PR, until a read shows it. */
+type Written = { number: number; head?: string; labels: Map<string, boolean>; assignees: Set<string> };
+const shows = (pr: Pr, w: Written): boolean =>
+  (w.head === undefined || pr.headRefOid === w.head) &&
+  [...w.labels].every(([label, on]) => pr.labels.includes(label) === on) &&
+  [...w.assignees].every((a) => pr.assignees.includes(a));
 
 export class Lifecycle {
   #pr: number | undefined;
+  #written: Written | undefined;
   private readonly host: Host;
   private readonly cfg: Config;
 
@@ -79,14 +93,42 @@ export class Lifecycle {
     return this.#pr;
   }
 
-  /** The branch's one open PR; more than one throws. */
+  /** Invariant 8: the branch's one open PR, once it shows the loop's writes or SETTLE_MS has passed; more than one throws. */
   find(): Pr | undefined {
-    const prs = this.host.openPrs();
-    if (prs.length > 1) {
-      const list = prs.map((p) => "#" + p.number + " to " + p.baseRefName).join(", ");
-      throw new Error(this.cfg.branch + " has more than one open PR (" + list + "); close all but one.");
+    for (let waited = 0; ; waited += SETTLE_STEP_MS) {
+      const prs = this.host.openPrs();
+      if (prs.length > 1) {
+        const list = prs.map((p) => "#" + p.number + " to " + p.baseRefName).join(", ");
+        throw new Error(this.cfg.branch + " has more than one open PR (" + list + "); close all but one.");
+      }
+      const pr = prs[0];
+      const w = this.#written;
+      if (!pr || !w || pr.number !== w.number) return pr;
+      if (shows(pr, w) || waited >= SETTLE_MS) {
+        this.#written = undefined;
+        return pr;
+      }
+      this.host.wait(SETTLE_STEP_MS);
     }
-    return prs[0];
+  }
+
+  /** Invariant 8: notes a write the next read waits for, once. */
+  #wrote(number: number, write: { head?: string; labels?: Record<string, boolean>; assignee?: string }): void {
+    if (this.#written?.number !== number) this.#written = { number, labels: new Map(), assignees: new Set() };
+    const w = this.#written;
+    if (write.head !== undefined) w.head = write.head;
+    for (const [label, on] of Object.entries(write.labels ?? {})) w.labels.set(label, on);
+    if (write.assignee) w.assignees.add(write.assignee);
+  }
+
+  #editLabels(number: number, add: string[], remove: string[]): void {
+    this.host.editLabels(number, add, remove);
+    this.#wrote(number, { labels: Object.fromEntries([...remove.map((l) => [l, false]), ...add.map((l) => [l, true])]) });
+  }
+
+  #assign(number: number, login: string): void {
+    this.host.assign(number, login);
+    this.#wrote(number, { assignee: login });
   }
 
   /** Invariant 6: why this run must not start, or undefined. Writes nothing. */
@@ -173,6 +215,8 @@ export class Lifecycle {
     const pr = this.track();
     if (pr?.labels.includes(this.cfg.ready)) this.#stall(pr.number);
     this.host.push();
+    const tip = this.host.localTip();
+    if (pr && tip) this.#wrote(pr.number, { head: tip });
   }
 
   /** Before the first reviewer attempt: why the published PR is not what the reviewer would read, or undefined. */
@@ -226,7 +270,7 @@ export class Lifecycle {
       return stays(number, missing);
     }
     this.host.ensureLabel(this.cfg.ready);
-    this.host.editLabels(number, [this.cfg.ready], [this.cfg.stalled]);
+    this.#editLabels(number, [this.cfg.ready], [this.cfg.stalled]);
     const after = this.find();
     if (after?.number !== number) return stays(number, ["an open pull request"]);
     const labels: string[] = [];
@@ -248,7 +292,7 @@ export class Lifecycle {
   #stall(number: number, checkBase = true): void {
     const { stalled, ready } = this.cfg;
     this.host.ensureLabel(stalled);
-    this.host.editLabels(number, [stalled], [ready]);
+    this.#editLabels(number, [stalled], [ready]);
     const pr = this.find();
     if (pr?.number !== number || pr.labels.includes(ready) || !pr.labels.includes(stalled) || (checkBase && prBaseFailure(pr, this.cfg.base))) {
       throw new Error("could not stall PR #" + number);
@@ -272,12 +316,12 @@ export class Lifecycle {
     }
     try {
       for (const name of add) this.host.ensureLabel(name);
-      if (add.length > 0 || remove.length > 0) this.host.editLabels(pr.number, add, remove);
+      if (add.length > 0 || remove.length > 0) this.#editLabels(pr.number, add, remove);
     } catch {
       // Reported below, from what the PR then carries.
     }
     try {
-      if (assign) this.host.assign(pr.number, assignee);
+      if (assign) this.#assign(pr.number, assignee);
     } catch {
       // Reported below.
     }
@@ -377,6 +421,7 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
       }
     },
     push: () => void git("push origin " + quote(cfg.branch)),
+    wait: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
     remaining,
   };
 }

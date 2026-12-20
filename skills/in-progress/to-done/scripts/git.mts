@@ -18,6 +18,18 @@ export const gitIn = (dir: string, args: string[], opts: { env?: NodeJS.ProcessE
   return opts.trim === false ? out : out.trim();
 };
 
+/**
+ * The full id of the one commit that `id` names, given as a full or abbreviated
+ * hex object id; undefined otherwise. A hex id means the same object from every
+ * worktree and at any time, unlike HEAD or a branch name.
+ */
+export const commitOf = (dir: string, id: string): string | undefined => {
+  if (!/^[0-9a-f]{4,64}$/.test(id)) return undefined;
+  const matches = gitIn(dir, ["rev-parse", "--disambiguate=" + id]).split("\n").filter(Boolean);
+  if (matches.length !== 1) return undefined;
+  return gitIn(dir, ["cat-file", "-t", matches[0]]) === "commit" ? matches[0] : undefined;
+};
+
 /** One shell word, whatever the value holds: a branch name may carry any character git allows. */
 export const quote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 
