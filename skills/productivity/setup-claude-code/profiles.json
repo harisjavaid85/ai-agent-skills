@@ -1,0 +1,50 @@
+{
+  "host": {
+    "additionalDirectories": [
+      "~/.claude/skills"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)",
+      "Read(./.aws/**)",
+      "Read(./config/credentials.json)",
+      "Read(./appsettings.*.json)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.aws/credentials)",
+      "Read(~/.gnupg/**)",
+      "Read(**/id_rsa)",
+      "Read(**/id_ed25519)",
+      "Read(**/.netrc)",
+      "Read(~/.bash_history)",
+      "Read(~/.zsh_history)",
+      "Read(~/.psql_history)",
+      "Bash(sudo:*)",
+      "Bash(gh repo delete:*)",
+      "Bash(gh release delete:*)",
+      "Bash(gh issue delete:*)",
+      "Bash(gh pr close:*)",
+      "Bash(gh api graphql:*)"
+    ],
+    "ask": [
+      "Bash(npm publish:*)",
+      "Bash(docker push:*)",
+      "Bash(docker rm:*)",
+      "Bash(docker rmi:*)",
+      "Bash(docker volume rm:*)",
+      "Bash(docker system prune:*)",
+      "Bash(kubectl delete:*)"
+    ],
+    "allow": [
+      "Bash(gh:*)",
+      "Bash(git push:*)"
+    ]
+  },
+  "guardrails": {
+    "additionalDirectories": [],
+    "deny": [],
+    "ask": [],
+    "allow": []
+  }
+}

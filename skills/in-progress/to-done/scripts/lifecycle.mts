@@ -361,7 +361,7 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
       const tip = out.match(/^([0-9a-f]{40,64})\s/)?.[1];
       if (exit !== "0" || !tip) return { state: "unreadable" };
       try {
-        git("fetch --quiet " + url + " " + branchRef);
+        git("fetch --quiet --no-tags " + url + " " + branchRef);
       } catch {
         return { state: "unreadable" };
       }

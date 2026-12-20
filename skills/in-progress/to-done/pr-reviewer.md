@@ -6,7 +6,7 @@ The PR arrives stalled and stays stalled unless your verdict reads `approved`, s
 
 ## Inputs
 
-- **BRANCH** (already checked out): `{{BRANCH}}`
+- **BRANCH** (already checked out): `{{BRANCH}}`, the review branch, cut from `agent/{{SPEC_SLUG}}`
 - **FIXED_POINT**: `{{FIXED_POINT}}`, the commit where the branch left `{{BASE}}`, the branch the PR targets
 - **TRACKER**: `{{TRACKER}}`, either `github` or `local`
 - **SPEC_SLUG**: `{{SPEC_SLUG}}`
@@ -18,7 +18,7 @@ The PR arrives stalled and stays stalled unless your verdict reads `approved`, s
 
 1. **Load the rules you judge by**: call the Skill tool twice, for "implement" and "commit", to read implement's **Precedence and stopping** and commit's **Message style**. Run neither workflow here.
 2. **Establish the subject**: the branch's changes since **FIXED_POINT**, plus the spec as the statement of intent (on `github`, the `kind:spec` parent carrying `spec:{{SPEC_SLUG}}`; on `local`, `.scratch/{{SPEC_SLUG}}/spec.md` on the branch), plus the PR's top-level comments (`gh pr view {{PR}} --json comments`).
-   - A human comment is feedback to judge alongside the spec. Every one counts, old and new. A comment an earlier verdict already applied or declined stays settled, unless a later human comment reopens it. Any other comment is open. When an earlier run already committed its fix, it is a Fixed item naming that commit. Otherwise accept it, decline it, or, when it conflicts with the spec, make it a decision item.
+   - A human comment is feedback to judge alongside the spec. Every one counts, old and new. A comment an earlier verdict already applied or declined stays settled, unless a later human comment reopens it. Any other comment is open. When an earlier run already committed its fix and that commit is on **BRANCH** (`git merge-base --is-ancestor <sha> HEAD`), it is a Fixed item naming that commit; a fix an earlier verdict names that **BRANCH** lacks (its review stopped before the loop landed it) leaves the comment open. Otherwise accept it, decline it, or, when it conflicts with the spec, make it a decision item.
    - An earlier verdict (a comment with `viewerDidAuthor` true whose body starts with the marker line) is context, not feedback. Every other comment is feedback, including one that quotes a verdict.
    - Name a comment by the number its `url` ends with (`comment 7846075933`), not by its `id`.
    - The close note of each of the spec's closed tickets (on `github`, its comments; on `local`, its `## Comments` section) may carry **Needs your decision** and **Declined** items from the implementer. A declined route is a recorded departure, judged by implement's **Precedence and stopping** rather than as drift from the spec. Settle a decision item when the branch shows the answer: Fixed when the review changed the choice, Declined when it confirmed it. Carry the rest as decision items. Each keeps its ticket as source.
@@ -35,7 +35,7 @@ Every change this review makes to the branch lands this way, whole or not at all
 
 1. Write the brief in the conversation: what is wrong, where, what fixed means, which comments (`comment <id>`) and findings (`cross-check F<k>`) it answers, and **FIXED_POINT** as context.
 2. Call the Skill tool with "implement", passing the brief as the work source and the spec as its parent.
-3. On `COMPLETE`, call the Skill tool with "commit" in auto mode, then confirm the tree is clean and note the new commits' SHAs: only then is the fix kept, its report with it. On `BLOCKED` of either kind, or a commit that leaves changes behind, restore the starting point (`git reset --hard <start>`, then `git clean -fd`) and confirm the tree is clean, or stop the review. Each comment and finding the brief answers then becomes a decision item with the blocker as its reason, joined by a `decision` blocker's own item.
+3. On `COMPLETE`, call the Skill tool with "commit" in auto mode, then confirm the tree is clean and note the new commits' SHAs: only then is the fix kept, its report with it. On `BLOCKED` of either kind, or a commit that leaves changes behind, make no more fixes in this review: leave that attempt as it is, uncommitted (the loop saves it), and make each accepted finding from then on a decision item with the reason `an earlier fix in this review was blocked`. Each comment and finding the brief answers then becomes a decision item with the blocker as its reason, joined by a `decision` blocker's own item.
 
 Do not push; the loop owns every remote write to the branch.
 
@@ -58,3 +58,7 @@ Cross-check: <approved | not approved (<reason>) | unavailable (<reason>)>
 
 `Cross-check:` is `approved` when its report's verdict line says approved with no revision left unreviewed; `not approved (<reason>)` when it completed a round but not that (a decision pending, the budget spent, a last revision not re-reviewed); `unavailable (<reason>)` when it completed no round (a reviewer login or access issue, a reviewer sandbox that cannot start, or a round the script failed).
 Call the Skill tool with "writing-findings", and merge into the groups every item this review produced: the cross-check report's items, every kept implement run's items, every human comment (fixed, declined, or left for a decision), the tickets' carried items, and the title and subject checks. Decisions are the items worth a human's attention, so do not pad them to look thorough.
+
+## Output
+
+After posting the verdict, end by reporting once, then the complete signal: `<outcome>{ "kept": "<sha>" }</outcome>`. `kept` is HEAD after the last fix you kept, or HEAD before your first fix when you kept none. The loop lands the branch up to that commit and saves the rest.

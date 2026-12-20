@@ -1,10 +1,10 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, execSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { refExists } from "./branches.mts";
+import { isSlug, namespaceTags, refExists, reviewBranch, reviewSlot, specBranchPattern, ticketBranch, wipBranch, wipSlot } from "./branches.mts";
 
 const cwd0 = process.cwd();
 const repo = mkdtempSync(path.join(tmpdir(), "to-done-branches-"));
@@ -22,4 +22,42 @@ test("refExists: an absent ref is false, a present one true, an unreadable one t
   assert.equal(refExists("refs/heads/none"), false);
   assert.equal(refExists("refs/heads/main"), true);
   assert.throws(() => refExists("refs/heads/broken"));
+});
+
+test("the slug grammar", () => {
+  for (const ok of ["api", "api-2", "a1-b2-c3"]) assert.ok(isSlug(ok), ok);
+  for (const bad of ["API", "api.2", "api_2", "a--b", "-a", "a-", ""]) assert.ok(!isSlug(bad), bad);
+});
+
+test("specBranchPattern names exactly the branches the loop makes", () => {
+  const p = specBranchPattern("demo");
+  for (const ok of ["agent/demo", "agent/demo.3", "agent/demo.wip-3", "agent/demo.wip-3-2", "agent/demo.review", "agent/demo.review-1"]) assert.ok(p.test(ok), ok);
+  for (const no of ["agent/demo.v1", "agent/demo-2", "agent/demo.review-x", "agent/demo.wip-", "agent/demox"]) assert.ok(!p.test(no), no);
+});
+
+test("every name the builders give is one specBranchPattern owns", () => {
+  const p = specBranchPattern("demo");
+  const shared = "agent/demo";
+  for (const name of [shared, ticketBranch(shared, 3), wipBranch(shared, 3), wipSlot(shared, 3, 2), reviewBranch(shared), reviewSlot(shared, 1)]) {
+    assert.ok(p.test(name), name);
+  }
+});
+
+test("namespaceTags: a tag named like a spec's branch is refused; other tags are not", () => {
+  const r = path.join(repo, "tags");
+  mkdirSync(r);
+  const G = (...args: string[]) => execFileSync("git", ["-C", r, ...args], { stdio: "ignore" });
+  G("init", "-q", "-b", "main");
+  G("-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "seed");
+  G("tag", "agent/demo.1");
+  G("tag", "agent/demo");
+  G("tag", "agent/demo-2.1");
+  G("tag", "agent/demo.v1");
+  G("tag", "agent/demo.review-x");
+  G("tag", "agent/demo.wip-1-2-3");
+  G("tag", "v1");
+  assert.deepEqual(namespaceTags(r, "demo"), [
+    "tag agent/demo has the name of a branch of spec demo, which git and sandcastle would read in its place; rename it, or delete it: git tag -d agent/demo",
+    "tag agent/demo.1 has the name of a branch of spec demo, which git and sandcastle would read in its place; rename it, or delete it: git tag -d agent/demo.1",
+  ]);
 });

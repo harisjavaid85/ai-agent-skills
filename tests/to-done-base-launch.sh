@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-# Drives the real loop.mts 'plan' phase against a local bare origin and a stub
-# gh, and asserts how startup resolves the base or refuses. 'plan' with one
-# ticket and no agent/<slug> branch never starts a container, so only the
-# image's presence is needed: TO_DONE_IMAGE names any image the host has.
+# Drives the real loop.mts against a local bare origin and stub agent tools,
+# and asserts how startup resolves the base or refuses. 'plan' with one ticket
+# and no agent/<slug> branch never starts a phase session.
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LOOP="$REPO/skills/in-progress/to-done/scripts/loop.mts"
+SKILL_DIR="$REPO/skills/in-progress/to-done"
 TMP_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TMP_ROOT"' EXIT
-
-image="$(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | head -n1)"
-[ -n "$image" ] || { echo "skip: no docker image on this host"; exit 0; }
+trap 'pkill -KILL -f "$TMP_ROOT" 2>/dev/null; rm -rf "$TMP_ROOT"' EXIT
 
 pass_count=0
 fail() {
@@ -26,12 +23,21 @@ pass() {
 }
 
 # Stub gh: 'repo view' prints FAKE_GH_REPO, or FAKE_ORIGIN_REPO when given a
-# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS; anything
-# else prints an empty list.
+# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS; 'auth
+# token' and 'auth git-credential' present FAKE_TOKEN (default GH_TOKEN), and
+# fail when FAKE_TOKEN is "-". Every call is appended to STUB_LOG when set.
 mkdir -p "$TMP_ROOT/bin"
 cat >"$TMP_ROOT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-case "$1 $2" in
+[ -n "${STUB_LOG:-}" ] && echo "$*" >>"$STUB_LOG"
+token="${FAKE_TOKEN-$GH_TOKEN}"
+case "$1 ${2:-}" in
+  "--version ") echo "gh version 2.102.0 (2026-09-30)" ;;
+  "auth token") [ "$token" = "-" ] && exit 1; echo "$token" ;;
+  "auth git-credential")
+    cat >/dev/null
+    printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n' "${FAKE_CRED-$token}" ;;
+  "api user") echo "me" ;;
   "repo view")
     case "$3" in *example.invalid*) echo "push repository lookup failed: $3" >&2; exit 1 ;; *fork.git) echo "me/fork"; exit 0 ;; esac
     if [ "$3" != "--json" ]; then echo "${FAKE_ORIGIN_REPO:-me/smoke}"; else echo "${FAKE_GH_REPO:-me/smoke}"; fi ;;
@@ -39,12 +45,28 @@ case "$1 $2" in
   *) echo "[]" ;;
 esac
 EOF
-chmod +x "$TMP_ROOT/bin/gh"
+# Stub claude and codex: a version line, or exit 1 when FAKE_BROKEN names them.
+# 'codex sandbox' starts, or fails with FAKE_SANDBOX_ERROR when that is set.
+for tool in claude codex; do
+  cat >"$TMP_ROOT/bin/$tool" <<EOF
+#!/usr/bin/env bash
+case " \${FAKE_BROKEN:-} " in *" $tool "*) echo "$tool: broken" >&2; exit 1 ;; esac
+[ "\$1" = "--version" ] && { echo "$tool 9.9.9"; exit 0; }
+if [ "\$1" = sandbox ]; then
+  [ -z "\${FAKE_SANDBOX_ERROR:-}" ] || { echo "\$FAKE_SANDBOX_ERROR" >&2; exit 1; }
+  exit 0
+fi
+exit 1
+EOF
+done
+chmod +x "$TMP_ROOT/bin/"*
 
 origin="$TMP_ROOT/origin.git"
 target="$TMP_ROOT/target"
 git init -q --bare -b main "$origin"
 git init -q -b main "$target"
+git -C "$target" config user.name Tester
+git -C "$target" config user.email tester@example.com
 git -C "$target" remote add origin "$origin"
 mkdir -p "$target/docs/agents" "$target/.to-done" "$target/.scratch/demo/issues"
 cat >"$target/docs/agents/triage-labels.md" <<'EOF'
@@ -57,34 +79,61 @@ cat >"$target/docs/agents/triage-labels.md" <<'EOF'
 EOF
 printf -- '---\nstatus: open\nlabels: [ready-for-agent]\n---\n# A ticket\n' \
   >"$target/.scratch/demo/issues/1.md"
-printf 'GH_TOKEN=placeholder\nCLAUDE_CODE_OAUTH_TOKEN=placeholder\nOPENAI_API_KEY=placeholder\n' \
+printf 'GH_TOKEN=placeholder\nCLAUDE_CODE_OAUTH_TOKEN=placeholder\nCODEX_API_KEY=placeholder\n' \
   >"$target/.to-done/secrets"
+printf 'runs/\nsecrets\n' >"$target/.to-done/.gitignore"
+printf '.sandcastle/\nnode_modules\n' >"$target/.gitignore"
 ln -s "$REPO/node_modules" "$target/node_modules"
-git -C "$target" commit -q --allow-empty -m init
+git -C "$target" add .gitignore .to-done/.gitignore
+git -C "$target" commit -q -m init
 weird='rel/$HOME;x'
 for b in main dev "$weird"; do git -C "$target" push -q origin "HEAD:refs/heads/$b"; done
 git -C "$target" fetch -q origin
 
-# $1 = expected exit, $2 = a base= argument or '-' for none, then grep -F patterns.
-launch() {
-  local want="$1" arg="$2"
+# The loop with the stubs first on PATH, from the target root; the output goes to $TMP_ROOT/output.
+loop() {
+  (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" node "$LOOP" "$@") >"$TMP_ROOT/output" 2>&1
+}
+expect() {
+  local want="$1" got="$2"
   shift 2
-  local args=(demo "${PHASE:-plan}")
-  [ "$arg" = "-" ] || args+=("$arg")
-  (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" "${args[@]}") \
-    >"$TMP_ROOT/output" 2>&1
-  local got=$?
   [ "$got" = "$want" ] || fail "expected exit $want, got $got"
   for expected in "$@"; do
     grep -qF -- "$expected" "$TMP_ROOT/output" || fail "expected output to contain: $expected"
   done
 }
+# The output holds $1 verbatim, line breaks included.
+holds() {
+  [[ "$(cat "$TMP_ROOT/output")" == *"$1"* ]] || fail "expected output to hold:
+$1"
+}
+# $1 = expected exit, $2 = a keyword argument or '-' for none, then grep -F patterns.
+launch() {
+  local want="$1" arg="$2"
+  shift 2
+  local args=(demo "${PHASE:-plan}" skills=worktree)
+  [ "$arg" = "-" ] || args+=("$arg")
+  loop "${args[@]}"
+  expect "$want" "$?" "$@"
+}
 
 # An open PR for agent/demo with base $1, its head in fork owner $2 (default me).
-pr() { printf '[{"number":7,"baseRefName":"%s","isDraft":true,"headRefOid":"x","headRepository":{"name":"smoke"},"headRepositoryOwner":{"login":"%s"},"labels":[],"assignees":[]}]' "$1" "${2:-me}"; }
+pr() { printf '[{"number":7,"baseRefName":"%s","isDraft":true,"headRefOid":"%s","headRepository":{"name":"smoke"},"headRepositoryOwner":{"login":"%s"},"labels":%s,"assignees":%s}]' "$1" "${PR_HEAD:-x}" "${2:-me}" "${PR_LABELS:-[]}" "${PR_ASSIGNEES:-[]}"; }
 
 launch 0 - "Base: main (" '"base": "main"'
 pass "no base= takes the branch checked out at launch"
+
+grep -qE '^Run: .*/\.to-done/runs/demo-[0-9]{8}T[0-9]{6}Z-[0-9]+ \(pid [0-9]+\)$' "$TMP_ROOT/output" || fail "the first line names the run"
+grep -qF "Settings: TO_DONE_SKILLS=worktree (keyword)" "$TMP_ROOT/output" || fail "the Settings line"
+grep -qF "Runtime: host" "$TMP_ROOT/output" || fail "the Runtime line"
+grep -qE "^Skills: worktree from [0-9a-f]{12}, tree [0-9a-f]{12}$" "$TMP_ROOT/output" || fail "the Skills line"
+grep -qF "Agent env: CI  CLAUDE_CODE_OAUTH_TOKEN  CLAUDE_CONFIG_DIR  CODEX_API_KEY  CODEX_HOME  CROSS_CHECK_REVIEWER_SANDBOX  GH_CONFIG_DIR  GH_TOKEN  GIT_CONFIG_COUNT" "$TMP_ROOT/output" || fail "the Agent env line"
+grep -qE "^Tools \(the host runtime\): claude 9\.9\.9  git [0-9.]+  gh 2\.102\.0  codex 9\.9\.9  jq [0-9.]+  node ABI [0-9]+$" "$TMP_ROOT/output" || fail "the Tools line"
+grep -q "^Warning" "$TMP_ROOT/output" && fail "a healthy launch warns"
+run_dir="$(sed -n 's/^Run: \(.*\) (pid.*/\1/p' "$TMP_ROOT/output")"
+[ "$(stat -c %a "$run_dir")" = 700 ] || fail "the run directory is private"
+[ -f "$run_dir/tools/claude/settings.json" ] && [ -d "$run_dir/skills/in-progress/to-done" ] || fail "the run directory holds the tools and the snapshot"
+pass "startup names the run, its settings, skills, env and tools, in a private run directory"
 
 launch 0 base=dev "Base: dev (" '"base": "dev"'
 pass "base= picks the base"
@@ -131,9 +180,15 @@ git -C "$target" config --unset branch.agent/demo.toDoneBase
 FAKE_ORIGIN_REPO=me/fork launch 2 - "Refusing to start: gh targets me/smoke but origin fetches from me/fork"
 pass "gh resolving another repository than origin is refused"
 
-# A publishing phase: refused before any container starts, so 'pr' is safe here.
+STUB_LOG="$TMP_ROOT/gh.log" FAKE_PRS="$(pr main)" launch 0 -
+[ -s "$TMP_ROOT/gh.log" ] || fail "the stub gh recorded no call"
+grep -E "^(pr edit|label create|issue edit|api -X)" "$TMP_ROOT/gh.log" && fail "plan made a gh write call"
+rm -f "$TMP_ROOT/gh.log"
+pass "plan against a PR that lacks its labels and assignee writes nothing"
+
+# A publishing phase: refused before any phase session starts, so 'pr' is safe here.
 refused() {
-  (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" demo pr) >"$TMP_ROOT/output" 2>&1
+  loop demo pr skills=worktree
   [ $? = 2 ] || fail "expected exit 2"
   grep -qF "Refusing to start: $1" "$TMP_ROOT/output" || fail "expected: Refusing to start: $1"
 }
@@ -183,26 +238,270 @@ PHASE=review launch 2 - "No open pull request"
 [ "$(git -C "$target" rev-parse agent/demo)" = "$remote_tip" ] || fail "agent/demo should be at the remote tip"
 pass "a local agent branch level with its push remote starts"
 
+# The review refuses without a usable codex, naming the command that reruns it.
+FAKE_BROKEN=codex FAKE_PRS="$(PR_HEAD="$remote_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)" \
+  PHASE=review launch 2 - \
+  "Warning: codex is not usable in the host runtime: codex: broken." \
+  "The review phase will refuse to start." \
+  "Cannot review PR #7: codex is not usable in the host runtime: codex: broken." \
+  "Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
+pass "an unusable codex warns at startup and refuses the review with its rerun command"
+
+# Review-time checks with a usable codex: the reviewer sandbox, then the bound login itself.
+review_pr="$(PR_HEAD="$remote_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)"
+FAKE_PRS="$review_pr" FAKE_SANDBOX_ERROR="sandbox: bwrap: No permissions to create a new namespace" PHASE=review launch 2 -
+holds "Cannot review PR #7: Codex's reviewer sandbox cannot start here: sandbox: bwrap: No permissions to create a new namespace.
+Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
+pass "the review refuses when Codex's reviewer sandbox cannot start, with its rerun command"
+
+cp "$target/.to-done/secrets" "$TMP_ROOT/secrets.keep"
+printf 'GH_TOKEN=placeholder\nCLAUDE_CODE_OAUTH_TOKEN=placeholder\nCODEX_AUTH_FILE=%s\n' "$TMP_ROOT/no-login.json" >"$target/.to-done/secrets"
+FAKE_PRS="$review_pr" PHASE=review launch 2 -
+holds "Cannot review PR #7: $TMP_ROOT/no-login.json does not exist; run \`codex login\`.
+Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
+cp "$TMP_ROOT/secrets.keep" "$target/.to-done/secrets"
+pass "the review refuses a Codex login that is not usable, with its rerun command"
+
 git -C "$target" config remote.origin.pushurl "https://user:s3cret@example.invalid/x.git"
-(cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" demo pr) >"$TMP_ROOT/output" 2>&1
-[ $? = 2 ] || fail "expected exit 2"
-grep -qF "gh could not resolve the repository of git remote get-url --push origin" "$TMP_ROOT/output" || fail "expected the push repository lookup to fail"
-grep -qF "s3cret" "$TMP_ROOT/output" && fail "a failed lookup must not print the push URL"
+refused "origin's push URL carries credentials (https://***@example.invalid/x.git). A run reaches GitHub with GH_TOKEN only; remove them: git remote set-url --push origin https://example.invalid/x.git"
+grep -qF "s3cret" "$TMP_ROOT/output" && fail "the refusal must not print the credential"
 git -C "$target" config --unset remote.origin.pushurl
-pass "a failed repository lookup does not print the push URL"
+pass "a push URL carrying credentials is refused without printing them"
 
 git -C "$target" remote set-url origin "https://user:s3cret@example.invalid/x.git"
-(cd "$target" && PATH="$TMP_ROOT/bin:$PATH" TO_DONE_IMAGE="$image" node "$LOOP" demo pr) >"$TMP_ROOT/output" 2>&1
-[ $? = 2 ] || fail "expected exit 2"
-grep -qF "gh could not resolve the repository of git remote get-url origin" "$TMP_ROOT/output" || fail "expected the fetch repository lookup to fail"
-grep -qF "s3cret" "$TMP_ROOT/output" && fail "a failed lookup must not print the fetch URL"
+refused "origin's fetch URL carries credentials (https://***@example.invalid/x.git)"
+grep -qF "s3cret" "$TMP_ROOT/output" && fail "the refusal must not print the credential"
 git -C "$target" remote set-url origin "$origin"
-pass "a failed fetch repository lookup does not print its URL"
+pass "a fetch URL carrying credentials is refused without printing them"
 
 git -C "$target" config remote.origin.pushurl "$TMP_ROOT/fork.git"
 refused "origin pushes to me/fork but fetches from me/smoke"
 git -C "$target" config --unset remote.origin.pushurl
 pass "origin pushing to another repository is refused"
+
+# --- identity (I6): a GitHub push URL, stopping at the probes -----------------
+gh_push="https://github.com/me/smoke.git"
+git -C "$target" config remote.origin.pushurl "$gh_push"
+
+git -C "$target" config credential.helper '!f() { echo password=other; }; f'
+git -C "$target" config http.extraHeader "X-Generic: 1"
+launch 0 - "Base: main ("
+pass "a repo-local credential helper and a generic extra header do not reach the run"
+git -C "$target" config --unset credential.helper
+git -C "$target" config --unset http.extraHeader
+
+FAKE_TOKEN=other launch 2 - "gh in the host runtime presents another token than GH_TOKEN in .to-done/secrets. Every GitHub call of a run acts as one identity; look for a gh wrapper or token source on PATH (command -v gh)."
+pass "gh presenting another token is refused"
+
+FAKE_TOKEN=- launch 2 - "gh in the host runtime cannot present a token"
+pass "gh presenting no token is refused"
+
+FAKE_CRED=other launch 2 - "git in the host runtime presents another credential for $gh_push than GH_TOKEN in .to-done/secrets."
+pass "git presenting another credential is refused"
+
+FAKE_CRED= launch 2 -
+grep -qxF "Refusing to start: git in the host runtime presents no credential for $gh_push" "$TMP_ROOT/output" || fail "the no-credential refusal"
+pass "git presenting no credential is refused"
+
+git -C "$target" config http.https://github.com/.extraHeader "Authorization: SECRETHEADER"
+launch 2 - "Refusing to start: git sends an extra HTTP header to $gh_push, which would stand in for GH_TOKEN. Find it with: git config --show-origin --name-only --get-regexp '^http\..*extraheader$' and remove it."
+grep -qF "SECRETHEADER" "$TMP_ROOT/output" && fail "the refusal must not print the header"
+git -C "$target" config --unset http.https://github.com/.extraHeader
+pass "an extra header scoped to GitHub is refused without its value"
+
+git -C "$target" config --add remote.origin.pushurl "$TMP_ROOT/push.git"
+launch 2 - "Refusing to start: origin has 2 push URLs; a run pushes to exactly one. Keep one: git remote set-url --delete --push origin $TMP_ROOT/push.git"
+git -C "$target" config --unset-all remote.origin.pushurl
+pass "two push URLs are refused"
+
+git -C "$target" config remote.origin.pushurl "ssh://github.com/me/smoke.git"
+launch 2 - "Refusing to start: origin's push URL ssh://github.com/me/smoke.git reaches GitHub over ssh, which this run cannot authenticate; use https://github.com/me/smoke.git"
+git -C "$target" config --unset remote.origin.pushurl
+pass "a GitHub URL over ssh is refused"
+
+# --- local refusals -------------------------------------------------------------
+loop API plan
+expect 2 "$?" "Refusing to start: API is not a spec slug; use lowercase letters, digits and single hyphens (it names the spec's branches)."
+pass "a slug outside the grammar is refused"
+
+loop demo plan runtime=bogus
+expect 2 "$?" "runtime= must be one of host, sandbox"
+loop demo plan base=main base=dev
+expect 2 "$?" "base= given more than once"
+loop demo plan skills=
+expect 2 "$?" "skills= needs a value"
+pass "keyword errors"
+
+xdg="$TMP_ROOT/xdg"
+mkdir -p "$xdg/git"
+echo "runs/" >"$xdg/git/ignore"
+printf 'secrets\n' >"$target/.to-done/.gitignore"
+XDG_CONFIG_HOME="$xdg" launch 2 - "is not gitignored by this repo; .to-done/.gitignore needs runs/ and secrets, and the root .gitignore needs .sandcastle/ (or .sandcastle/.gitignore needs worktrees/)"
+printf 'runs/\nsecrets\n' >"$target/.to-done/.gitignore"
+pass "a runs/ rule only in the global ignore file is refused"
+
+mkdir -p "$target/.sandcastle"
+printf 'ROGUE=1\n' >"$target/.sandcastle/.env"
+launch 0 - "Warning: $target/.sandcastle/.env is ignored; a run's environment comes only from .to-done/secrets, .to-done/config and the launching environment."
+rm -rf "$target/.sandcastle"
+pass "a .sandcastle/.env warns and the run starts"
+
+loop demo plan skills=no-such-ref
+expect 2 "$?" "Refusing to start: skills=no-such-ref names no commit in $REPO. Fetch it first: git -C $REPO fetch origin no-such-ref"
+pass "an unknown skills ref is refused with the fetch command"
+
+older="$(git -C "$REPO" rev-list -1 HEAD -- skills/in-progress/to-done)^"
+loop demo plan "skills=$older"
+code=$?
+snapshot_td="$(git -C "$REPO" rev-parse "$older:skills/in-progress/to-done" | cut -c1-12)"
+index="$TMP_ROOT/running-index"
+GIT_INDEX_FILE="$index" git -C "$REPO" add -A -- skills/in-progress/to-done
+running_td="$(git -C "$REPO" rev-parse "$(GIT_INDEX_FILE="$index" git -C "$REPO" write-tree):skills/in-progress/to-done" | cut -c1-12)"
+rm -f "$index"
+expect 2 "$code"
+holds "Refusing to start: this run's skills tree holds another to-done ($snapshot_td) than the loop.mts running now ($running_td). Launch the loop.mts of the same skills, or pass skills=worktree."
+pass "a skills tree with another to-done than the running loop is refused"
+
+git -C "$target" config --unset user.name
+git -C "$target" config --unset user.email
+(cd "$target" && PATH="$TMP_ROOT/bin:$PATH" GIT_CONFIG_GLOBAL=/dev/null node "$LOOP" demo plan skills=worktree) >"$TMP_ROOT/output" 2>&1
+expect 2 "$?" \
+  'git has no user.name in this repo. Set it: git config --global user.name "<name>"' \
+  'git has no user.email in this repo. Set it: git config --global user.email "<email>"'
+git -C "$target" config user.name Tester
+git -C "$target" config user.email tester@example.com
+pass "a missing git identity is refused"
+
+cat >"$TMP_ROOT/bin/git" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = "--version" ] && { echo "git version 2.31.0"; exit 0; }
+exec $(command -v git) "\$@"
+EOF
+chmod +x "$TMP_ROOT/bin/git"
+launch 2 - "git 2.31 in the host runtime is older than 2.32, which GIT_CONFIG_GLOBAL needs"
+rm "$TMP_ROOT/bin/git"
+pass "an old git is refused"
+
+FAKE_BROKEN=claude launch 2 - "claude is not usable in the host runtime: claude: broken"
+pass "an unusable claude is refused"
+
+printf '#!/bin/sh\nexit 1\n' >"$TMP_ROOT/bin/jq"
+chmod +x "$TMP_ROOT/bin/jq"
+launch 2 - "jq is not usable in the host runtime: "
+rm "$TMP_ROOT/bin/jq"
+pass "an unusable jq is refused"
+
+FAKE_SANDBOX_ERROR="sandbox: bwrap: No permissions to create a new namespace" launch 0 -
+holds "Warning: Codex's reviewer sandbox cannot start here: sandbox: bwrap: No permissions to create a new namespace.
+  The review phase will refuse to start."
+pass "a reviewer sandbox that cannot start warns and the run starts"
+
+# A node first on PATH that reports another ABI to the probe and runs the real node otherwise.
+host_abi="$(node -p process.versions.modules)"
+cat >"$TMP_ROOT/bin/node" <<EOF
+#!/usr/bin/env bash
+[ "\$*" = "-p process.versions.modules" ] && { echo $((host_abi + 1)); exit 0; }
+exec $(printf %q "$(command -v node)") "\$@"
+EOF
+chmod +x "$TMP_ROOT/bin/node"
+launch 0 - "node ABI $((host_abi + 1))"
+holds "Warning: this host builds native modules for Node ABI $host_abi; the host runtime runs ABI $((host_abi + 1)).
+  node_modules is copied from here into every worktree, so any dependency with an
+  ABI-bound binary will fail to load in phase sessions. N-API packages are unaffected.
+  Rebuild the ones that are not, from TO_DONE_SETUP: \`pnpm rebuild <pkg>\`."
+rm "$TMP_ROOT/bin/node"
+pass "a runtime node with another ABI warns and the run starts"
+
+# A stub docker, so the sandbox cases need no daemon: 'info' fails with
+# FAKE_DOCKER_ERROR when that is set, and 'image inspect' finds no image.
+cat >"$TMP_ROOT/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+  "info "*) [ -z "${FAKE_DOCKER_ERROR:-}" ] || { echo "$FAKE_DOCKER_ERROR" >&2; exit 1; }; exit 0 ;;
+  "image inspect") echo "Error: No such image: ${*: -1}" >&2; exit 1 ;;
+esac
+echo "stub docker: unexpected call: $*" >&2
+exit 1
+EOF
+chmod +x "$TMP_ROOT/bin/docker"
+
+FAKE_DOCKER_ERROR="Cannot connect to the Docker daemon at unix:///stub/docker.sock. Is the docker daemon running?" launch 2 runtime=sandbox
+holds "Docker is not reachable:
+Cannot connect to the Docker daemon at unix:///stub/docker.sock. Is the docker daemon running?"
+pass "an unreachable Docker is refused with the daemon's error"
+
+echo "TO_DONE_IMAGE=to-done:no-such-image" >"$target/.to-done/config"
+launch 2 runtime=sandbox "Docker image \"to-done:no-such-image\" not found. Build it with:" "build-image.sh --image-name to-done:no-such-image"
+rm "$target/.to-done/config"
+rm "$TMP_ROOT/bin/docker"
+pass "the sandbox image refusal names the image from .to-done/config"
+
+# --- the launch snippet, the run directory, and the lock ------------------------
+snippet() {
+  (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" bash -c '
+    mkdir -p .to-done/runs
+    run=".to-done/runs/demo-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    [ -n "${PRE_EXISTING:-}" ] && mkdir -p "$run"
+    if (umask 077 && mkdir "$run"); then
+      setsid node "$0" demo "$@" "run=$run" \
+        > "$run/console.log" 2>&1 < /dev/null &
+      echo "$run"
+    else
+      echo "could not create $run" >&2
+    fi' "$LOOP" "$@")
+}
+
+held="$(snippet plan skills=worktree)"
+for _ in $(seq 1 100); do grep -q '^Base:' "$target/$held/console.log" 2>/dev/null && break; sleep 0.1; done
+[ "$(stat -c %a "$target/$held")" = 700 ] || fail "the snippet's run directory is private"
+grep -qF "Run: $target/$held (pid $(cat "$target/$held/run.pid"))" "$target/$held/console.log" || fail "console.log names the run and run.pid holds its pid"
+pass "the launch snippet makes a private run directory the driver adopts"
+
+out="$(PRE_EXISTING=1 snippet plan skills=worktree 2>&1)"
+case "$out" in *"could not create"*) ;; *) fail "expected could not create, got: $out" ;; esac
+pass "the snippet starts nothing when its run directory exists"
+
+mkdir -m 700 "$target/.to-done/runs/demo-x"
+touch "$target/.to-done/runs/demo-x/other"
+loop demo plan skills=worktree run=.to-done/runs/demo-x
+expect 2 "$?" "Refusing to start: run=$target/.to-done/runs/demo-x must be a fresh directory under $target/.to-done/runs, mode 0700, holding only console.log; the skill's launch creates it."
+pass "run= naming a directory that holds another file is refused"
+
+# A driver held in a phase session by a sleeping claude holds the spec's lock.
+cat >"$TMP_ROOT/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = "--version" ] && { echo "claude 9.9.9"; exit 0; }
+cat >/dev/null
+sleep 60
+EOF
+chmod +x "$TMP_ROOT/bin/claude"
+git -C "$target" update-ref -d refs/heads/agent/demo
+git -C "$target" push -q origin :refs/heads/agent/demo
+printf '# Two\n\nStatus: ready-for-agent\n' >"$target/.scratch/demo/issues/2.md"
+first="$(snippet implement 2 skills=worktree)"
+for _ in $(seq 1 150); do pgrep -f "$TMP_ROOT/bin/claude --print" >/dev/null && break; sleep 0.1; done
+pgrep -f "$TMP_ROOT/bin/claude --print" >/dev/null || { cat "$target/$first/console.log"; fail "the first run never reached its session"; }
+pid="$(cat "$target/$first/run.pid")"
+launch 2 - "Refusing to start: another to-done run of demo is running in this repository: pid $pid, run $target/$first. Wait for it, or stop it: kill $pid"
+pass "a second launch of the spec is refused, naming the holder"
+
+kill "$pid"
+for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$pid" 2>/dev/null && fail "the driver did not stop"
+pgrep -f "$TMP_ROOT/bin/claude --print" >/dev/null && fail "the session outlived its driver"
+pass "kill <pid> ends the driver and its session's processes"
+
+node --input-type=module -e '
+  import net from "node:net"; import { createHash } from "node:crypto"; import { realpathSync } from "node:fs";
+  const dir = realpathSync(process.argv[1] + "/.git");
+  const name = "\0to-done:" + createHash("sha256").update(dir + "\0demo").digest("hex");
+  net.createServer(() => {}).listen(name, () => console.log("ready"));
+  setTimeout(() => process.exit(0), 20000);' "$target" >"$TMP_ROOT/mute" &
+mute=$!
+for _ in $(seq 1 50); do grep -q ready "$TMP_ROOT/mute" && break; sleep 0.1; done
+launch 2 - "Refusing to start: another to-done run of demo is running in this repository; its pid could not be read."
+kill "$mute"
+pass "a lock holder that answers nothing is refused with the no-pid text"
 
 # A shared branch whose queue cannot be read refuses, rather than reading as no queue.
 missing_tree=$(printf '040000 tree %s\t.scratch\n' 1111111111111111111111111111111111111111 | git -C "$target" mktree --missing)

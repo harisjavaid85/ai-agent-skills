@@ -16,10 +16,10 @@ The skill installs two layers, and each rule lives in exactly one of them:
 
 | Layer | Holds | Example |
 | --- | --- | --- |
-| **Permissions baseline** in `~/.claude/settings.json` | Flat rules a glob can express: deny and ask lists | Reading `~/.ssh`, `npm publish` |
+| **Permissions baseline** in `~/.claude/settings.json` | Flat rules a glob can express: deny, ask and allow lists | Reading `~/.ssh`, `npm publish` |
 | **PreToolUse hook** | Rules that need to recognise many spellings of one command, or how two commands in one call relate | `rm -rf` outside the repo, `curl ... \| bash`, a token variable sent with curl |
 
-The hook is a **speed bump**, not a wall. It blocks the shapes agents commonly write, reading each call the way the shell does, so a dangerous-looking string inside quotes or a commit message is never mistaken for a command. A block message states what was blocked and that you prevented it, and never tells the agent what to do next. Where a safe route to the same goal exists, it names that route (download into a new directory under `/tmp`, push a branch delete with a lease), or the goal not to reach by other means (sending a credential, installing from an unvetted source). The agent skips the blocked step and carries on with the rest of the task. Deliberate evasion gets past it; in auto mode the classifier judges everything the hook lets through. Both layers report to one audit surface, `~/.claude/GUARDRAILS.md`, so you can see exactly what protection is in place.
+The hook is a **speed bump**, not a wall. It blocks the shapes agents commonly write, reading each call the way the shell does, so a dangerous-looking string inside quotes or a commit message is never mistaken for a command. A block message states what was blocked and that you prevented it, and never tells the agent what to do next. Where a safe route to the same goal exists, it names that route (download into a new directory under `/tmp`, push a branch delete with a lease), or the goal not to reach by other means (sending a credential, installing from an unvetted source). The agent skips the blocked step and carries on with the rest of the task. Deliberate evasion gets past it; in auto mode the classifier judges what no rule decided. Both layers report to one audit surface, `~/.claude/GUARDRAILS.md`, so you can see exactly what protection is in place.
 
 ## Choosing a tool surface
 
@@ -44,6 +44,10 @@ To change the segments, labels, or thresholds, edit the settings at the top of t
 **Why don't curl, wget and WebFetch prompt any more?**
 
 They used to sit in the `ask` list, and an `ask` rule forces a prompt even in auto mode, so long research runs stopped on every fetch. Now WebFetch is judged by auto mode (it only reads, and a model summarises what comes back), and curl and wget are judged by auto mode once the hook has ruled out their risky shapes. Re-run `/setup-claude-code host` to drop the old `ask` entries from your settings.
+
+**Why are `gh` and `git push` allowed as a whole?**
+
+Because the hook and the deny list already block their dangerous forms (force and release-branch pushes, self-approval, `gh pr merge --admin`, REST and Actions writes, repository and release deletes), so an allow list of single subcommands added prompts without adding safety. What is left reaches as far as the token your `gh` and `git` hold, so scope that token to the repository where you can. It also means a skill can change its GitHub commands without a policy change. Re-run `/setup-claude-code host` to replace the old list of `gh` subcommands.
 
 **Why was my curl blocked?**
 

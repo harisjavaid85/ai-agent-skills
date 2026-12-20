@@ -1,35 +1,112 @@
-import { run, claudeCode, Output } from "@ai-hero/sandcastle";
-import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import {
+  run,
+  Output,
+  StructuredOutputError,
+  type AgentProvider,
+  type OutputObjectDefinition,
+  type RunOptions,
+  type RunResult,
+} from "@ai-hero/sandcastle";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { git, message, quote, sh } from "./git.mts";
-import { classify, IncompleteError } from "./failures.mts";
-import { branchExists, refExists, removeWorktreeFor } from "./branches.mts";
-import { publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
+import { git, message, quote, sh, word } from "./git.mts";
+import { causes, classify, ContractError, IncompleteError, Refusal } from "./failures.mts";
+import { branchExists, isSlug, namespaceTags, reviewBranch, ticketBranch } from "./branches.mts";
+import { clearReview, clearTicket, publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
 import { Lifecycle, PrMismatch, shellHost, type Attempt, type Config as LifecycleConfig } from "./lifecycle.mts";
+import {
+  adoptRun,
+  checkIgnored,
+  createRun,
+  parseEnvFile,
+  rerunCommand,
+  resolveSettings,
+  runDirFor,
+  runsDir,
+  settingsLine,
+  specOf,
+  takeLock,
+} from "./run.mts";
+import {
+  baseDockerfileOf,
+  collectSkills,
+  extractSkills,
+  resolveSkills,
+  skillsRootOf,
+  toDoneTree,
+  toDoneTreeOf,
+} from "./snapshot.mts";import {
+  boundary,
+  contractOf,
+  probeEnvironments,
+  probeScript,
+  readProbes,
+  RUNTIME_NAMES,
+  RUNTIMES,
+  runProbeScript,
+  type ProbeEnvironment,
+  type Runtime,
+  type RuntimeName,
+} from "./runtime.mts";
+import { checkRemote, gitUser, REGISTRY, registryOf, withArgs, type Probe, type ProbeInputs, type Profile } from "./tools.mts";
 
 // Drains a spec's agent-ready tickets to a reviewed draft PR:
 //   plan → implement one ticket → re-plan → … → compose PR → review
-// Each phase is a fresh container. Agents own the tracker mutations that carry
-// content; this script owns the verdicts, limits, and branch sequencing, plus
-// any tracker state no agent is there to set.
-
-// Per-repo tuning, before anything reads it. Credentials go through resolveCredentials().
-loadConfig();
+// Each phase is a fresh agent session, on this machine or in a sandbox, under
+// one contract (runtime.mts, tools.mts). Agents own the tracker mutations that
+// carry content; this script owns the verdicts, limits, and branch sequencing,
+// plus any tracker state no agent is there to set.
 
 // Up here: the agent table below validates at module scope, past its const's TDZ.
 const fail = (reason: string): never => {
   console.error(reason);
   process.exit(2);
 };
+const refuse = (e: unknown): never => {
+  if (e instanceof Refusal) return fail(`Refusing to start: ${e.message}`);
+  throw e;
+};
+const refuseAll = (items: string[]): void => {
+  if (items.length === 1) fail(`Refusing to start: ${items[0]}`);
+  if (items.length > 1) fail(`Refusing to start:\n${items.map((i) => `   - ${i}`).join("\n")}`);
+};
+
+const USAGE =
+  "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review] [base=<branch>] [runtime=host|sandbox] [skills=<ref>|worktree] [--force] [run=<dir>]";
+
+// The target is the repository in the working directory: variables that point
+// git at another repository or index are not honored, from the first git call on.
+for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).split("\n")) {
+  if (name) delete process.env[name];
+}
+
+const LOOP_PATH = fileURLToPath(import.meta.url);
+const SKILL_DIR = path.resolve(LOOP_PATH, "../..");
+const SKILLS_ROOT = skillsRootOf(SKILL_DIR);
+const TARGET = process.cwd();
+const registry = registryOf(REGISTRY);
+
+// ---------------------------------------------------------------------------
+// Startup, step 1: resolve. Local only; nothing visible changes.
+// ---------------------------------------------------------------------------
+
+const { slug, phase, phaseArg, force, keywords } = parseArgs(process.argv.slice(2));
+const explicitBase = keywords.base;
+
+/** Every run setting with the level it came from. Nothing reads process.env.TO_DONE_* after this. */
+const SETTINGS = resolveSettings(
+  { runtime: keywords.runtime, skills: keywords.skills },
+  process.env,
+  parseEnvFile(path.resolve(".to-done", "config")),
+);
 
 // TO_DONE_<KNOB> sets every phase; TO_DONE_<KNOB>_<PHASE> overrides one.
-const setting = (knob: string, phase: string): string | undefined =>
-  process.env[`TO_DONE_${knob}_${phase}`]?.trim() || process.env[`TO_DONE_${knob}`]?.trim() || undefined;
+const setting = (knob: string, phase?: string): string | undefined =>
+  (phase ? SETTINGS.get(`TO_DONE_${knob}_${phase}`)?.value : undefined) ?? SETTINGS.get(`TO_DONE_${knob}`)?.value;
 
 const model = (phase: string, fallback: string): string => setting("MODEL", phase) ?? fallback;
 
@@ -55,8 +132,19 @@ const AGENTS = {
   prReviewer: { model: model("PR_REVIEWER", "opus"), effort: effort("PR_REVIEWER", "high") },
 };
 
-const agentFor = (phase: keyof typeof AGENTS) =>
-  claudeCode(AGENTS[phase].model, { effort: AGENTS[phase].effort });
+const RUNTIME_NAME = ((): RuntimeName => {
+  const value = setting("RUNTIME")!;
+  return (RUNTIME_NAMES as string[]).includes(value)
+    ? (value as RuntimeName)
+    : fail(`TO_DONE_RUNTIME is "${value}"; expected one of: ${RUNTIME_NAMES.join(", ")}.`);
+})();
+const RUNTIME: Runtime = RUNTIMES[RUNTIME_NAME];
+
+const RUN_DIR = keywords.run !== undefined ? path.resolve(keywords.run) : runDirFor(TARGET, slug, process.pid, new Date());
+const LOG_DIR = path.join(RUN_DIR, "logs");
+console.error(`Run: ${RUN_DIR} (pid ${process.pid})`);
+console.error(settingsLine(SETTINGS));
+console.error(`Runtime: ${RUNTIME_NAME}`);
 
 const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
 
@@ -80,9 +168,6 @@ const LIMITS = {
 // Substituted into every prompt, so the rule and the signal have one home.
 const DISCIPLINE = `The Procedure is a single multi-step transaction. From any intermediate step, continue to the next, and do not stop. The only valid termination is a step that emits ${COMPLETION_SIGNAL}.`;
 const DISCLAIMER = "_Generated by an AI agent._";
-
-const SKILL_DIR = path.resolve(fileURLToPath(import.meta.url), "../..");
-const promptPath = (name: string): string => path.join(SKILL_DIR, name);
 
 // Up here: resolveLabels() reads it at module scope, past its const's TDZ.
 const TRIAGE_DOC = "docs/agents/triage-labels.md";
@@ -108,19 +193,11 @@ const EMPTY_FRONTIER: Frontier = { workable: [], remaining: [], excluded: [] };
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-const USAGE =
-  "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review] [base=<branch>] [--force]";
-
-// ---------------------------------------------------------------------------
-// Launch configuration
-// ---------------------------------------------------------------------------
-
-const { slug, phase, phaseArg, force, explicitBase } = parseArgs(process.argv.slice(2));
-
 // Repo-relative, because most reads go through a git ref rather than the disk.
 const SCRATCH_DIR = `.scratch/${slug}`;
 const SCRATCH_ISSUES = `${SCRATCH_DIR}/issues`;
 const BRANCH = `agent/${slug}`;
+const REVIEW_BRANCH = reviewBranch(BRANCH);
 // Local when the queue is on the shared branch (seeded) or in the working copy (not yet).
 const TRACKER = (() => {
   try {
@@ -137,32 +214,135 @@ const SPEC_LABEL = `spec:${slug}`;
 const saveCtx: SaveCtx = { tracker: TRACKER, shared: BRANCH, disclaimer: DISCLAIMER };
 
 // One image per repo; build-image.sh derives the same name from the same repo.
-const IMAGE_NAME = process.env.TO_DONE_IMAGE?.trim() || `to-done:${repoTag()}`;
+const IMAGE_NAME = setting("IMAGE") || `to-done:${repoTag()}`;
 
 const LABELS = resolveLabels();
-const { env: sandboxEnv, using: authUsing } = resolveCredentials();
+const SECRETS = readSecrets();
+/** The run's credential bindings, fixed here: nothing re-resolves them. */
+const BINDINGS = registry.bindAll({ run: RUN_DIR, secrets: SECRETS, launchEnv: { ...process.env }, runtime: RUNTIME });
+const GIT_USER = gitUser(TARGET);
+const SKILLS = (() => {
+  try {
+    return resolveSkills(setting("SKILLS")!, SKILLS_ROOT);
+  } catch (e) {
+    return refuse(e);
+  }
+})();
+/** Every variable a phase session gets from the loop: the registry's values and the runtime's fixed env. */
+const AGENT_ENV = registry.agentEnv(RUN_DIR, BINDINGS, RUNTIME_NAME);
 
-// Under `.to-done/`: these are what you read when a run goes wrong.
-const LOG_DIR = path.resolve(
-  ".to-done/logs",
-  `${slug}-${new Date().toISOString().replace(/[:.]/g, "-")}`,
-);
-console.error(`Tracker: ${TRACKER}  Branch: ${BRANCH}  Logs: ${LOG_DIR}`);
+console.error(`Skills: ${SKILLS.label}`);
+console.error(`Tracker: ${TRACKER}  Branch: ${BRANCH}`);
 console.error(
   `Agents: ${Object.entries(AGENTS)
     .map(([p, a]) => `${p}=${a.model} (${a.effort})`)
     .join("  ")}`,
 );
-console.error(`Auth: ${authUsing.join("  ")}`);
-// Reported, not held: every phase re-reads the live credential at launch.
-reportCodexCredential();
+for (const banner of [...new Set(registry.tools.map((t) => t.banner))]) {
+  const labels = registry.tools.filter((t) => t.banner === banner).map((t) => BINDINGS.get(t.name)!.label).filter(Boolean);
+  console.error(`${banner}: ${labels.join("  ")}`);
+}
+const bindingRefusals: string[] = [];
+for (const tool of registry.tools) {
+  const { problem } = BINDINGS.get(tool.name)!;
+  if (!problem) continue;
+  if (tool.roles.some((r) => r !== "review")) bindingRefusals.push(problem);
+  else console.error(`Warning: ${problem}.\n  The review phase will refuse to start.`);
+}
+console.error(`Agent env: ${Object.keys(AGENT_ENV).sort().join("  ")}`);
+refuseAll([...bindingRefusals, ...("refusals" in GIT_USER ? GIT_USER.refusals : [])]);
 
-// After the config trail, so a missing image still shows what would have run.
-requireImage();
+// ---------------------------------------------------------------------------
+// Step 2: check locally.
+// ---------------------------------------------------------------------------
+
+refuseAll([...checkIgnored(TARGET, RUN_DIR), ...namespaceTags(TARGET, slug)]);
+if (existsSync(path.join(TARGET, ".sandcastle/.env"))) {
+  console.error(
+    `Warning: ${TARGET}/.sandcastle/.env is ignored; a run's environment comes only from .to-done/secrets, .to-done/config and the launching environment.`,
+  );
+}
+{
+  const running = toDoneTree(SKILLS_ROOT);
+  const snapshot = toDoneTreeOf(SKILLS.tree, SKILLS_ROOT);
+  if (running !== snapshot) {
+    fail(
+      `Refusing to start: this run's skills tree holds another to-done (${snapshot.slice(0, 12)}) than the loop.mts running now (${running.slice(0, 12)}). ` +
+        `Launch the loop.mts of the same skills, or pass skills=worktree.`,
+    );
+  }
+}
 requireQueue();
+const OVERLAY = path.join(TARGET, ".to-done", "Dockerfile");
+const CONTRACT = contractOf(
+  baseDockerfileOf(SKILLS.tree, SKILLS_ROOT),
+  existsSync(OVERLAY) ? readFileSync(OVERLAY, "utf8") : undefined,
+);
+{
+  const build = `${word(path.join(SKILL_DIR, "scripts/build-image.sh"))} --image-name ${word(IMAGE_NAME)}`;
+  const refusal = RUNTIME.preconditions({ imageName: IMAGE_NAME, contract: CONTRACT, build });
+  if (refusal) fail(refusal);
+}
+
+// ---------------------------------------------------------------------------
+// Step 3: create the run's files, under the spec's lock.
+// ---------------------------------------------------------------------------
+
+await takeLock(specOf(TARGET, slug), { pid: process.pid, run: RUN_DIR }).catch(refuse);
+try {
+  if (keywords.run !== undefined) adoptRun(runsDir(TARGET), RUN_DIR);
+  else createRun(RUN_DIR);
+} catch (e) {
+  refuse(e);
+}
+writeFileSync(path.join(RUN_DIR, "run.pid"), `${process.pid}\n`);
+mkdirSync(LOG_DIR);
+const SKILLS_DIR = extractSkills(SKILLS.tree, SKILLS_ROOT, RUN_DIR);
+const COLLECTED = (() => {
+  try {
+    return collectSkills(SKILLS_DIR, SKILLS_ROOT);
+  } catch (e) {
+    return refuse(e);
+  }
+})();
+const promptPath = (name: string): string => path.join(SKILLS_DIR, "in-progress/to-done", name);
+const SCC_DIR = path.join(SKILLS_DIR, "productivity/setup-claude-code");
+const WRITE_INPUTS = {
+  run: RUN_DIR,
+  secrets: SECRETS,
+  launchEnv: { ...process.env },
+  runtime: RUNTIME,
+  profile: (JSON.parse(readFileSync(path.join(SCC_DIR, "profiles.json"), "utf8")) as Record<string, Profile>)[RUNTIME.profile]!,
+  hookPath: path.join(SCC_DIR, "scripts/block-dangerous-bash.sh"),
+  skills: COLLECTED,
+  gitUser: GIT_USER as { name: string; email: string },
+};
+registry.writeTools(WRITE_INPUTS, BINDINGS);
+
+// ---------------------------------------------------------------------------
+// Step 4: sanitize. From here every git and gh call, the loop's own included,
+// runs with the run's config and credentials.
+// ---------------------------------------------------------------------------
+
+registry.sanitizeEnv(process.env, AGENT_ENV);
+
+// ---------------------------------------------------------------------------
+// Step 5: the remote check, then the probes in each probe environment.
+// ---------------------------------------------------------------------------
+
+const REMOTE = checkRemote(TARGET);
+if (REMOTE.refusal) fail(`Refusing to start: ${REMOTE.refusal}`);
+if (RUNTIME.runner === "docker") console.error(`Image: ${IMAGE_NAME} (contract ${CONTRACT.slice(0, 12)})`);
+const PROBE_INPUTS: ProbeInputs = { ...WRITE_INPUTS, githubUrls: REMOTE.githubUrls };
+preflight();
+
+// ---------------------------------------------------------------------------
+// Step 6: remote. Every call carries the run's identity.
+// ---------------------------------------------------------------------------
+
 const LAUNCH = resolveLaunchBase();
 // Resolved once: hand-over requires the same assignee repair and adoption gave the PR.
-const ASSIGNEE = phase === "plan" ? "" : tokenOwner();
+const ASSIGNEE = tokenOwner();
 const BASE = LAUNCH.base;
 // Every push, label and hand-over goes through here (lifecycle.mts).
 const lc = new Lifecycle(shellHost(lifecycleConfig(BASE), handOverRemaining, LAUNCH.repo), lifecycleConfig(BASE), LAUNCH.pr);
@@ -178,67 +358,96 @@ if (phase !== "plan") {
   }
   if (missing) fail(`Refusing to start: ${missing}; fix it on GitHub, then retry.`);
 }
-mkdirSync(LOG_DIR, { recursive: true });
+
+/** The rerun command for a phase, with this run's keyword and environment settings. */
+const rerun = (phase: string): string => rerunCommand(LOOP_PATH, slug, phase, SETTINGS, explicitBase);
+
+// ---------------------------------------------------------------------------
+// Phase sessions
+// ---------------------------------------------------------------------------
+
+const sessionTool = registry.sessionTool();
+const agentFor = (phase: keyof typeof AGENTS) =>
+  withArgs(
+    sessionTool.session!(AGENTS[phase].model, { effort: AGENTS[phase].effort, permissionMode: RUNTIME.permissionMode }, RUN_DIR),
+    sessionTool.args,
+  );
 
 /**
- * Built per phase launch, not once per run: the codex credential is a live file
- * with an expiry, and a drain runs for hours, so a provider made at startup
- * would hand the last phase a stale read.
- *
- * CROSS_CHECK_REVIEWER_SANDBOX=external: the container, not Codex's own
- * sandbox, keeps the /cross-check Codex Reviewer read-only: that sandbox needs a
- * user namespace a default Docker container denies.
+ * Built per phase session, not once per run: sandcastle closes a provider's
+ * handle with its session. The credential binding it mounts is the run's,
+ * fixed at startup.
  */
-const phaseSandbox = (codex = resolveCodexCredential()) =>
-  docker({
-    imageName: IMAGE_NAME,
-    env: { CI: "true", CROSS_CHECK_REVIEWER_SANDBOX: "external", ...sandboxEnv, ...codex.env },
+const phaseProvider = (session: string) =>
+  RUNTIME.provider(
+    { run: RUN_DIR, session, imageName: IMAGE_NAME },
+    AGENT_ENV,
+    [...RUNTIME.mounts(RUN_DIR), ...registry.outsideMounts(BINDINGS, RUNTIME)],
+  );
+
+type SessionOptions = Omit<RunOptions<AgentProvider>, "sandbox" | "logging">;
+
+/**
+ * The only caller of sandcastle's run(): wraps the agent and the provider with
+ * the session boundary, and throws a recorded violation as ContractError once
+ * run() settles, whatever it did.
+ */
+async function runSession<T>(session: string, opts: SessionOptions & { output: OutputObjectDefinition<T> }): Promise<RunResult & { output: T }>;
+async function runSession(session: string, opts: SessionOptions): Promise<RunResult>;
+async function runSession(session: string, opts: SessionOptions): Promise<RunResult> {
+  // Sandcastle checks a branch out by its short name: no tag may stand in for it, whatever arrived since startup.
+  const clash = namespaceTags(TARGET, slug)[0];
+  if (clash) throw new ContractError(clash);
+  const b = boundary(opts.agent, phaseProvider(session), {
+    session,
+    env: AGENT_ENV,
+    permissionMode: RUNTIME.permissionMode,
+    skills: COLLECTED,
   });
+  let result: RunResult;
+  try {
+    result = await run({ ...opts, agent: b.agent, sandbox: b.provider, logging: { type: "file", path: path.join(LOG_DIR, `${session}.log`) } });
+  } catch (e) {
+    const violation = b.violation();
+    if (violation) throw new ContractError(violation, { cause: e });
+    throw e;
+  }
+  const violation = b.violation();
+  if (violation) throw new ContractError(violation);
+  return result;
+}
 
 /**
  * Shared run config for every phase. `branch` is always set: an unset strategy
  * would run the phase in the host's own working tree. `deps` gates the copied
  * `node_modules` and the repo's install command together.
  */
-const phaseOpts = ({ branch, base, deps }: { branch: string; base?: string; deps: boolean }) => ({
-  branchStrategy: {
-    type: "branch" as const,
-    branch,
-    ...(base ? { baseBranch: base } : {}),
-  },
-  copyToWorktree: deps && existsSync(path.resolve("node_modules")) ? ["node_modules"] : [],
-  hooks: {
-    sandbox: {
-      onSandboxReady: [
-        // Credential helper for https://github.com, so pushes need no SSH key.
-        { command: "gh auth setup-git" },
-        // Rewrite SSH-form origins globally, not via `git remote set-url`, which
-        // a worktree would apply to the host's shared config.
-        {
-          command: 'git config --global url."https://github.com/".insteadOf "git@github.com:"',
-        },
-        { command: trustWorkspaceCommand() },
-        { command: codexLoginCommand() },
-        ...(deps && process.env.TO_DONE_SETUP
-          ? [{ command: process.env.TO_DONE_SETUP, timeoutMs: 600_000 }]
-          : []),
-      ],
+const phaseOpts = ({ branch, base, deps }: { branch: string; base?: string; deps: boolean }) => {
+  const setup = setting("SETUP");
+  return {
+    branchStrategy: {
+      type: "branch" as const,
+      branch,
+      ...(base ? { baseBranch: base } : {}),
     },
-  },
-  timeouts: {
-    copyToWorktreeMs: 120_000,
-    gitSetupMs: 30_000,
-    commitCollectionMs: 60_000,
-    mergeToHostMs: 60_000,
-  },
-});
-
-const logging = (name: string) =>
-  ({ type: "file", path: path.join(LOG_DIR, `${name}.log`) }) as const;
+    copyToWorktree: deps && existsSync(path.resolve("node_modules")) ? ["node_modules"] : [],
+    hooks: {
+      sandbox: {
+        onSandboxReady: deps && setup ? [{ command: setup, timeoutMs: 600_000 }] : [],
+      },
+    },
+    timeouts: {
+      copyToWorktreeMs: 120_000,
+      gitSetupMs: 30_000,
+      commitCollectionMs: 60_000,
+      mergeToHostMs: 60_000,
+    },
+  };
+};
 
 // ---------------------------------------------------------------------------
-// Retry and phase wrappers (classify() lives in failures.mts): only a systemic
-// fault ends the run, everything else costs one ticket at most.
+// Retry and phase wrappers (classify() and the failure classes live in
+// failures.mts).
 // ---------------------------------------------------------------------------
 
 /** Sandcastle fails fast on provider errors; without this one 429 ends the run. */
@@ -487,6 +696,12 @@ function queueRef(): string | null {
 
 // Declarations, not `const` arrows: requireQueue() reads these at module scope,
 // past a const's TDZ.
+
+/** A branch as git must read it: by its full name, so a same-named tag never stands in. */
+function headRef(branch: string): string {
+  return quote(`refs/heads/${branch}`);
+}
+
 function refName(ref: string | null): string {
   return ref ?? "your working tree";
 }
@@ -500,7 +715,7 @@ function ticketFilesAt(ref: string | null): string[] {
   if (ref === null) {
     return existsSync(path.resolve(SCRATCH_ISSUES)) ? readdirSync(path.resolve(SCRATCH_ISSUES)) : [];
   }
-  return git(`ls-tree --full-tree --name-only ${ref} -- ${SCRATCH_ISSUES}/`)
+  return git(`ls-tree --full-tree --name-only ${headRef(ref)} -- ${SCRATCH_ISSUES}/`)
     .split("\n")
     .filter(Boolean)
     .map((f) => path.posix.basename(f));
@@ -513,13 +728,13 @@ function ticketFilesAt(ref: string | null): string[] {
  */
 function seedQueue(): void {
   const index = path.join(LOG_DIR, "seed-index");
-  const staged = (args: string): string => sh(`GIT_INDEX_FILE=${index} git ${args}`);
+  const staged = (args: string): string => sh(`GIT_INDEX_FILE=${quote(index)} git ${args}`);
   try {
-    staged(`read-tree ${BRANCH}`);
+    staged(`read-tree ${headRef(BRANCH)}`);
     staged(`add --force -- ${SCRATCH_DIR}`);
     const commit = git(
-      `commit-tree ${staged("write-tree")} -p ${BRANCH} ` +
-        `-m "Seed the ${slug} ticket queue" -m "${DISCLAIMER}"`,
+      `commit-tree ${staged("write-tree")} -p ${headRef(BRANCH)} ` +
+        `-m "[Chore] Seed the ${slug} ticket queue" -m "${DISCLAIMER}"`,
     );
     git(`update-ref refs/heads/${BRANCH} ${commit}`);
   } finally {
@@ -541,12 +756,12 @@ function requireQueue(): void {
   const drifted = new Set<string>();
   try {
     const committed = new Map<string, string>();
-    for (const line of git(`ls-tree ${ref}:${SCRATCH_ISSUES}`).split("\n")) {
+    for (const line of git(`ls-tree ${quote(`refs/heads/${ref}:${SCRATCH_ISSUES}`)}`).split("\n")) {
       const m = line.match(/^\S+\s+blob\s+(\S+)\t(.+)$/);
       if (m) committed.set(m[2]!, m[1]!);
     }
     for (const f of ticketsIn(readdirSync(path.resolve(SCRATCH_ISSUES)))) {
-      if (committed.get(f) !== git(`hash-object ${path.join(SCRATCH_ISSUES, f)}`)) {
+      if (committed.get(f) !== git(`hash-object ${quote(path.join(SCRATCH_ISSUES, f))}`)) {
         drifted.add(f);
       }
     }
@@ -571,7 +786,7 @@ function readLocalTickets(ref: string | null, files = ticketFilesAt(ref)): Map<n
     const body =
       ref === null
         ? readFileSync(path.join(path.resolve(SCRATCH_ISSUES), file), "utf8")
-        : git(`show ${ref}:${SCRATCH_ISSUES}/${file}`);
+        : git(`show ${quote(`refs/heads/${ref}:${SCRATCH_ISSUES}/${file}`)}`);
     const status = (body.match(/^\**Status:?\**\s*(.+)$/im)?.[1] ?? "").replace(/[`*]/g, "").trim();
     // Strip the `# <NN>: ` (or older dash form) heading prefix; the number is the key.
     const title = (
@@ -584,7 +799,7 @@ function readLocalTickets(ref: string | null, files = ticketFilesAt(ref)): Map<n
   return tickets;
 }
 
-/** Launch-time conditions no runtime guard catches: whether the loop was aimed right at all. */
+/** Launch-time conditions no in-run guard catches: whether the loop was aimed right at all. */
 function launchWarnings(frontier: Frontier): string[] {
   const warnings: string[] = [];
 
@@ -639,16 +854,6 @@ function ticketIsClosed(ticket: number, ref: string): boolean {
 // advances the shared branch.
 // ---------------------------------------------------------------------------
 
-/**
- * Three branch shapes, and the split from the ticket branch is load-bearing.
- * `-<N>` is the ticket branch, recut locally and never pushed; `-wip-<N>-<k>`
- * and `-wip-<N>` are the local slots and the one remote branch a bail-out saves
- * (see save.mts). `-<N>` and `-wip-*` must stay disjoint: overlap them and a
- * published branch leaves a `refs/remotes/origin/` ref behind that the next
- * recut silently resolves through; see dropTicketBranch.
- */
-const ticketBranch = (ticket: number): string => `${BRANCH}-${ticket}`;
-
 /** Cuts from origin/<base>. Seeds whenever the branch carries no queue, so a hand-cut branch is seeded too. */
 function ensureSharedBranch(): void {
   if (!branchExists(BRANCH)) git(`branch --no-track ${BRANCH} ${quote(`refs/remotes/origin/${BASE}`)}`);
@@ -661,29 +866,17 @@ function storeBase(): void {
 }
 
 /**
- * Deletes the ref outright, not via `git branch -d`, whose safety check asks
- * about *HEAD*, the host checkout this loop never touches; `fastForwardShared`'s
- * ancestry assertion is the check that matters.
+ * Advances the shared branch to a branch or commit without a checkout, so the
+ * host's tree is not ours to move. Always a fast-forward (serial loop, cut from
+ * this tip); the assertion makes a surprise loud.
  */
-function dropTicketBranch(branch: string): void {
-  removeWorktreeFor(branch);
-  if (branchExists(branch)) git(`update-ref -d refs/heads/${branch}`);
-  // Drop a stray remote-tracking ref too: `git worktree add` resolves through
-  // refs/remotes/origin/<branch> when the local head is gone, recutting the
-  // ticket from whatever was published. Covers a human or old run pushing `-<N>`.
-  const remote = `refs/remotes/origin/${branch}`;
-  if (refExists(remote)) git(`update-ref -d ${remote}`);
+function fastForwardShared(to: string): void {
+  git(`merge-base --is-ancestor ${quote(`refs/heads/${BRANCH}`)} ${quote(to)}`);
+  git(`update-ref refs/heads/${BRANCH} ${git(`rev-parse ${quote(to)}`)}`);
 }
 
-/**
- * Advances the shared branch without a checkout, so the host's tree is not ours
- * to move. Always a fast-forward (serial loop, ticket cut from this tip); the
- * assertion makes a surprise loud.
- */
-function fastForwardShared(branch: string): void {
-  git(`merge-base --is-ancestor ${BRANCH} ${branch}`);
-  git(`update-ref refs/heads/${BRANCH} ${git(`rev-parse ${branch}`)}`);
-}
+/** Recuts start here: whatever an earlier attempt left is saved first (save.mts). */
+const clearTicketBranch = (ticket: number): void => clearTicket(saveCtx, ticketBranch(BRANCH, ticket), ticket);
 
 /** The local ticket file for the save commit's `Ticket:` line; `undefined` on `github`. */
 function ticketFilePath(ticket: number): string | undefined {
@@ -719,8 +912,7 @@ async function runPlanner(workable: Ticket[]): Promise<Ticket[]> {
   let order: number[];
   try {
     const result = await runPhase("planner", () =>
-      run({
-        sandbox: phaseSandbox(),
+      runSession("planner", {
         ...phaseOpts({ branch: BRANCH, deps: false }),
         name: "planner",
         agent: agentFor("planner"),
@@ -737,7 +929,6 @@ async function runPlanner(workable: Ticket[]): Promise<Ticket[]> {
           schema: rankingSchema,
           maxRetries: 1,
         }),
-        logging: logging("planner"),
       }),
     );
     if (result.output.error) {
@@ -745,6 +936,8 @@ async function runPlanner(workable: Ticket[]): Promise<Ticket[]> {
     }
     order = result.output.order;
   } catch (e) {
+    // A fallback never absorbs a systemic fault.
+    if (classify(e) === "systemic") throw new IncompleteError(`planner hit a systemic fault: ${message(e)}`);
     return fallback(message(e));
   }
 
@@ -763,8 +956,7 @@ const outcomeSchema = z.object({
 
 async function runImplementer(ticket: number, branch: string) {
   return runPhase(`implementer-${ticket}`, () =>
-    run({
-      sandbox: phaseSandbox(),
+    runSession(`implementer-${ticket}`, {
       ...phaseOpts({ branch, base: BRANCH, deps: true }),
       name: `implementer-${ticket}`,
       agent: agentFor("implementer"),
@@ -785,7 +977,6 @@ async function runImplementer(ticket: number, branch: string) {
         schema: outcomeSchema,
         maxRetries: 1,
       }),
-      logging: logging(`implementer-${ticket}`),
     }),
   );
 }
@@ -825,8 +1016,7 @@ async function runPrComposer(
     return;
   }
   await runPhase("pr-composer", () =>
-    run({
-      sandbox: phaseSandbox(),
+    runSession("pr-composer", {
       ...phaseOpts({ branch: BRANCH, deps: false }),
       name: "pr-composer",
       agent: agentFor("prComposer"),
@@ -845,54 +1035,95 @@ async function runPrComposer(
       },
       maxIterations: LIMITS.prComposerMaxIter,
       completionSignal: COMPLETION_SIGNAL,
-      logging: logging("pr-composer"),
     }),
   );
 }
 
-/** Runs the reviewer once; only a verdict this attempt posts counts, and only if it finished. */
+const reviewOutcomeSchema = z.object({ kept: z.string() });
+
+/**
+ * The reviewer's `kept`, checked before any git call uses it: a full object id
+ * of a commit between the review's start and its branch's tip. Undefined
+ * otherwise.
+ */
+function reviewPostcondition(kept: unknown, reviewStart: string): string | undefined {
+  const digits = git("rev-parse --show-object-format") === "sha256" ? 64 : 40;
+  if (typeof kept !== "string" || !new RegExp(`^[0-9a-f]{${digits}}$`).test(kept)) return undefined;
+  try {
+    if (git(`cat-file -t ${quote(kept)}`) !== "commit") return undefined;
+    git(`merge-base --is-ancestor ${quote(reviewStart)} ${quote(kept)}`);
+    git(`merge-base --is-ancestor ${quote(kept)} ${quote(`refs/heads/${REVIEW_BRANCH}`)}`);
+  } catch {
+    return undefined;
+  }
+  return kept;
+}
+
+/**
+ * Runs the reviewer once, on its own branch: the loop lands its whole fixes up
+ * to the commit it reports and saves the rest. Only a verdict this attempt
+ * posts counts, and only if it finished.
+ */
 async function runPrReviewer(pr: number): Promise<Attempt> {
   // First, so whatever stops this attempt leaves the PR stalled.
   const before = lc.beginReview(pr);
 
-  // The one phase that requires codex, so the refusal lives here. Read once and
-  // handed to phaseSandbox, so the check and the container see the same credential.
-  const codex = resolveCodexCredential();
-  if (codex.problem) {
-    fail(
-      `Cannot review PR #${pr}: ${codex.problem}.\n` +
-        `Fix that, then run the review on its own: loop.mts ${slug} review`,
-    );
-  }
-  // Computed here, so the prompt carries a commit rather than a branch name to quote.
-  const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${BRANCH}`);
-  const result = await runPhase("pr-reviewer", () =>
-    run({
-      sandbox: phaseSandbox(codex),
-      ...phaseOpts({ branch: BRANCH, deps: true }),
-      name: "pr-reviewer",
-      agent: agentFor("prReviewer"),
-      promptFile: promptPath("pr-reviewer.md"),
-      promptArgs: {
-        SPEC_SLUG: slug,
-        TRACKER,
-        BRANCH,
-        BASE,
-        FIXED_POINT: fixedPoint,
-        PR: String(pr),
-        REVIEW_MARKER,
-        DISCIPLINE,
-        DISCLAIMER,
-      },
-      maxIterations: LIMITS.reviewerMaxIter,
-      completionSignal: COMPLETION_SIGNAL,
-      logging: logging("pr-reviewer"),
-    }),
-  );
+  const refusal = reviewRefusal();
+  if (refusal) fail(`Cannot review PR #${pr}: ${refusal}.\nFix that, then run the review on its own: ${rerun("review")}`);
 
-  if (result.completionSignal === undefined) return { before, unfinished: "it stopped before signalling completion" };
-  if (result.preservedWorktreePath) return { before, unfinished: `it left uncommitted changes in ${result.preservedWorktreePath}` };
-  return { before };
+  const reviewStart = git(`rev-parse ${quote(`refs/heads/${BRANCH}`)}`);
+  clearReview(saveCtx, REVIEW_BRANCH, pr);
+  // Computed here, so the prompt carries a commit rather than a branch name to quote.
+  const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(`refs/heads/${BRANCH}`)}`);
+  let kept = reviewStart;
+  let unfinished: string | undefined;
+  try {
+    const result = await runPhase("pr-reviewer", () =>
+      runSession("pr-reviewer", {
+        ...phaseOpts({ branch: REVIEW_BRANCH, base: BRANCH, deps: true }),
+        name: "pr-reviewer",
+        agent: agentFor("prReviewer"),
+        promptFile: promptPath("pr-reviewer.md"),
+        promptArgs: {
+          SPEC_SLUG: slug,
+          TRACKER,
+          BRANCH: REVIEW_BRANCH,
+          BASE,
+          FIXED_POINT: fixedPoint,
+          PR: String(pr),
+          REVIEW_MARKER,
+          DISCIPLINE,
+          DISCLAIMER,
+        },
+        maxIterations: LIMITS.reviewerMaxIter,
+        completionSignal: COMPLETION_SIGNAL,
+        output: Output.object({ tag: "outcome", schema: reviewOutcomeSchema, maxRetries: 1 }),
+      }),
+    );
+    const checked = reviewPostcondition(result.output.kept, reviewStart);
+    if (checked) kept = checked;
+    else unfinished = "it reported no valid outcome";
+  } catch (e) {
+    const noOutcome = causes(e).some((c) => c instanceof StructuredOutputError) && classify(e) !== "systemic";
+    if (!noOutcome) {
+      // Nothing lands from a review that stopped: its branch is saved whole.
+      try {
+        clearReview(saveCtx, REVIEW_BRANCH, pr, message(e));
+      } catch (saveErr) {
+        console.error(`   could not save the review's work: ${message(saveErr)}`);
+      }
+      throw e;
+    }
+    unfinished = "it reported no valid outcome";
+  }
+
+  fastForwardShared(kept);
+  const slot = saveBailOut(saveCtx, REVIEW_BRANCH, { review: pr }, { reason: unfinished ?? "a fix was blocked" });
+  if (slot) {
+    console.error(`   kept the review's unfinished work as ${slot}`);
+    unfinished ??= `a fix was blocked; its work is saved as ${slot}`;
+  }
+  return { before, unfinished };
 }
 
 /**
@@ -1017,7 +1248,7 @@ async function auto(): Promise<void> {
   if (warnings.length > 0 && !force) {
     fail(
       `Refusing to start:\n${warnings.map((w) => `   - ${w}`).join("\n")}\n\n` +
-        `Run \`loop.mts ${slug} plan\` to inspect, or re-run with --force to go anyway.`,
+        `Run \`${rerun("plan")}\` to inspect, or re-run with --force to go anyway.`,
     );
   }
 
@@ -1060,8 +1291,8 @@ async function auto(): Promise<void> {
       );
 
       // Recut from the current tip: a retry must not inherit the failed tree.
-      const branch = ticketBranch(ticket.number);
-      dropTicketBranch(branch);
+      const branch = ticketBranch(BRANCH, ticket.number);
+      clearTicketBranch(ticket.number);
 
       let failed: string | undefined;
       let handedBack = false;
@@ -1072,13 +1303,12 @@ async function auto(): Promise<void> {
         handedBack = result.output.result === "bailed";
         failed = implementerPostcondition(ticket.number, result, branch);
       } catch (e) {
-        // Park the in-flight ticket before a systemic fault stops the run, so the
-        // next run's dropTicketBranch does not delete its work. A failed save is
-        // logged; the systemic reason still wins.
+        // Park the in-flight ticket before a systemic fault stops the run. A
+        // failed save is logged; the systemic reason still wins.
         if (e instanceof IncompleteError) {
           try {
             const save = bailSave(ticket.number, message(e), attempt, LIMITS.ticketTries);
-            saveBailOut(saveCtx, branch, ticket.number, save);
+            saveBailOut(saveCtx, branch, { ticket: ticket.number }, save);
           } catch (saveErr) {
             console.error(`   could not save ticket ${ticket.number}: ${message(saveErr)}`);
           }
@@ -1088,16 +1318,16 @@ async function auto(): Promise<void> {
       }
 
       if (!failed) {
-        fastForwardShared(branch);
+        fastForwardShared(`refs/heads/${branch}`);
         await publish();
-        dropTicketBranch(branch);
+        clearTicketBranch(ticket.number);
         consecutiveFailures = 0;
         console.error(`✓ ticket ${ticket.number} closed`);
         continue;
       }
 
       // The work survives on its parked slot, carrying whatever was reached.
-      saveBailOut(saveCtx, branch, ticket.number, bailSave(ticket.number, failed, attempt, LIMITS.ticketTries));
+      saveBailOut(saveCtx, branch, { ticket: ticket.number }, bailSave(ticket.number, failed, attempt, LIMITS.ticketTries));
       consecutiveFailures++;
       console.error(`   ticket ${ticket.number} did not close: ${failed}`);
       if (handedBack) {
@@ -1165,22 +1395,12 @@ function resolveLabels(): {
   };
 }
 
-// A declaration, not a `const`: resolveCredentials() reads it at module scope, past a const's TDZ.
-function isMetered(name: string): boolean {
-  return name === "ANTHROPIC_API_KEY" || name === "OPENAI_API_KEY";
-}
-
 /**
  * Credentials come from `.to-done/secrets` only: an agent launching this skill
- * cannot see the human's exported env, so a fallback would work unevenly. Names
- * are most-preferred first (subscription before API key), and only the preferred
- * one reaches the container, so an expired token cannot silently fall back to
- * metered billing for a six-hour run. Codex is separate (resolveCodexCredential).
+ * cannot see the human's exported env, so a fallback would work unevenly. The
+ * registry declares which keys are read (tools.mts).
  */
-function resolveCredentials(): {
-  env: Record<string, string>;
-  using: string[];
-} {
+function readSecrets(): Record<string, string> {
   if (!existsSync(SECRETS_FILE)) {
     fail(
       `${SECRETS_FILE} not found. Copy the template and fill it in:\n` +
@@ -1191,172 +1411,87 @@ function resolveCredentials(): {
     );
   }
   const secrets = parseEnvFile(SECRETS_FILE);
+  const unread = Object.keys(secrets).filter((k) => !registry.declaredSecrets.includes(k));
+  if (unread.length > 0) {
+    console.error(`Warning: .to-done/secrets sets ${unread.join(", ")}, which the loop does not read. Delete them.`);
+  }
+  return secrets;
+}
 
-  const env: Record<string, string> = {};
-  const using: string[] = [];
-  const missing: string[] = [];
+// Declarations, not consts: preflight() runs at module scope, past a const's TDZ.
 
-  const take = (names: string[]): void => {
-    const found = names.find((n) => secrets[n]?.trim());
-    if (!found) {
-      missing.push(names.join(" or "));
-      return;
+/** Where every probe script runs, with the agent env's names passed to a sandbox by name only. */
+function probeWhere() {
+  return { target: TARGET, run: RUN_DIR, imageName: IMAGE_NAME, envNames: Object.keys(AGENT_ENV) };
+}
+
+/** Runs the probes an environment serves; each result judged by its own probe. */
+function runProbes(environment: ProbeEnvironment, probes: Probe[]): { probe: Probe; status: number; line: string; problem?: string }[] {
+  const ran = probes.filter((p) => p.roles.some((r) => environment.roles.includes(r)));
+  const results = readProbes(runProbeScript(environment, probeScript(ran, environment.roles), probeWhere()));
+  return ran.map((probe) => {
+    const { status, line } = results.get(probe.id) ?? { status: 127, line: "the probe reported nothing" };
+    return { probe, status, line, problem: probe.fails(status, line, environment.label) };
+  });
+}
+
+function reviewOnly(p: Probe): boolean {
+  return p.roles.every((r) => r === "review");
+}
+
+/**
+ * Startup step 5: what every phase needs refuses the start; what only the
+ * review needs warns, and the review refuses without it.
+ */
+function preflight(): void {
+  const refusals: string[] = [];
+  const probes = registry.probes(PROBE_INPUTS);
+  for (const environment of probeEnvironments(RUNTIME_NAME)) {
+    const tools: string[] = [];
+    for (const { probe, status, line, problem } of runProbes(environment, probes)) {
+      if (problem && reviewOnly(probe)) console.error(`Warning: ${problem}.\n  The review phase will refuse to start.`);
+      else if (problem) refusals.push(problem);
+      if (probe.read === "version") {
+        tools.push(`${probe.id} ${problem && reviewOnly(probe) ? "unusable" : (line.match(/\d+\.\d+(\.\d+)?/)?.[0] ?? "?")}`);
+      }
+      if (probe.read === "abi" && status === 0) {
+        tools.push(`node ABI ${line}`);
+        warnIfAbiDiffers(line, environment);
+      }
     }
-    env[found] = secrets[found]!.trim();
-    using.push(isMetered(found) ? `${found} (metered)` : found);
-  };
-
-  take(["GH_TOKEN"]);
-  take(["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]);
-
-  if (secrets.CODEX_AUTH_JSON?.trim()) {
-    console.error(
-      `Warning: ${SECRETS_FILE} sets CODEX_AUTH_JSON, which is now ignored. The loop reads the\n` +
-        `  live credential itself at review time. Delete the line, and the stale token with it.`,
-    );
+    console.error(`Tools (${environment.label}): ${tools.join("  ")}`);
   }
-
-  if (missing.length > 0) {
-    fail(`${SECRETS_FILE} sets no ${missing.join(", and no ")}.`);
-  }
-
-  // The driver's own `gh` calls run on the host; without this they act as the
-  // host's login, usually a broader scope than this repo-scoped PAT. Nothing
-  // else from `secrets` enters this process's environment.
-  process.env.GH_TOKEN = env.GH_TOKEN;
-  return { env, using };
-}
-
-/** What the review phase will run codex with. Resolved fresh at every read. */
-type CodexCredential = {
-  /** Injected into the review sandbox; empty when nothing usable resolved. */
-  env: Record<string, string>;
-  /** The startup banner's account of which credential this is. */
-  label: string;
-  /** Epoch ms the access token expires, when it carries one. */
-  expiresAt?: number;
-  /** Why there is nothing usable, when there is not. */
-  problem?: string;
-};
-
-/**
- * Reads the live `codex login` file fresh each time, never `.to-done/secrets`:
- * a pasted copy is what let a 12-day-old token against a 10-day lifetime look
- * healthy for a whole run. The choice follows what is configured, not a
- * rejection: `codex login status` passes for any well-formed `auth.json`.
- */
-function resolveCodexCredential(): CodexCredential {
-  const secrets = parseEnvFile(SECRETS_FILE);
-
-  // Static: no refresh, nothing to preflight. Wins when set, and every run bills.
-  const key = secrets.OPENAI_API_KEY?.trim();
-  if (key) return { env: { OPENAI_API_KEY: key }, label: "OPENAI_API_KEY (metered)" };
-
-  const configured = secrets.CODEX_AUTH_FILE?.trim() || "~/.codex/auth.json";
-  const file = configured.startsWith("~/")
-    ? path.join(homedir(), configured.slice(2))
-    : path.resolve(configured);
-  const none = (problem: string): CodexCredential => ({ env: {}, label: "none", problem });
-
-  if (!existsSync(file)) return none(`${file} does not exist; run \`codex login\``);
-
-  let auth: unknown;
-  try {
-    auth = JSON.parse(readFileSync(file, "utf8"));
-  } catch (e) {
-    return none(`${file} is not readable JSON: ${message(e)}`);
-  }
-
-  const expiresAt = accessTokenExpiry(auth);
-  if (expiresAt !== undefined && expiresAt <= Date.now()) {
-    return none(
-      `the access token in ${file} expired ${humanDuration(Date.now() - expiresAt)} ago, and ` +
-        `clearing that needs an interactive \`codex login\`, which the loop cannot run`,
-    );
-  }
-
-  // Re-serialised compact: what the container's auth.json wants, and proof it parsed.
-  return {
-    env: { CODEX_AUTH_JSON: JSON.stringify(auth) },
-    label:
-      expiresAt === undefined ? file : `${file} (${humanDuration(expiresAt - Date.now())} left)`,
-    expiresAt,
-  };
+  refuseAll(refusals);
 }
 
 /**
- * A local decode, no network call, so it cannot spend the refresh token and
- * orphan the host login. Reads `access_token` (ten-day), not the hourly
- * `id_token`, which is an identity assertion rather than the API credential.
+ * The host `node_modules` is copied into every worktree, so a native addon built
+ * against the host's Node ABI loads under the runtime's and surfaces as the
+ * repo's own suite throwing from a package no ticket touched.
  */
-function accessTokenExpiry(auth: unknown): number | undefined {
-  const token = (auth as { tokens?: { access_token?: unknown } } | null)?.tokens?.access_token;
-  if (typeof token !== "string") return undefined;
-  const payload = token.split(".")[1];
-  if (!payload) return undefined;
-  try {
-    const { exp } = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return typeof exp === "number" ? exp * 1000 : undefined;
-  } catch {
-    return undefined; // Not a JWT we can read; the reviewer still gets to try.
+function warnIfAbiDiffers(abi: string, environment: ProbeEnvironment): void {
+  if (!existsSync(path.resolve("node_modules")) || abi === process.versions.modules) return;
+  console.error(
+    `Warning: this host builds native modules for Node ABI ${process.versions.modules}; ` +
+      `${environment.label} runs ABI ${abi}.\n` +
+      `  node_modules is copied from here into every worktree, so any dependency with an\n` +
+      `  ABI-bound binary will fail to load in phase sessions. N-API packages are unaffected.\n` +
+      `  Rebuild the ones that are not, from TO_DONE_SETUP: \`pnpm rebuild <pkg>\`.`,
+  );
+}
+
+/** Before the review: its probes again, then every review credential the run bound, re-checked. */
+function reviewRefusal(): string | undefined {
+  const environment = probeEnvironments(RUNTIME_NAME).find((e) => e.roles.includes("review"))!;
+  const review = registry.probes(PROBE_INPUTS).filter((p) => p.roles.includes("review"));
+  const probed = runProbes({ ...environment, roles: ["review"] }, review).find((r) => r.problem)?.problem;
+  if (probed) return probed;
+  for (const tool of registry.tools) {
+    if (!tool.roles.includes("review")) continue;
+    const problem = BINDINGS.get(tool.name)!.revalidate();
+    if (problem) return problem;
   }
-}
-
-function humanDuration(ms: number): string {
-  const hours = Math.max(0, Math.round(ms / 3_600_000));
-  return hours >= 48 ? `${Math.round(hours / 24)}d` : `${hours}h`;
-}
-
-/** A forecast, not a gate: warns at minute one about a cross-check the run would silently lose. */
-function reportCodexCredential(): void {
-  const codex = resolveCodexCredential();
-  console.error(`Codex: ${codex.label}`);
-  if (codex.problem) {
-    console.error(`Warning: ${codex.problem}.\n  The review phase will refuse to start.`);
-    return;
-  }
-  if (codex.expiresAt === undefined) return;
-  const left = codex.expiresAt - Date.now();
-  if (left < LIMITS.wallTimeMs) {
-    console.error(
-      `Warning: the codex credential expires in ${humanDuration(left)}, inside this run's ` +
-        `${LIMITS.wallTimeMs / 3_600_000}h window.\n` +
-        `  codex would then refresh it inside a container, and refresh tokens are single-use, so\n` +
-        `  that rotation orphans your host login. Run \`codex login\` first.`,
-    );
-  }
-}
-
-/**
- * An untrusted workspace makes Claude Code exit 1 via a dialog no container can
- * answer. `$PWD` because sandcastle runs these hooks in the worktree the trust is keyed on.
- */
-function trustWorkspaceCommand(): string {
-  return [
-    'f="$HOME/.claude.json";',
-    '[ -s "$f" ] || echo "{}" >"$f";',
-    "jq --arg p \"$PWD\" '.projects[$p].hasTrustDialogAccepted = true' \"$f\" >\"$f.new\"",
-    '&& mv "$f.new" "$f"',
-  ].join(" ");
-}
-
-/**
- * Installs whichever codex credential resolved; a no-op when none did. No success
- * gate (`codex login status` passes for any well-formed file); a credential the
- * API later refuses surfaces as `Cross-check: unavailable`, which
- * handOver refuses to promote. `--with-access-token` is unused: it
- * wants a Business/Enterprise token, not a personal `auth.json`.
- */
-function codexLoginCommand(): string {
-  return [
-    'if [ -n "$OPENAI_API_KEY" ]; then',
-    "  printenv OPENAI_API_KEY | codex login --with-api-key;",
-    'elif [ -n "$CODEX_AUTH_JSON" ]; then',
-    '  mkdir -p "$HOME/.codex"',
-    '    && printenv CODEX_AUTH_JSON > "$HOME/.codex/auth.json"',
-    '    && chmod 600 "$HOME/.codex/auth.json";',
-    "fi",
-  ].join(" ");
+  return undefined;
 }
 
 /** Docker tag for the repo the loop was launched against. */
@@ -1373,146 +1508,50 @@ function repoTag(): string {
     .replace(/[^a-z0-9._-]/g, "-");
 }
 
-/** `KEY=value` lines; comments and blanks skipped. */
-function parseEnvFile(file: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!existsSync(file)) return out;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (/^\s*(#|$)/.test(line)) continue;
-    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-    if (!match) {
-      console.error(`Warning: ignoring unparseable line in ${file}: ${line.trim()}`);
-      continue;
-    }
-    out[match[1]!] = match[2]!.trim().replace(/^(['"])([\s\S]*)\1$/, "$2");
-  }
-  return out;
-}
-
-/** Tuning only. The host environment wins, so a one-off override still works. */
-function loadConfig(): void {
-  for (const [key, value] of Object.entries(parseEnvFile(path.resolve(".to-done", "config")))) {
-    if (process.env[key] === undefined) process.env[key] = value;
-  }
-}
-
-function requireImage(): void {
-  try {
-    sh(`docker image inspect ${IMAGE_NAME}`);
-  } catch (e) {
-    const why = message(e);
-    // A stopped daemon fails this same call, where "build the image" is useless advice.
-    if (/cannot connect|daemon|permission denied/i.test(why)) {
-      fail(`Docker is not reachable:\n${why}`);
-    }
-    fail(
-      `Docker image "${IMAGE_NAME}" not found. Build it with:\n` +
-        `  ${path.join(SKILL_DIR, "scripts/build-image.sh")}`,
-    );
-  }
-  warnIfImageStale();
-  warnIfNodeAbiDiffers();
-}
-
-/**
- * The host `node_modules` is copied into every worktree, so a native addon built
- * against the host's Node ABI loads under the image's and surfaces as the repo's
- * own suite throwing from a package no ticket touched.
- */
-function warnIfNodeAbiDiffers(): void {
-  if (!existsSync(path.resolve("node_modules"))) return;
-  let image: string;
-  try {
-    image = sh(`docker run --rm --entrypoint node ${IMAGE_NAME} -p process.versions.modules`);
-  } catch {
-    return; // A diagnostic must never be the reason a run does not start.
-  }
-  if (image === process.versions.modules) return;
-  console.error(
-    `Warning: this host builds native modules for Node ABI ${process.versions.modules}; ` +
-      `"${IMAGE_NAME}" runs ABI ${image}.\n` +
-      `  node_modules is copied from here into every worktree, so any dependency with an\n` +
-      `  ABI-bound binary will fail to load in the sandbox. N-API packages are unaffected.\n` +
-      `  Rebuild the ones that are not, from TO_DONE_SETUP: \`pnpm rebuild <pkg>\`.`,
-  );
-}
-
-/** Skills are baked at a commit, so an old image runs an old `/implement`. */
-function warnIfImageStale(): void {
-  let baked: string;
-  let head: string;
-  try {
-    baked = sh(
-      `docker image inspect ${IMAGE_NAME} --format '{{index .Config.Labels "to-done.skills-sha"}}'`,
-    );
-    head = sh(`git -C ${SKILL_DIR} rev-parse HEAD`);
-  } catch {
-    return; // A diagnostic must never be the reason a run does not start.
-  }
-  const rebuild = `  Rebuild: ${path.join(SKILL_DIR, "scripts/build-image.sh")}`;
-  if (!baked || baked === "<no value>") {
-    console.error(`Warning: "${IMAGE_NAME}" carries no skills-sha label.\n${rebuild}`);
-  } else if (baked !== head) {
-    console.error(
-      `Warning: "${IMAGE_NAME}" bakes skills ${baked.slice(0, 7)}; the skills repo is at ${head.slice(0, 7)}.\n` +
-        `  Skill edits since then are not in the image.\n${rebuild}`,
-    );
-  }
-
-  // Shas alone are not enough: the build resolves the ref from the remote, so an
-  // uncommitted or unpushed edit leaves the label equal to HEAD. Repo-wide under
-  // `skills/`, because the build installs `--all`.
-  try {
-    const root = sh(`git -C ${SKILL_DIR} rev-parse --show-toplevel`);
-    const dirty = sh(`git -C ${root} status --porcelain -- skills`);
-    if (dirty) {
-      console.error(
-        `Warning: ${dirty.split("\n").length} uncommitted change(s) under ${root}/skills.\n` +
-          `  The image installs skills from the remote at a commit, so these are in no image.\n` +
-          `  Commit and push them, then rebuild.`,
-      );
-    } else if (sh(`git -C ${SKILL_DIR} branch -r --contains ${head}`).trim() === "") {
-      console.error(
-        `Warning: skills commit ${head.slice(0, 7)} is not on any remote branch.\n` +
-          `  The image build resolves it from the remote, so it would fail or bake an older tree.\n` +
-          `  Push it, then rebuild.`,
-      );
-    }
-  } catch {
-    /* still only a diagnostic */
-  }
-}
-
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
+
+/** The keyword arguments: `<key>=<value>` anywhere on the command line. */
+type Keyword = "base" | "runtime" | "skills" | "run";
 
 function parseArgs(all: string[]): {
   slug: string;
   phase: string;
   phaseArg?: string;
   force: boolean;
-  explicitBase?: string;
+  keywords: Partial<Record<Keyword, string>>;
 } {
-  // base=<branch> may sit anywhere, so it comes out before the positional parse.
-  const bases = all.filter((a) => a.startsWith("base="));
-  if (bases.length > 1) fail(`base= given more than once\n${USAGE}`);
-  const explicitBase = bases[0]?.slice("base=".length);
-  if (explicitBase === "") fail(`base= needs a branch name\n${USAGE}`);
-  const argv = all.filter((a) => !a.startsWith("--") && !a.startsWith("base="));
+  // Inside: parseArgs runs at module scope, past a const's TDZ.
+  const KEYWORDS: Keyword[] = ["base", "runtime", "skills", "run"];
+  const keywords: Partial<Record<Keyword, string>> = {};
+  const isKeyword = (a: string) => KEYWORDS.some((k) => a.startsWith(`${k}=`));
+  for (const key of KEYWORDS) {
+    const given = all.filter((a) => a.startsWith(`${key}=`)).map((a) => a.slice(key.length + 1));
+    if (given.length > 1) fail(`${key}= given more than once\n${USAGE}`);
+    if (given[0] === "") fail(`${key}= needs a value\n${USAGE}`);
+    if (given[0] !== undefined) keywords[key] = given[0];
+  }
+  if (keywords.runtime !== undefined && !(RUNTIME_NAMES as string[]).includes(keywords.runtime)) {
+    fail(`runtime= must be one of ${RUNTIME_NAMES.join(", ")}\n${USAGE}`);
+  }
+  const argv = all.filter((a) => !a.startsWith("--") && !isKeyword(a));
   const force = all.includes("--force");
   const unknown = all.filter((a) => a.startsWith("--") && a !== "--force");
   if (unknown.length > 0) fail(`Unknown option: ${unknown[0]}\n${USAGE}`);
 
   const [slug, phase = "auto", phaseArg] = argv;
   if (!slug || slug.startsWith("-")) fail(USAGE);
+  if (!isSlug(slug!)) {
+    fail(`Refusing to start: ${slug} is not a spec slug; use lowercase letters, digits and single hyphens (it names the spec's branches).`);
+  }
   if (!["auto", "plan", "implement", "pr", "review"].includes(phase)) {
     fail(`Unknown phase: ${phase}\n${USAGE}`);
   }
   if (phase === "implement" && !Number.isFinite(Number(phaseArg))) {
     fail("Usage: loop.mts <slug> implement <ticket>");
   }
-  return { slug: slug!, phase, phaseArg, force, explicitBase };
+  return { slug: slug!, phase, phaseArg, force, keywords };
 }
 
 // Declarations, not consts: resolveLaunchBase() runs at module scope, past a const's TDZ.
@@ -1535,7 +1574,6 @@ function isAncestor(a: string, b: string): boolean {
 
 /** Read once at startup: switching the checkout mid-run changes nothing. */
 function resolveLaunchBase(): { base: string; pr?: number; repo: string } {
-  // gh must target the repository the base is fetched from.
   // One repository: gh targets it, and origin fetches from it and pushes to it,
   // so the PR's head and base live in the repository the loop reads.
   let target = "";
@@ -1577,7 +1615,8 @@ function resolveLaunchBase(): { base: string; pr?: number; repo: string } {
   }
   // Fresh, with an explicit refspec: neither a stale cache nor a narrowed fetch config decides.
   try {
-    git(`fetch --quiet origin ${quote(`+refs/heads/${base}:refs/remotes/origin/${base}`)}`);
+    // --no-tags: a fetched tag must not take a name the spec's branches own.
+    git(`fetch --quiet --no-tags origin ${quote(`+refs/heads/${base}:refs/remotes/origin/${base}`)}`);
   } catch (e) {
     fail(`Refusing to start: could not fetch origin/${base}: ${message(e)}`);
   }
@@ -1639,17 +1678,17 @@ async function main(): Promise<void> {
             : `it is not an open ticket in the ${slug} queue`;
         fail(`Refusing to start: ticket ${ticket} is not workable: ${why}.`);
       }
-      const branch = ticketBranch(ticket);
+      const branch = ticketBranch(BRANCH, ticket);
       ensureSharedBranch();
-      dropTicketBranch(branch);
+      clearTicketBranch(ticket);
       const result = await runImplementer(ticket, branch);
       const failure = implementerPostcondition(ticket, result, branch);
       if (failure) {
-        saveBailOut(saveCtx, branch, ticket, bailSave(ticket, failure, 1, 1));
+        saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, failure, 1, 1));
         fail(`ticket ${ticket} did not close: ${failure}`);
       }
-      fastForwardShared(branch);
-      dropTicketBranch(branch);
+      fastForwardShared(`refs/heads/${branch}`);
+      clearTicketBranch(ticket);
       await publish();
       console.log(JSON.stringify(result.output, null, 2));
       return;

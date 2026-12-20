@@ -4,7 +4,7 @@
 # Blocks dangerous Bash commands at PreToolUse time. Exits 2 to deny.
 #
 # A speed bump for the harmful shapes agents commonly write, not a defence against
-# deliberate evasion; the auto mode classifier judges everything it lets through.
+# deliberate evasion; in auto mode the classifier judges what no rule decided.
 # Every rule follows six principles:
 #   1. One rule per harm, matching the shapes agents commonly write for it.
 #   2. One quote-aware tokenizer splits the call into commands; every rule matches on a

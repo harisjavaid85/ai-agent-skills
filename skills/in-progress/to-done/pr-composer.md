@@ -33,7 +33,7 @@ Write every ticket as `<ref>`, in the form its tracker resolves:
 - **`github`**: `#<n>`.
 - **`local`**: `[<NN>](<repo-url>/blob/<sha>/.scratch/{{SPEC_SLUG}}/issues/<NN>-<slug>.md)`, from `gh repo view --json url -q .url` and `git rev-parse HEAD`. A bare `#<NN>` here would auto-link to whichever issue holds that number, which is a different ticket entirely.
 
-Each entry in **WIP_BRANCHES** is the remote branch `agent/<slug>-wip-<N>` holding ticket `<N>`'s latest attempt. List it under **Stuck work** by that branch name, and point the reader at the bail-out summary the implementer left on ticket `<ref>`.
+Each entry in **WIP_BRANCHES** is the remote branch `agent/<slug>.wip-<N>` holding ticket `<N>`'s latest attempt. List it under **Stuck work** by that branch name, and point the reader at the bail-out summary the implementer left on ticket `<ref>` or, when it left none, the branch's last commit, whose message says why the attempt stopped.
 
 ```markdown
 ## Stopped early
@@ -54,7 +54,7 @@ Each entry in **WIP_BRANCHES** is the remote branch `agent/<slug>-wip-<N>` holdi
 ```markdown
 ## Stuck work
 
-- `agent/<slug>-wip-<N>`: the implementer's bail-out summary is on ticket <ref>
+- `agent/<slug>.wip-<N>`: the implementer's bail-out summary is on ticket <ref>, or else in the branch's last commit
 ```
 
 A ticket in **EXCLUDED** was never dispatched because the loop could not establish its state: a tracker read that failed, a blocker it could not resolve. Say so plainly; these are the ones a human should look at first, since the loop is blind to them rather than blocked by them.

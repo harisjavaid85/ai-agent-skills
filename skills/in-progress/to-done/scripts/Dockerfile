@@ -38,29 +38,10 @@ RUN curl -fsSL https://claude.ai/install.sh | bash
 # Language toolchains belong to the project's `.to-done/Dockerfile`, which
 # builds FROM this image.
 
-# Skills are baked so no phase pays an install cost. Rebuild to pick up an edit.
-#
-# `#<ref>`, not `@<ref>`: `@` selects a *skill name*, so `repo@<sha>` was
-# silently discarded by `--all` and exited 0 while installing the default
-# branch. `#<ref>` fails loudly on a bad ref, but takes only branches and
-# tags, which is why the pin is a ref rather than a sha.
-ARG SKILLS_REPO
-ARG SKILLS_REF
-# The sha cannot be installed from, but it has to be in this layer's cache key.
-# `<ref>` is a branch name, which does not change when the branch moves, so
-# without the sha here Docker reuses the cached install, and since the label
-# below still gets the new sha, loop.mts compares it to HEAD, sees a match, and
-# reports the image current while the agents run whatever the branch held last
-# time. A wrong answer with the alarm disabled, so pay a rebuild instead.
-ARG SKILLS_SHA
-RUN test -n "${SKILLS_REPO}" && test -n "${SKILLS_REF}" && test -n "${SKILLS_SHA}" \
-  && npx --yes skills@latest add "${SKILLS_REPO}#${SKILLS_REF}" --all -g -y
-
-LABEL to-done.skills-sha="${SKILLS_SHA}"
-LABEL to-done.skills-ref="${SKILLS_REF}"
-
 WORKDIR /home/agent
 
 # Sandcastle bind-mounts the git worktree at /home/agent/workspace and starts
-# the container's working directory there.
-ENTRYPOINT ["sleep", "infinity"]
+# the container's working directory there. PID 1 exits on SIGTERM, so closing
+# a session (docker stop) ends every process in it at once, not after the
+# grace period: a PID 1 without a handler never receives the signal.
+ENTRYPOINT ["sh", "-c", "trap 'exit 0' TERM INT; sleep infinity & wait"]

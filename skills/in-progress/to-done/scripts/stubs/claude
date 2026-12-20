@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+[ "$1" = "--version" ] && { echo "2.1.353 (Claude Code)"; exit 0; }
+mode=""; resume=""
+while [ $# -gt 0 ]; do case "$1" in --permission-mode) mode="$2"; shift 2 ;; --resume) resume="$2"; shift 2 ;; *) shift ;; esac; done
+prompt="$(cat)"
+mkdir -p "$STUB_DIR/sessions"
+if [ -n "$resume" ]; then
+  id="$resume"; role="$(cat "$STUB_DIR/sessions/$id")"; suffix=-retry
+else
+  id="$(cat /proc/sys/kernel/random/uuid)"; suffix=
+  case "$prompt" in
+    *"You are the planner"*) role=planner ;;
+    *"You are the implementer"*) role=implementer ;;
+    *"PR composer"*) role=composer ;;
+    *"final reviewer"*) role=reviewer ;;
+    *) role=session ;;
+  esac
+  echo "$role" >"$STUB_DIR/sessions/$id"
+fi
+echo "$role$suffix mode=$mode" >>"$STUB_DIR/calls"
+printf '%s' "$prompt" >"$STUB_DIR/prompt.$role$suffix"
+env >"$STUB_DIR/env.$role$suffix"
+hooks() { printf '{"type":"system","subtype":"hook_started"}\n{"type":"system","subtype":"hook_response"}\n'; }
+init() { printf '{"type":"system","subtype":"init","permissionMode":"%s","session_id":"%s"}\n' "${1:-$mode}" "$id"; }
+transcript() {
+  d="$CLAUDE_CONFIG_DIR/projects/$(pwd | sed 's/[^A-Za-z0-9]/-/g')"
+  mkdir -p "$d"; printf '{"cwd":"%s"}\n{"type":"x"}\n' "$PWD" >>"$d/$id.jsonl"
+}
+result() { node -e 'console.log(JSON.stringify({type:"result",result:process.argv[1],session_id:process.argv[2]}))' "$1" "$id"; }
+done_() { result "${1:-}<promise>COMPLETE</promise>"; }
+if [ -f "$STUB_DIR/$role$suffix.sh" ]; then . "$STUB_DIR/$role$suffix.sh"; else hooks; init; transcript; done_ "${STUB_OUTPUT:-}"; fi

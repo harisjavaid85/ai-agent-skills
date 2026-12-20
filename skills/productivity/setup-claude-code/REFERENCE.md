@@ -2,40 +2,13 @@
 
 ## Profile: `host`
 
-### `permissions.additionalDirectories`
+Its lists live in [profiles.json](profiles.json) under `host`.
 
-```
-~/.claude/skills
-```
+### `permissions.additionalDirectories`
 
 Allows Claude to read skill companion files (REFERENCE.md, ADR-FORMAT.md, etc.) without permission prompts. `~/.claude` root is intentionally excluded to keep `settings.json` and hooks tamper-proof.
 
 ### `permissions.deny`
-
-```
-Read(./.env)
-Read(./.env.*)
-Read(./secrets/**)
-Read(./.aws/**)
-Read(./config/credentials.json)
-Read(./appsettings.*.json)
-Read(~/.ssh/**)
-Read(~/.aws/**)
-Read(~/.aws/credentials)
-Read(~/.gnupg/**)
-Read(**/id_rsa)
-Read(**/id_ed25519)
-Read(**/.netrc)
-Read(~/.bash_history)
-Read(~/.zsh_history)
-Read(~/.psql_history)
-Bash(sudo:*)
-Bash(gh repo delete:*)
-Bash(gh release delete:*)
-Bash(gh issue delete:*)
-Bash(gh pr close:*)
-Bash(gh api graphql:*)
-```
 
 `Bash(gh api graphql:*)` blocks all `gh api graphql` calls, because GraphQL reads and writes share the same HTTP verb and the read/write distinction lives in the query body, which the hook can't inspect. REST `gh api <path>` reads are allowed; the hook blocks REST writes, except editing a single issue or PR comment in place.
 
@@ -43,33 +16,13 @@ Bash(gh api graphql:*)
 
 ### `permissions.ask`
 
-```
-Bash(npm publish:*)
-Bash(docker push:*)
-Bash(docker rm:*)
-Bash(docker rmi:*)
-Bash(docker volume rm:*)
-Bash(docker system prune:*)
-Bash(kubectl delete:*)
-```
-
 An `ask` rule forces a prompt even in auto mode, so it never reaches the classifier. Anything in the global `ask` (or `deny`) list cannot be re-allowed by a repo's settings either, because rules evaluate deny, then ask, then allow across all scopes: a repo-level `allow` never beats a global `ask`.
 
 `curl`, `wget`, and `WebFetch` are not in either list. `WebFetch` is GET only and its output is summarised by a model, so auto mode judges it. `curl` and `wget` go to auto mode too, after the hook has blocked their risky shapes (see [Hook patterns](#hook-patterns-all-modes)).
 
 ### `permissions.allow`
 
-```
-Bash(gh pr create:*)
-Bash(gh pr comment:*)
-Bash(gh pr review:*)
-Bash(gh pr edit:*)
-Bash(gh issue create:*)
-Bash(gh issue comment:*)
-Bash(gh label:*)
-```
-
-`gh pr review:*` is allowed at the harness layer for ergonomics; the hook still blocks `--approve`/`-a` in any flag position.
+`gh` and `git push` are allowed as a whole: the hook and the deny list still block their dangerous forms (force and release-branch pushes, `gh pr review --approve`, `gh pr merge --admin`, REST and Actions writes, `gh repo delete`, `gh api graphql`), and what is left reaches as far as the token the session's `gh` and `git` hold, so scope that token to the repository where you can.
 
 ## Profile: `guardrails`
 
@@ -118,7 +71,7 @@ Never deny `EnterPlanMode` / `ExitPlanMode`. Their schemas ship whether or not t
 
 ## Hook patterns (all modes)
 
-[`scripts/block-dangerous-bash.sh`](scripts/block-dangerous-bash.sh) blocks the shapes agents commonly write that should not run; the script is the source of truth for the exact shapes. It is a speed bump, not a defence against deliberate evasion (aliases, `eval`, encoding, or a download and its execution split across separate calls); the auto-mode classifier judges everything it lets through. The principles every rule follows head the script. A block message says what was blocked and that the user prevented it, and gives no instruction about what to do next. A hint is added only where a safe route to the same goal exists: it names that route (for example, download into a new directory under /tmp instead of a credential directory), or the goal not to reach by other means (sending a credential, uploading a file, installing from an unvetted source).
+[`scripts/block-dangerous-bash.sh`](scripts/block-dangerous-bash.sh) blocks the shapes agents commonly write that should not run; the script is the source of truth for the exact shapes. It is a speed bump, not a defence against deliberate evasion (aliases, `eval`, encoding, or a download and its execution split across separate calls); in auto mode the classifier judges what no rule decided. The principles every rule follows head the script. A block message says what was blocked and that the user prevented it, and gives no instruction about what to do next. A hint is added only where a safe route to the same goal exists: it names that route (for example, download into a new directory under /tmp instead of a credential directory), or the goal not to reach by other means (sending a credential, uploading a file, installing from an unvetted source).
 
 - **Files**: recursive `rm` and `find` deletes (`-delete`, `-exec rm`) that fall in any of these cases:
   - outside the working directory and `/tmp/<name>` directories
@@ -158,7 +111,7 @@ Never deny `EnterPlanMode` / `ExitPlanMode`. Their schemas ship whether or not t
 
 ## `~/.claude/GUARDRAILS.md` template
 
-Regenerate on every skill run. Replace `{{profile}}` and the static lists with the actual installed values, and `{{hookPatterns}}` with the bullets under [Hook patterns](#hook-patterns-all-modes), copied as written.
+Regenerate on every skill run. Replace `{{profile}}` and the static lists (deny, ask and allow) with the actual installed values, and `{{hookPatterns}}` with the bullets under [Hook patterns](#hook-patterns-all-modes), copied as written.
 
 ```md
 # Claude Code guardrails
@@ -174,6 +127,10 @@ Installed by `/setup-claude-code {{profile}}`, last run {{timestamp}}. To regene
 ### Ask before running
 
 - Bash(npm publish:_), Bash(docker push:_), Bash(kubectl delete:\*) …
+
+### Allow
+
+- Bash(gh:\*), Bash(git push:\*) …
 
 ### Tool surface
 
@@ -207,7 +164,7 @@ Installed by `/setup-claude-code {{profile}}`, last run {{timestamp}}. To regene
     "profile": "host",
     "managedDeny": ["Read(./.env)", "..."],
     "managedAsk": ["Bash(npm publish:*)", "..."],
-    "managedAllow": ["Bash(gh pr create:*)", "..."],
+    "managedAllow": ["Bash(gh:*)", "Bash(git push:*)"],
     "toolSurface": "standard",
     "managedToolSurfaceDeny": [],
     "hookInstalled": true,

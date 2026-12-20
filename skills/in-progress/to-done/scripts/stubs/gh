@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+const fs = require("fs");
+const { execSync } = require("child_process");
+const dir = process.env.STUB_DIR;
+const args = process.argv.slice(2);
+const a = args.join(" ");
+fs.appendFileSync(dir + "/gh-calls", a + "\n");
+const prFile = dir + "/pr.json";
+const pr = fs.existsSync(prFile) ? JSON.parse(fs.readFileSync(prFile, "utf8")) : null;
+const comments = () => (fs.existsSync(dir + "/comments.json") ? JSON.parse(fs.readFileSync(dir + "/comments.json", "utf8")) : []);
+if (a === "--version") console.log("gh version 2.102.0");
+else if (a === "auth token") console.log(process.env.GH_TOKEN);
+else if (a.startsWith("auth git-credential")) console.log("protocol=https\nhost=github.com\nusername=x-access-token\npassword=" + process.env.GH_TOKEN);
+else if (a.startsWith("api user")) console.log("me");
+else if (a.startsWith("repo view")) console.log("me/smoke");
+else if (a.startsWith("pr list")) {
+  if (!pr) console.log("[]");
+  else {
+    const tip = execSync("git rev-parse refs/heads/agent/demo", { encoding: "utf8" }).trim();
+    console.log(JSON.stringify([{ number: 7, baseRefName: "main", isDraft: true, headRefOid: tip,
+      headRepository: { name: "smoke" }, headRepositoryOwner: { login: "me" },
+      labels: pr.labels.map((name) => ({ name })), assignees: [{ login: "me" }] }]));
+  }
+} else if (a.startsWith("pr view")) console.log(JSON.stringify(comments()));
+else if (a.startsWith("pr edit") && pr) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--add-label" && !pr.labels.includes(args[i + 1])) pr.labels.push(args[i + 1]);
+    if (args[i] === "--remove-label") pr.labels = pr.labels.filter((l) => l !== args[i + 1]);
+  }
+  fs.writeFileSync(prFile, JSON.stringify(pr));
+} else if (a.startsWith("label list")) console.log(["needs-info", "ready-for-human", "spec:demo"].join("\n"));
+else if (a.startsWith("label create")) {}
+else console.log("[]");

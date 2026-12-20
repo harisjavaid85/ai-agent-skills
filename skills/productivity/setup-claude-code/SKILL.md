@@ -48,7 +48,7 @@ Start from existing `settings.json`. Apply changes per mode:
 
 **`host` mode only:**
 
-- Set `additionalDirectories`, deny/ask/allow lists, and other permissions per [REFERENCE.md](REFERENCE.md).
+- Set `additionalDirectories` and the deny, ask and allow lists from [profiles.json](profiles.json), and the rest per [REFERENCE.md](REFERENCE.md).
 
 ### 4. Ask about opt-ins (host only, interactive only)
 

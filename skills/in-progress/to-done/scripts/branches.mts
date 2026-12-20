@@ -1,8 +1,61 @@
-import { git, message } from "./git.mts";
+import { git, gitIn, message, quote, word } from "./git.mts";
+import { IncompleteError } from "./failures.mts";
 
-// Branch, ref, and worktree queries shared by the loop's branch lifecycle and
-// the save subsystem. The shared branch is passed in, not read from module
-// scope, so these run against any repo a test points them at.
+// The names a spec owns, and the branch, ref, and worktree queries shared by
+// the loop's branch lifecycle and the save subsystem. The shared branch is
+// passed in, not read from module scope, so these run against any repo a test
+// points them at.
+
+/** A spec slug: lowercase letters, digits and single hyphens. No slug holds `.`, which starts every name derived from one. */
+export const isSlug = (s: string): boolean => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s);
+
+/** Every name the loop gives a spec's branches: shared, ticket, recovery slot and published recovery branch, review and review slot. */
+export const specBranchPattern = (slug: string): RegExp =>
+  new RegExp(`^agent/${slug}(\\.(\\d+|wip-\\d+(-\\d+)?|review(-\\d+)?))?$`);
+
+/**
+ * A spec's names continue its slug with `.`, which no slug holds, so no spec's
+ * names reach into another's. `.<N>` is the ticket branch, recut locally and
+ * never pushed; `.wip-<N>-<k>` and `.wip-<N>` are the local slots and the one
+ * remote branch a bail-out saves, `.review` and `.review-<k>` the review's
+ * branch and slots. They stay disjoint because `<N>` is digits.
+ */
+export const ticketBranch = (shared: string, ticket: number): string => `${shared}.${ticket}`;
+export const wipBranch = (shared: string, ticket: number): string => `${shared}.wip-${ticket}`;
+export const wipSlot = (shared: string, ticket: number, k: number): string => `${wipBranch(shared, ticket)}-${k}`;
+export const reviewBranch = (shared: string): string => `${shared}.review`;
+export const reviewSlot = (shared: string, k: number): string => `${reviewBranch(shared)}-${k}`;
+
+/** The local recovery slots of a spec, parsed. */
+export function wipSlots(shared: string): { branch: string; ticket: number; k: number }[] {
+  const prefix = `${shared}.wip-`;
+  return localBranches(`${prefix}*`).flatMap((branch) => {
+    const m = branch.slice(prefix.length).match(/^(\d+)-(\d+)$/);
+    return m ? [{ branch, ticket: Number(m[1]), k: Number(m[2]) }] : [];
+  });
+}
+
+/** The numbers of a spec's local review slots. */
+export function reviewSlots(shared: string): number[] {
+  const prefix = `${reviewBranch(shared)}-`;
+  return localBranches(`${prefix}*`)
+    .map((b) => b.slice(prefix.length))
+    .filter((k) => /^\d+$/.test(k))
+    .map(Number);
+}
+
+/**
+ * Tags named like one of the spec's branches: git reads a short name as the
+ * tag before the branch, and sandcastle checks a branch out by its short
+ * name. Returns the refusal items.
+ */
+export function namespaceTags(target: string, slug: string): string[] {
+  const owned = specBranchPattern(slug);
+  return gitIn(target, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/tags/agent/"])
+    .split("\n")
+    .filter((tag) => owned.test(tag))
+    .map((tag) => `tag ${tag} has the name of a branch of spec ${slug}, which git and sandcastle would read in its place; rename it, or delete it: git tag -d ${word(tag)}`);
+}
 
 /** Exit 1 is git's "no such ref"; any other failure throws, so it never passes for an absent ref. */
 export function refExists(ref: string): boolean {
@@ -19,30 +72,26 @@ export function branchExists(branch: string): boolean {
   return refExists(`refs/heads/${branch}`);
 }
 
-/** The worktree holding a branch, if one survived a previous run. */
+/** The worktree holding a branch, compared by name exactly. A failed listing throws: it is not "no worktree". */
 export function worktreeFor(branch: string): string | undefined {
-  let listing: string;
-  try {
-    listing = git("worktree list --porcelain");
-  } catch {
-    return undefined;
-  }
-  for (const block of listing.split(/\n\s*\n/)) {
-    if (new RegExp(`^branch refs/heads/${branch}$`, "m").test(block)) {
-      return block.match(/^worktree (.+)$/m)?.[1];
+  const listing = git("worktree list --porcelain");
+  for (const record of listing.split(/\n\s*\n/)) {
+    const fields = record.split("\n");
+    if (fields.includes(`branch refs/heads/${branch}`)) {
+      return fields.find((f) => f.startsWith("worktree "))?.slice("worktree ".length);
     }
   }
   return undefined;
 }
 
-/** Split out of dropTicketBranch because saveBailOut needs it without the ref. */
+/** Removes a branch's worktree; throws when it stays registered, so its branch is never dropped from under it. */
 export function removeWorktreeFor(branch: string): void {
   const worktree = worktreeFor(branch);
   if (worktree) {
     try {
-      git(`worktree remove --force ${worktree}`);
+      git(`worktree remove --force ${quote(worktree)}`);
     } catch (e) {
-      console.error(`   could not remove the worktree at ${worktree}: ${message(e)}`);
+      throw new IncompleteError(`could not remove the worktree at ${worktree}: ${message(e)}; its branch ${branch} is left as it is`);
     }
   }
   try {
@@ -52,14 +101,15 @@ export function removeWorktreeFor(branch: string): void {
   }
 }
 
-export function localWipBranches(shared: string): string[] {
+/** Local branches matching a glob, by short name. */
+export function localBranches(glob: string): string[] {
   try {
-    return git(`branch --list "${shared}-wip-*" --format='%(refname:short)'`)
+    return git(`branch --list ${quote(glob)} --format='%(refname:short)'`)
       .split("\n")
       .map((b) => b.trim())
       .filter(Boolean);
   } catch (e) {
-    console.error(`   could not list bail-out branches: ${message(e)}`);
+    console.error(`   could not list ${glob} branches: ${message(e)}`);
     return [];
   }
 }

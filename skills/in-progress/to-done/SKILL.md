@@ -1,6 +1,6 @@
 ---
 name: to-done
-description: Drain a spec's agent-ready tickets to a reviewed draft PR, running each ticket unattended in a sandboxed container.
+description: Drain a spec's agent-ready tickets to a reviewed draft PR, running each ticket unattended in a fresh agent session, on this machine or in a sandbox.
 disable-model-invocation: true
 ---
 
@@ -8,25 +8,31 @@ disable-model-invocation: true
 
 Drain a ticket queue to a draft PR, unattended.
 
-Every ticket gets a **fresh context** (a new container, a new agent, one ticket) so the last ticket is implemented as sharply as the first. Between tickets the loop re-plans against live tracker state, so a ticket that lands, stalls, or gets relabelled mid-run changes what comes next.
+Every ticket gets a **fresh context** (a new agent session, one ticket) so the last ticket is implemented as sharply as the first. Between tickets the loop re-plans against live tracker state, so a ticket that lands, stalls, or gets relabelled mid-run changes what comes next.
 
 This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` has already published. The queue is the spec's open tickets, except those left to a human (`ready-for-human`) or dropped (`wontfix`); it drains when none is left, and only `ready-for-agent` tickets are dispatched.
 
 ## Arguments
 
-`/to-done <slug> [phase] [base=<branch>]`
+`/to-done <slug> [phase] [base=<branch>] [runtime=host|sandbox] [skills=<ref>|worktree] [--force]`
 
-- `<slug>`: a `spec:<slug>` label on the issue tracker, or a `.scratch/<slug>/` directory. The loop detects which.
+- `<slug>`: a `spec:<slug>` label on the issue tracker, or a `.scratch/<slug>/` directory. The loop detects which. A slug is lowercase letters, digits and single hyphens.
 - `[phase]`: run a single phase and stop, for inspection. Omit to run the whole loop.
 - `base=<branch>`: the branch the spec lands on. See **The shared branch**.
+- `runtime=`: where phase sessions run: `host` (this machine) or `sandbox` (the to-done image). See **Runtimes**.
+- `skills=`: the skills the run uses: a ref of the local skills repo, or `worktree` for uncommitted edits, which a dirty `skills/` requires.
 
 | Phase | Does |
 | --- | --- |
 | `auto` (default) | Plan → implement → commit → repeat until the queue drains, then open and review the PR |
-| `plan` | Print the frontier and stop. Writes nothing |
+| `plan` | Print the frontier and stop. Writes nothing to the tracker or the branches |
 | `implement <ticket>` | Take one workable ticket from open to closed, and publish it |
 | `pr` | Open or refresh the draft PR |
 | `review` | Review the PR |
+
+## Runtimes
+
+Every phase session gets private config for `claude`, `git`, `gh` and `codex`, credentials only from `secrets`, a fixed permission policy, and the run's skills snapshot, in either runtime. `host` runs agents unattended on this machine under the host policy; use `sandbox` to confine agents' processes and writes to the container (it still shares the repo's `.git`, the run directory, the Codex login directory and the network). Before the first run in a runtime, and whenever startup refuses at preflight, read [reference/runtimes.md](reference/runtimes.md).
 
 ## Credentials
 
@@ -38,50 +44,41 @@ cp <skill-dir>/secrets.example .to-done/secrets
 chmod 600 .to-done/secrets
 ```
 
-Fill in one value per group; the file explains each. Codex is the exception: the loop reads the host's own `codex login` as each container starts, so that group is empty unless you want metered API billing instead. It must stay gitignored, and `.to-done/.gitignore` is where that rule belongs, so it travels with the directory. Nothing is written into the image. The loop startup reports what each provider resolved to.
+Fill in one value per group; the file explains each. Codex is the exception: the loop uses the host's own `codex login`, so that group stays empty unless you want metered billing with `CODEX_API_KEY`. It must stay gitignored, and `.to-done/.gitignore` is where that rule belongs, so it travels with the directory. Nothing is written into the image. The loop startup reports what each provider resolved to.
+
+A run reaches only the providers `secrets` declares (Anthropic, github.com, OpenAI): the loop removes every other variable of the agent tools from its environment. Startup warns about any key it does not read.
 
 
 ## Optional settings
 
 | Variable | Effect |
 | --- | --- |
+| `TO_DONE_RUNTIME` | `host` or `sandbox`; default `host` |
+| `TO_DONE_SKILLS` | A skills ref or `worktree`; default `HEAD` |
 | `TO_DONE_IMAGE` | Sandbox image to run phases in. Defaults to `to-done:<repo>` |
-| `TO_DONE_SETUP` | Shell command run once per container before the agent starts: the repo's dependency install, when a bare checkout is not enough to build and test from. The loop copies a host `node_modules` into each worktree when one exists, so a JavaScript repo usually needs none, until a native addon does not match the image's Node, below |
+| `TO_DONE_SETUP` | Shell command run once per phase session before the agent starts: the repo's dependency install, when a bare checkout is not enough to build and test from. The loop copies a host `node_modules` into each worktree when one exists, so a JavaScript repo usually needs none, until a native addon does not match the image's Node ([reference/runtimes.md](reference/runtimes.md)) |
 | `TO_DONE_MODEL` | Model for every phase |
 | `TO_DONE_MODEL_PLANNER`<br>`TO_DONE_MODEL_IMPLEMENTER`<br>`TO_DONE_MODEL_PR_COMPOSER`<br>`TO_DONE_MODEL_PR_REVIEWER` | Model for one phase; beats `TO_DONE_MODEL` |
 | `TO_DONE_EFFORT` | Effort for every phase: `low`, `medium`, `high`, `xhigh`, or `max` |
 | `TO_DONE_EFFORT_PLANNER`<br>`TO_DONE_EFFORT_IMPLEMENTER`<br>`TO_DONE_EFFORT_PR_COMPOSER`<br>`TO_DONE_EFFORT_PR_REVIEWER` | Effort for one phase; beats `TO_DONE_EFFORT` |
 
-By default `opus` implements and reviews, `sonnet` plans and composes. Claude Code resolves these aliases for your provider. Run `scripts/build-image.sh --no-cache` to refresh the image's CLIs. Every phase runs at `medium` effort except the reviewer, which runs at `high` because it is the last gate before a human reads the PR. An effort outside the five levels stops the loop at startup. Startup logs each phase's configured model and effort in the console log's `Agents:` line.
+By default `opus` implements and reviews, `sonnet` plans and composes. Claude Code resolves these aliases for your provider. Every phase runs at `medium` effort except the reviewer, which runs at `high` because it is the last gate before a human reads the PR. An effort outside the five levels stops the loop at startup. Startup logs each phase's configured model and effort in the console log's `Agents:` line.
 
-Anything in this table can also live in the target repo's `.to-done/config`, as `KEY=value` lines; the host environment wins over the file. `config` is committed, so credentials never go there; they go in the gitignored `secrets` beside it.
-
-## Per-project setup
-
-The image is two layers: `to-done:base` (node, `gh`, `claude`, `codex`, skills) and `to-done:<repo>` on top of it.
-
-A repo a bare checkout can already build needs nothing: `build-image.sh` tags the base as `to-done:<repo>`. A repo needing more adds `.to-done/Dockerfile` starting `FROM ${BASE_IMAGE}`; the build context is the repo root, so it can `COPY` lockfiles.
-
-Every phase is a fresh container, so anything installed at container start is paid once per ticket. Warm the package store and interpreter cache in the image and let `TO_DONE_SETUP` link from them. Do not bake the installed `node_modules` or virtualenv, because those go *wrong* when a ticket edits a lockfile, where a stale cache only costs time.
-
-Three things that bite:
-
-- The host `node_modules` is copied into every worktree, so a native addon built against the host's Node ABI is loaded by the image's. Anything that is not N-API then fails to load, and it surfaces as the repo's own suite throwing from a package no ticket touched. The loop warns at startup when the two ABIs differ; the rebuild goes in `TO_DONE_SETUP`, e.g. `pnpm rebuild better-sqlite3`.
-- If the repo's root `.dockerignore` was written for another image, add `.to-done/Dockerfile.dockerignore`. BuildKit prefers it when the Dockerfile is passed with `--file`, and without one the other image's exclusions apply and the whole repo uploads on every build.
-- `.to-done/` also holds run logs and `secrets`, so give it a `.gitignore` containing `logs/` and `secrets`.
+Anything in this table can also live in the target repo's `.to-done/config`, as `KEY=value` lines; a keyword argument beats the launching environment, which beats the file, which beats the default; startup's `Settings:` line names every value not at its default and where it came from. `config` is committed, so credentials never go there; they go in the gitignored `secrets` beside it.
 
 ## 1. Preflight the repo
 
 The loop inherits whatever state it starts from, and it runs for hours without a human. Confirm, in the target repo:
 
-- `origin/<base>` is the commit intended, and the verify tier from the repo's agent guide passes on it. Every phase runs in a worktree of `agent/<slug>`, so uncommitted or unpushed host work is never in the container; commit and push anything the tickets build on. A red baseline makes every ticket look broken.
-- The host can push. The loop pushes the shared branch itself, using the `GH_TOKEN` from `secrets`.
+- `origin/<base>` is the commit intended, and the verify tier from the repo's agent guide passes on it. Every phase runs in a worktree of `agent/<slug>`, so uncommitted or unpushed host work is never in a phase session's worktree; commit and push anything the tickets build on. A red baseline makes every ticket look broken.
+- Every GitHub call of the run, the loop's pushes included, uses `GH_TOKEN` from `secrets`; startup refuses when `gh` in the runtime presents another token.
 - `docs/agents/triage-labels.md` exists and maps `ready-for-agent`, `needs-info`, `ready-for-human`, and `wontfix`. The loop reads this repo's actual label strings from it and refuses to start without it, rather than guessing and finding an empty queue.
-- `.sandcastle/` is gitignored (the loop writes worktrees there) and `.to-done/.gitignore` covers `logs/` and `secrets`.
+- `.sandcastle/worktrees/` is gitignored (the loop writes worktrees there; `.sandcastle/` in the root `.gitignore` covers it) and `.to-done/.gitignore` covers `runs/` and `secrets`.
+- For `runtime=sandbox` without `CODEX_API_KEY` in `secrets`: the Codex login sits in a directory of its own ([reference/runtimes.md](reference/runtimes.md)). If it is still in `~/.codex`, show the user the one-time move from that page and run it once they approve.
 
 Report any failure and stop. Do not repair the baseline as part of this skill.
 
-**Complete when:** the baseline is intended and green, `gh` is authenticated, and the triage-label map is present.
+**Complete when:** the baseline is intended and green, `secrets` holds `GH_TOKEN`, the triage-label map is present, and a sandbox run's Codex login sits in its own directory.
 
 ### The shared branch
 
@@ -96,30 +93,36 @@ So a queue edited after the run starts is ignored, and the loop warns when it sp
 Run from the target repo's root. Substitute this skill's base directory for `<skill-dir>`; Node 22.18 or newer runs the `.mts` file with no build step.
 
 ```sh
-mkdir -p .to-done/logs
-console=".to-done/logs/console-$(date -u +%Y%m%dT%H%M%SZ).log"
-setsid sh -c 'echo $$ > .to-done/logs/run.pid; exec node "$@"' sh <skill-dir>/scripts/loop.mts <slug> [phase] ['base=<branch>'] \
-  > "$console" 2>&1 < /dev/null &
-echo "$console"
+mkdir -p .to-done/runs
+run=".to-done/runs/<slug>-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+if (umask 077 && mkdir "$run"); then
+  setsid node <skill-dir>/scripts/loop.mts <slug> <every other argument the user gave, as given> "run=$run" \
+    > "$run/console.log" 2>&1 < /dev/null &
+  echo "$run"
+else
+  echo "could not create $run" >&2
+fi
 ```
 
-`setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session dies mid-ticket the moment that session ends. A new session detaches it from that. Nothing is then watching stdout, hence the redirect: `$console` is the run's own narrative, and its first line names the directory the per-phase logs land in. Report both. `run.pid` is how the run is stopped.
+Pass every argument the user gave, unchanged and in order, except `--force` (below). The directory is created before anything starts, so a launch that prints `could not create` started nothing: report it and stop.
 
-The loop checks its own launch and **refuses to start** when a ticket could not be read, when nothing is workable, when a `.scratch/<slug>/` directory shadows a live GitHub queue, when the base is ambiguous or `origin/<base>` lacks commits the local base has, or, for every phase but `plan`, when `agent/<slug>` differs from its remote branch. These are the mistakes no runtime guard catches, because they are about whether the loop was aimed at the right thing at all.
+`setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session dies mid-ticket the moment that session ends. A new session detaches it from that. Nothing is then watching stdout, hence the redirect. `$run` is the run's directory: `console.log` is its narrative, whose first line names the directory and the driver's pid; `run.pid` holds that pid; the phase-session logs land under `logs/`. Report the directory. Stop a run with `kill <pid>`.
+
+The loop checks its own launch and **refuses to start** when a ticket could not be read, when nothing is workable, when a `.scratch/<slug>/` directory shadows a live GitHub queue, when the base is ambiguous or `origin/<base>` lacks commits the local base has, or, for every phase but `plan`, when `agent/<slug>` differs from its remote branch. These are the mistakes no in-run guard catches, because they are about whether the loop was aimed at the right thing at all.
 
 If it refuses, report the reason and stop. Do not pass `--force` on the user's behalf: that flag is for a human who has read the warning and decided it is fine anyway.
 
-It also refuses if the sandbox image is missing, naming `scripts/build-image.sh`. Run that from the target repo's root, let it finish, then retry. If it instead *warns* that the image bakes an older skills commit, report the warning: the run will proceed on skills as they were at that commit, which is a rebuild away from being fixed but silent if ignored.
+In the sandbox runtime it also refuses when the image is missing or was built from other Dockerfiles, naming `scripts/build-image.sh`. Run that from the target repo's root, let it finish, then retry.
 
-To inspect without launching, `... <slug> plan [base=<branch>]` prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, and writes nothing.
+To inspect without launching, `... <slug> plan [base=<branch>]` prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, and writes nothing to the tracker or the branches.
 
-If your harness allows, watch `$console` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `is missing`, `Stopped early`, `Handed PR`) and the `run.pid` process ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
+If your harness allows, watch `$run/console.log` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `is missing`, `Stopped early`, `Handed PR`) and the pid in `run.pid` ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
 
-**Complete when:** the loop is running detached, the user has the console log and the log directory, and the run is being watched if your harness allows.
+**Complete when:** the loop is running detached, the user has the run directory, and the run is being watched if your harness allows.
 
 ## 3. Report the outcome
 
-The loop exits `0` when the queue drained, `1` when it stopped early. Either way it opens or refreshes a draft PR; it runs the review only when the queue drained, so a run that stopped early leaves the PR stalled for a human instead.
+The loop exits `0` when the queue drained, `1` when it stopped early. Either way it tries to open or refresh a draft PR; it runs the review only when the queue drained, so a run that stopped early leaves the PR stalled for a human instead.
 
 The PR's labels say which of the two it is, and the loop verifies both states rather than assuming them:
 
@@ -132,8 +135,8 @@ To ask for changes on a reviewed PR, leave a top-level comment (inline diff comm
 
 It is assigned to the token owner whenever the loop can resolve that login. Repeat any "missing" line the loop prints, because a draft PR with no label looks exactly like one still being worked on.
 
-When a run leaves unfinished tickets, the PR's **Stuck work** section names each stuck ticket and its one remote branch `agent/<slug>-wip-<N>`, which holds that ticket's latest attempt. Every attempt's work stays in the local repo as `agent/<slug>-wip-<N>-<k>`. None of it is merged: take what is useful by hand.
+When a run leaves unfinished tickets, the PR's **Stuck work** section names each stuck ticket and its one remote branch `agent/<slug>.wip-<N>`, which holds that ticket's latest attempt. Every attempt's work stays in the local repo as `agent/<slug>.wip-<N>-<k>`, and work a review could not finish as `agent/<slug>.review-<k>`, named by the console line `kept the review's unfinished work as <slot>`. None of it is merged: take what is useful by hand.
 
-Report whether the queue drained, the PR, and, when it stopped early, the reason the loop recorded in the PR body. Take "drained" from the console's `Queue drained.` line, or the PR's labels when there is no console log, not the exit code: nothing holds the exit code of a detached run, and `needs-info` alone cannot tell a run that stopped early from a drained one whose review failed. Leave the PR in draft; promoting it to ready is the user's call.
+Report whether the queue drained, the PR, and, when it stopped early, the `Incomplete:` reason from the console. Take "drained" from the console's `Queue drained.` line, or the PR's labels when there is no console log, not the exit code: nothing holds the exit code of a detached run, and `needs-info` alone cannot tell a run that stopped early from a drained one whose review failed. The console is the record of the handoff: `Handed PR #<n> to ...` confirms the review handed the PR over, and `Stopped early. PR #<n> left at <the stalled label>.` confirms a partial handoff, each with any failure line printed before it. With neither line the handoff is not confirmed: report the console's last lines as they stand (an `Incomplete:` reason, a missing-requirement line, a failure), not a conclusion about the PR. Leave the PR in draft; promoting it to ready is the user's call.
 
-**Complete when:** the user has the PR link, the terminating reason, and confirmation the handoff landed.
+**Complete when:** the user has the PR the console names, or the console's last lines when it confirms no handoff, and, when the run stopped early, its `Incomplete:` reason.

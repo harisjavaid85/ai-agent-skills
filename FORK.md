@@ -75,7 +75,7 @@ in `SKILL.md` frontmatter are quoted YAML scalars when they contain a colon.
 | Upstream's repo governance: `SCOPE.md`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/*`, `.github/workflows/{needs-info,triage-label}.yml`, `docs/agents/triage-labels.md` | keep deleted | Repo furniture |
 | Upstream's `.agents/adr/*`, `.out-of-scope/*`, `.agents/install-block.md`, and `.changeset/*.md` | take theirs | Repo furniture |
 | `.claude-plugin/*.json`, `package.json`, `package-lock.json`, `.changeset/config.json` | hand-merge | Repo furniture |
-| `scripts/link-skills.sh`, `.gitignore` | take ours | Repo furniture |
+| `scripts/link-skills.sh`, `scripts/collect-skills.sh`, `.gitignore` | take ours | Repo furniture |
 
 ## Divergences
 
@@ -144,7 +144,8 @@ upstream file:
   findings groups.
 - **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
   `base=` argument, on `cross-check`'s verdict line (its loop hands a PR over only on an approved one),
-  and on the runtime dependencies in `package.json`.
+  on the runtime dependencies in `package.json`, on `setup-claude-code`'s `profiles.json` and hook
+  script (its phase sessions' policy), and on `scripts/collect-skills.sh`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts` and `writing-findings`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
   unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.
@@ -233,10 +234,10 @@ The title line, one sentence starting "A title names the outcome", is byte-ident
   a released changeset.
 - **`.agents/adr/` and `.out-of-scope/`** *(correctness)*. Re-apply the fork's skill names in ADR 0001
   and the out-of-scope notes, and point `new-skills.md`'s `SCOPE.md` link at upstream's copy. ADRs
-  1003 to 1006 are fork-only; they were 0003 to 0006 until the `fe3b143` sync, so older commits,
-  PRs, and changesets cite the old numbers. Fork ADRs number from 1003 up, so upstream's never clash.
+  from 1003 up are fork-only, so upstream's never clash; 1003 to 1006 were 0003 to 0006 until the
+  `fe3b143` sync, so older commits, PRs, and changesets cite the old numbers.
 - **`scripts/link-skills.sh`** *(function)*. Upstream's base, including its `misc/` exclusion, with
-  fork enhancements that sit outside the conflict hunks, so taking theirs drops them silently. Tested by `tests/link-skills.sh`.
+  fork enhancements that sit outside the conflict hunks, so taking theirs drops them silently. Tested by `tests/link-skills.sh`. It collects skills through the fork-only `scripts/collect-skills.sh`, which `to-done`'s snapshot shares.
 - **`.gitignore`** *(function)*. A superset of upstream's; each line that goes missing starts
   committing generated files silently.
 - **`.claude/settings.json`** and **`tests/`** *(function)*. Fork-only; upstream has neither.
