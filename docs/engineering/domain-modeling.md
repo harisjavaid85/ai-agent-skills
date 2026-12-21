@@ -4,7 +4,7 @@
 
 It is the **active** discipline, not the passive one. Any skill can read `GLOSSARY.md` to borrow its vocabulary. This skill is for when you are *changing* the model, which is why it interrupts you. It writes each glossary or ADR change down in full at the moment you settle it, in the middle of the conversation, rather than producing a tidy glossary at the end. A glossary written at the end is a summary of a [session](https://www.aihero.dev/ai-coding-dictionary/session); the inline version is the session's output.
 
-The change goes into the **Records** section of the output the calling skill names (a spec, an agent brief, a wayfinder resolution comment), or of a **plan doc** in your repo's plans directory when none is named, not into `GLOSSARY.md`. [implement](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/implement.md) files each record word for word with the code it governs, so the glossary and ADRs never describe code that does not exist yet. The skill writes the files directly only when the record itself is the session's output: establishing a glossary, or writing one ADR.
+The change goes into the **Records** section of the output the calling skill names (a spec, an agent brief, a wayfinder resolution comment), or of a **plan doc** in `.plans/` when none is named, not into `GLOSSARY.md`. [implement](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/implement.md) files each record word for word with the code it governs, so the glossary and ADRs never describe code that does not exist yet. The skill writes the files directly only when the record itself is the session's output: establishing a glossary, or writing one ADR.
 
 ## When to reach for it
 

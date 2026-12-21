@@ -1,6 +1,6 @@
 # Plan doc format
 
-A plan doc is a planning session's output when its caller names no other. It is `<slug>.md` in the repo's plans directory: the one its agent guide (`AGENTS.md` or `CLAUDE.md`) names, else `.plans/`. The slug is kebab-case and topical, with no date.
+A plan doc is a planning session's output when its caller names no other. It is `.plans/<slug>.md` at the repo root, whatever the harness. The slug is kebab-case and topical, with no date.
 
 Update it after the user answers each round and before the next is asked: add the newly settled decisions, record changes and parked points, and replace Open with the new frontier. Writing it is recording, not acting: grilling's "do not act until the user confirms" holds for everything else.
 
