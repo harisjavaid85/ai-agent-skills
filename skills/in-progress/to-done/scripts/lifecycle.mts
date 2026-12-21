@@ -4,8 +4,9 @@
 //
 // Invariants (the reasons behind each function):
 // 1. Only handOver marks a PR ready.
-// 2. Ready needs the same open PR on the base, its head at the local tip, a drained queue, a finished review attempt, and a new
-//    approved verdict from that attempt.
+// 2. Ready needs the same open PR on the base, its head at the local tip, a
+//    drained queue, a finished review attempt, and a new approved verdict
+//    from that attempt.
 // 3. A verdict is a comment by the loop's own user whose first line is the
 //    marker; its second line, `Cross-check: <outcome>`, is its outcome.
 // 4. A review stalls the PR, and checks its identity and base, before
@@ -15,8 +16,10 @@
 // 6. No run starts by publishing commits an earlier run left behind.
 // 7. The loop owns every PR label and the assignee.
 // 8. Every read of the PR shows the loop's own writes to it (the pushed tip,
-//    labels, assignee): GitHub lags a write by seconds, so a read waits up to
-//    SETTLE_MS for them before any check judges what it sees.
+//    labels, assignee), and the read after the composer shows the PR it opened:
+//    GitHub lags a write by seconds, so a read waits up to SETTLE_MS for them
+//    before any check judges what it sees. Another PR, or one on another base,
+//    is judged at once.
 
 import { compareToOrigin, prBaseFailure, reviewTargetFailure, targetsBase } from "./base.mts";
 import { git, quote, sh } from "./git.mts";
@@ -68,8 +71,8 @@ const labelPart = (name: string) => "the `" + name + "` label";
 export const SETTLE_MS = 30_000;
 const SETTLE_STEP_MS = 2_000;
 
-/** What the loop last wrote to one PR, until a read shows it. */
-type Written = { number: number; head?: string; labels: Map<string, boolean>; assignees: Set<string> };
+/** What the loop last wrote, until a read shows it: to one PR, or (number undefined) to the branch before any PR was known. */
+type Written = { number?: number; head?: string; labels: Map<string, boolean>; assignees: Set<string> };
 const shows = (pr: Pr, w: Written): boolean =>
   (w.head === undefined || pr.headRefOid === w.head) &&
   [...w.labels].every(([label, on]) => pr.labels.includes(label) === on) &&
@@ -80,12 +83,23 @@ export class Lifecycle {
   #written: Written | undefined;
   private readonly host: Host;
   private readonly cfg: Config;
+  readonly #onPr: (pr: number) => void;
 
-  /** pr: the PR found at launch, so a run never loses or swaps the one it started with. */
-  constructor(host: Host, cfg: Config, pr?: number) {
+  /**
+   * pr: the PR found at launch, so a run never loses or swaps the one it started
+   * with. onPr: told every PR the run comes to work on, that one included.
+   */
+  constructor(host: Host, cfg: Config, pr?: number, onPr: (pr: number) => void = () => {}) {
     this.host = host;
     this.cfg = cfg;
+    this.#onPr = onPr;
+    if (pr !== undefined) this.#know(pr);
+  }
+
+  #know(pr: number): void {
+    if (this.#pr === pr) return;
     this.#pr = pr;
+    this.#onPr(pr);
   }
 
   /** The PR this run works on, once one is known. */
@@ -93,8 +107,12 @@ export class Lifecycle {
     return this.#pr;
   }
 
-  /** Invariant 8: the branch's one open PR, once it shows the loop's writes or SETTLE_MS has passed; more than one throws. */
-  find(): Pr | undefined {
+  /**
+   * Invariant 8: the branch's one open PR, once it shows the loop's writes or
+   * SETTLE_MS has passed; more than one throws. `opened`: a PR was just opened,
+   * so an absent one is waited for too.
+   */
+  find(opened = false): Pr | undefined {
     for (let waited = 0; ; waited += SETTLE_STEP_MS) {
       const prs = this.host.openPrs();
       if (prs.length > 1) {
@@ -103,8 +121,12 @@ export class Lifecycle {
       }
       const pr = prs[0];
       const w = this.#written;
-      if (!pr || !w || pr.number !== w.number) return pr;
-      if (shows(pr, w) || waited >= SETTLE_MS) {
+      const settled = waited >= SETTLE_MS;
+      if (!pr) {
+        if (!opened || settled) return undefined;
+      } else if (!w || (w.number !== undefined && pr.number !== w.number) || pr.baseRefName !== this.cfg.base) {
+        return pr;
+      } else if (shows(pr, w) || settled) {
         this.#written = undefined;
         return pr;
       }
@@ -113,8 +135,8 @@ export class Lifecycle {
   }
 
   /** Invariant 8: notes a write the next read waits for, once. */
-  #wrote(number: number, write: { head?: string; labels?: Record<string, boolean>; assignee?: string }): void {
-    if (this.#written?.number !== number) this.#written = { number, labels: new Map(), assignees: new Set() };
+  #wrote(number: number | undefined, write: { head?: string; labels?: Record<string, boolean>; assignee?: string }): void {
+    if (!this.#written || this.#written.number !== number) this.#written = { number, labels: new Map(), assignees: new Set() };
     const w = this.#written;
     if (write.head !== undefined) w.head = write.head;
     for (const [label, on] of Object.entries(write.labels ?? {})) w.labels.set(label, on);
@@ -175,21 +197,21 @@ export class Lifecycle {
       throw new Error("PR #" + this.#pr + " is no longer " + this.cfg.branch + "'s open PR.");
     }
     if (!pr) return undefined;
-    this.#pr = pr.number;
+    this.#know(pr.number);
     const missing = this.#metadata(pr, assignee);
     return missing.length > 0 ? missingLine(pr.number, missing) : undefined;
   }
 
   /** Invariant 7, after the composer: takes the PR it opened and gives it its metadata. */
   adopt(assignee: string): string | undefined {
-    const pr = this.find();
+    const pr = this.find(true);
     if (!pr) return "no open pull request for " + this.cfg.branch;
     if (this.#pr !== undefined && pr.number !== this.#pr) {
       return "PR #" + this.#pr + " is no longer " + this.cfg.branch + "'s open PR (found #" + pr.number + ")";
     }
     const wrongBase = prBaseFailure(pr, this.cfg.base);
     if (wrongBase) return wrongBase;
-    this.#pr = pr.number;
+    this.#know(pr.number);
     const missing = this.#metadata(pr, assignee);
     if (pr.headRefOid !== this.host.localTip()) missing.unshift("the branch tip");
     return missing.length > 0 ? missingLine(pr.number, missing) : undefined;
@@ -205,7 +227,7 @@ export class Lifecycle {
     if (pr) {
       const wrongBase = prBaseFailure(pr, this.cfg.base);
       if (wrongBase) throw new PrMismatch(wrongBase);
-      this.#pr = pr.number;
+      this.#know(pr.number);
     }
     return pr;
   }
@@ -216,7 +238,7 @@ export class Lifecycle {
     if (pr?.labels.includes(this.cfg.ready)) this.#stall(pr.number);
     this.host.push();
     const tip = this.host.localTip();
-    if (pr && tip) this.#wrote(pr.number, { head: tip });
+    if (tip) this.#wrote(pr?.number, { head: tip });
   }
 
   /** Before the first reviewer attempt: why the published PR is not what the reviewer would read, or undefined. */
@@ -229,7 +251,7 @@ export class Lifecycle {
   /** Invariant 4: before each reviewer attempt. Returns the verdicts that predate it. */
   beginReview(number: number): Set<string> {
     const pr = this.#require(number);
-    this.#pr = number;
+    this.#know(number);
     if (pr.labels.includes(this.cfg.ready) || !pr.labels.includes(this.cfg.stalled)) this.#stall(number);
     return this.#verdictIds(this.host.comments(number));
   }

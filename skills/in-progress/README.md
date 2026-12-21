@@ -14,7 +14,7 @@ npx skills@latest add harisjavaid85/ai-agent-skills --skill=<name>
 - **[writing-shape](./writing-shape/SKILL.md)**: Take a markdown file of raw material and shape it into an article paragraph by paragraph, arguing format choices at each step.
 - **[claude-handoff](./claude-handoff/SKILL.md)**: Hand the current conversation off to a fresh background agent that picks up the work immediately, seeded with a handoff summary via `claude --bg`. User-invoked.
 - **[setup-ts-deep-modules](./setup-ts-deep-modules/SKILL.md)**: Wire dependency-cruiser into a TypeScript repo so each package is a deep module: implementation hidden in subfolders, reachable only through its entry-point files, tests exercising it through those. User-invoked.
-- **[to-done](./to-done/SKILL.md)**: Drain a spec's agent-ready tickets to a reviewed draft PR, implementing one ticket per fresh agent session, on this machine or in a sandbox, until the queue empties. User-invoked.
+- **[to-done](./to-done/SKILL.md)**: Drain a queue of agent-ready tickets, with or without a parent spec, to a reviewed draft PR, implementing one ticket per fresh agent session, on this machine or in a sandbox, until the queue empties. User-invoked.
 - **[kb-builder](./kb-builder/SKILL.md)**: Build or update a file-based knowledge base from named sources in one pass, producing cited topic notes, a grounding audit, and a repair of open markers. User-invoked.
 - **[kb-ingest](./kb-ingest/SKILL.md)**: Ingest sources into a named file-based knowledge base: normalize each to Markdown and register it under a stable key.
 - **[kb-integrate](./kb-integrate/SKILL.md)**: Fold a registered source's insights into a named file-based knowledge base as cited claims in its topic notes, and repair its open markers.

@@ -1,6 +1,6 @@
 ---
 name: to-done
-description: Drain a spec's agent-ready tickets to a reviewed draft PR, running each ticket unattended in a fresh agent session, on this machine or in a sandbox.
+description: Drain a queue of agent-ready tickets to a reviewed draft PR, running each ticket unattended in a fresh agent session, on this machine or in a sandbox.
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,7 @@ Drain a ticket queue to a draft PR, unattended.
 
 Every ticket gets a **fresh context** (a new agent session, one ticket) so the last ticket is implemented as sharply as the first. Between tickets the loop re-plans against live tracker state, so a ticket that lands, stalls, or gets relabelled mid-run changes what comes next.
 
-This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` has already published. The queue is the spec's open tickets, except those left to a human (`ready-for-human`) or dropped (`wontfix`); it drains when none is left, and only `ready-for-agent` tickets are dispatched.
+This skill runs a queue; it never fills one. Point it at a slug `to-tickets` has already published, with or without a parent spec. The queue is the slug's open tickets, except those left to a human (`ready-for-human`) or dropped (`wontfix`); it drains when none is left, and only `ready-for-agent` tickets are dispatched.
 
 ## Arguments
 
@@ -18,7 +18,7 @@ This skill runs a queue; it never fills one. Point it at a slug `/to-tickets` ha
 
 - `<slug>`: a `spec:<slug>` label on the issue tracker, or a `.scratch/<slug>/` directory. The loop detects which. A slug is lowercase letters, digits and single hyphens.
 - `[phase]`: run a single phase and stop, for inspection. Omit to run the whole loop.
-- `base=<branch>`: the branch the spec lands on. See **The shared branch**.
+- `base=<branch>`: the branch the work lands on, required when HEAD is detached. See **The shared branch**.
 - `runtime=`: where phase sessions run: `host` (this machine) or `sandbox` (the to-done image). See **Runtimes**.
 - `skills=`: the skills the run uses: a ref of the local skills repo, or `worktree` for uncommitted edits, which a dirty `skills/` requires.
 
@@ -36,12 +36,13 @@ Every phase session gets private config for `claude`, `git`, `gh` and `codex`, c
 
 ## Credentials
 
-`.to-done/secrets` in the target repo, and nowhere else. The loop reads no credentials from the environment, because an agent launching this skill cannot see the human's exported variables. Set it up once:
+`.to-done/secrets` in the repository's main worktree, and nowhere else: a launch from a linked worktree reads that one. The loop reads no credentials from the environment, because an agent launching this skill cannot see the human's exported variables. Set it up once:
 
 ```sh
-mkdir -p .to-done
-cp <skill-dir>/secrets.example .to-done/secrets
-chmod 600 .to-done/secrets
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+mkdir -p "$main/.to-done"
+cp <skill-dir>/secrets.example "$main/.to-done/secrets"
+chmod 600 "$main/.to-done/secrets"
 ```
 
 Fill in one value per group; the file explains each. Codex is the exception: the loop uses the host's own `codex login`, so that group stays empty unless you want metered billing with `CODEX_API_KEY`. It must stay gitignored, and `.to-done/.gitignore` is where that rule belongs, so it travels with the directory. Nothing is written into the image. The loop startup reports what each provider resolved to.
@@ -64,7 +65,7 @@ A run reaches only the providers `secrets` declares (Anthropic, github.com, Open
 
 By default `opus` implements and reviews, `sonnet` plans and composes. Claude Code resolves these aliases for your provider. Every phase runs at `medium` effort except the reviewer, which runs at `high` because it is the last gate before a human reads the PR. An effort outside the five levels stops the loop at startup. Startup logs each phase's configured model and effort in the console log's `Agents:` line.
 
-Anything in this table can also live in the target repo's `.to-done/config`, as `KEY=value` lines; a keyword argument beats the launching environment, which beats the file, which beats the default; startup's `Settings:` line names every value not at its default and where it came from. `config` is committed, so credentials never go there; they go in the gitignored `secrets` beside it.
+Anything in this table can also live in the target repo's `.to-done/config`, as `KEY=value` lines; a keyword argument beats the launching environment, which beats the file, which beats the default; startup's `Settings:` line names every value not at its default and where it came from. `config` is committed, so credentials never go there; they go in the main worktree's gitignored `.to-done/secrets`.
 
 ## 1. Preflight the repo
 
@@ -86,7 +87,7 @@ The first launch sets the base, `base=` or else the branch checked out; later ru
 
 For a `.scratch/<slug>/` queue, nothing needs committing by hand. The loop copies the queue onto the branch itself, so the agents can read a ticket and record closing it. That seed is the handover: **before it, the working copy is the queue; after it, the branch is**, which is what the implementers write to, and the local analogue of the GitHub remote.
 
-So a queue edited after the run starts is ignored, and the loop warns when it spots that. To change the queue mid-spec, commit to `agent/<slug>` and push it; to start the spec over, delete the branch locally and on origin, then relaunch. Do not check the branch out and leave it checked out. The loop moves the ref without touching a working tree, which would show as a phantom diff in yours.
+So a queue edited after the run starts is ignored, and the loop warns when it spots that. To change the queue mid-run, commit to `agent/<slug>` and push it; to start over, delete the branch locally and on origin, then relaunch. Do not check the branch out and leave it checked out. The loop moves the ref without touching a working tree, which would show as a phantom diff in yours.
 
 ## 2. Launch
 
@@ -106,7 +107,7 @@ fi
 
 Pass every argument the user gave, unchanged and in order, except `--force` (below). The directory is created before anything starts, so a launch that prints `could not create` started nothing: report it and stop.
 
-`setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session dies mid-ticket the moment that session ends. A new session detaches it from that. Nothing is then watching stdout, hence the redirect. `$run` is the run's directory: `console.log` is its narrative, whose first line names the directory and the driver's pid; `run.pid` holds that pid; the phase-session logs land under `logs/`. Report the directory. Stop a run with `kill <pid>`.
+`setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session dies mid-ticket the moment that session ends. A new session detaches it from that. Nothing is then watching stdout, hence the redirect. `$run` is the run's directory: `console.log` is its narrative, whose first line names the directory and the driver's pid; `status.json` is its state as data (§3); `run.pid` holds that pid; the phase-session logs land under `logs/`. Report the directory. Stop a run with `kill <pid>`.
 
 The loop checks its own launch and **refuses to start** when a ticket could not be read, when nothing is workable, when a `.scratch/<slug>/` directory shadows a live GitHub queue, when the base is ambiguous or `origin/<base>` lacks commits the local base has, or, for every phase but `plan`, when `agent/<slug>` differs from its remote branch. These are the mistakes no in-run guard catches, because they are about whether the loop was aimed at the right thing at all.
 
@@ -114,7 +115,7 @@ If it refuses, report the reason and stop. Do not pass `--force` on the user's b
 
 In the sandbox runtime it also refuses when the image is missing or was built from other Dockerfiles, naming `scripts/build-image.sh`. Run that from the target repo's root, let it finish, then retry.
 
-To inspect without launching, `... <slug> plan [base=<branch>]` prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, and writes nothing to the tracker or the branches.
+To inspect without launching, run `node <skill-dir>/scripts/loop.mts <slug> plan [base=<branch>]` in the foreground instead of the block above. It prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, writes nothing to the tracker or the branches, and leaves only a `status.json` in a run directory of its own.
 
 If your harness allows, watch `$run/console.log` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `is missing`, `Stopped early`, `Handed PR`) and the pid in `run.pid` ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
 
@@ -131,12 +132,19 @@ The PR's labels say which of the two it is, and the loop verifies both states ra
 | `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not approve. If it stopped early, unstick it and relaunch; do not review yet. Otherwise settle what the latest verdict names, then re-run the `review` phase |
 | `spec:<slug>` + `ready-for-human` | Drained, and the cross-check approved. Yours to look at |
 
-To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
+To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. For more work than a comment holds, publish another ticket with the slug's label and relaunch: the run keeps the branch and the PR, and builds only what is open. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
 
 It is assigned to the token owner whenever the loop can resolve that login. Repeat any "missing" line the loop prints, because a draft PR with no label looks exactly like one still being worked on.
 
 When a run leaves unfinished tickets, the PR's **Stuck work** section names each stuck ticket and its one remote branch `agent/<slug>.wip-<N>`, which holds that ticket's latest attempt. Every attempt's work stays in the local repo as `agent/<slug>.wip-<N>-<k>`, and work a review could not finish as `agent/<slug>.review-<k>`, named by the console line `kept the review's unfinished work as <slot>`. None of it is merged: take what is useful by hand.
 
-Report whether the queue drained, the PR, and, when it stopped early, the `Incomplete:` reason from the console. Take "drained" from the console's `Queue drained.` line, or the PR's labels when there is no console log, not the exit code: nothing holds the exit code of a detached run, and `needs-info` alone cannot tell a run that stopped early from a drained one whose review failed. The console is the record of the handoff: `Handed PR #<n> to ...` confirms the review handed the PR over, and `Stopped early. PR #<n> left at <the stalled label>.` confirms a partial handoff, each with any failure line printed before it. With neither line the handoff is not confirmed: report the console's last lines as they stand (an `Incomplete:` reason, a missing-requirement line, a failure), not a conclusion about the PR. Leave the PR in draft; promoting it to ready is the user's call.
+Read the outcome from `$run/status.json`, which the loop rewrites at every milestone and at exit:
 
-**Complete when:** the user has the PR the console names, or the console's last lines when it confirms no handoff, and, when the run stopped early, its `Incomplete:` reason.
+- `outcome`: `result` is `finished`, `stopped`, or `refused` (it ended before any phase session started), with `exitCode` and `reason`, the last line that explains a stop, a refusal, or a PR kept from a human.
+- `tickets`: `closed`, `remaining` (empty when the queue drained, `null` before the loop first read it), and `stuck`, each stuck ticket with its `agent/<slug>.wip-<N>` branch.
+- `pr`, and `handed`: true when the loop marked that PR ready for a human.
+- While it runs: `phase`, and `current`, the ticket and attempt in flight.
+
+Report whether the queue drained, the PR, whether it was handed over, and `outcome.reason` when it was not. A `status.json` with no `outcome` once the pid has ended means the driver was killed: report the console's last lines as they stand, not a conclusion about the PR. Leave the PR in draft; promoting it to ready is the user's call.
+
+**Complete when:** the user has the outcome, the PR, and the reason whenever the PR was not handed over.

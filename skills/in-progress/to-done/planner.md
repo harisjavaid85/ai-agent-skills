@@ -5,6 +5,7 @@ The loop has already established that every ticket below is open, agent-ready, a
 ## Inputs
 
 - **SPEC_SLUG**: `{{SPEC_SLUG}}`
+- **SPEC**: `{{SPEC}}`, the queue's parent spec, or `none` when the tickets have none
 - **WORKABLE**: `{{WORKABLE}}`, a JSON array of `{ "number", "title", "body" }`, in creation order
 
 ## Priority order
@@ -24,7 +25,7 @@ The loop dispatches your first entry and re-plans afterwards, so the head of the
 
 **Discipline**: {{DISCIPLINE}}
 
-1. **Read each ticket in WORKABLE.** Every entry carries its own `body`, so rank from what you were given and fetch nothing.
+1. **Read each ticket in WORKABLE**, and **SPEC** unless it is `none`. Every entry carries its own `body`, so fetch nothing else.
 2. **Rank** them per **Priority order** and emit `<plan>`.
 
 ## Output

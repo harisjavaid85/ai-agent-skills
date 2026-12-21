@@ -23,7 +23,9 @@ pass() {
 }
 
 # Stub gh: 'repo view' prints FAKE_GH_REPO, or FAKE_ORIGIN_REPO when given a
-# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS; 'auth
+# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS; the paged
+# issues endpoint for kind:spec prints FAKE_SPECS (one issue per line), and fails
+# when it is "-", and prints no issue otherwise; 'auth
 # token' and 'auth git-credential' present FAKE_TOKEN (default GH_TOKEN), and
 # fail when FAKE_TOKEN is "-". Every call is appended to STUB_LOG when set.
 mkdir -p "$TMP_ROOT/bin"
@@ -42,6 +44,8 @@ case "$1 ${2:-}" in
     case "$3" in *example.invalid*) echo "push repository lookup failed: $3" >&2; exit 1 ;; *fork.git) echo "me/fork"; exit 0 ;; esac
     if [ "$3" != "--json" ]; then echo "${FAKE_ORIGIN_REPO:-me/smoke}"; else echo "${FAKE_GH_REPO:-me/smoke}"; fi ;;
   "pr list") echo "${FAKE_PRS:-[]}" ;;
+  "api --paginate")
+    case "$3" in *kind%3Aspec*) [ "${FAKE_SPECS:-}" = "-" ] && { echo "spec lookup failed" >&2; exit 1; }; printf '%s' "${FAKE_SPECS:-}" ;; esac ;;
   *) echo "[]" ;;
 esac
 EOF
@@ -107,6 +111,15 @@ holds() {
   [[ "$(cat "$TMP_ROOT/output")" == *"$1"* ]] || fail "expected output to hold:
 $1"
 }
+# The last run's status.json has outcome.result $1 and a reason holding $2.
+status_is() {
+  local dir
+  dir="$(sed -n 's/^Run: \(.*\) (pid [0-9]*)$/\1/p' "$TMP_ROOT/output")"
+  node -e '
+    const s = JSON.parse(require("fs").readFileSync(process.argv[1] + "/status.json", "utf8"));
+    const ok = s.slug === "demo" && s.outcome?.result === process.argv[2] && s.outcome.reason.includes(process.argv[3]);
+    if (!ok) { console.error(JSON.stringify(s, null, 2)); process.exit(1); }' "$dir" "$1" "$2" || fail "status.json: expected $1"
+}
 # $1 = expected exit, $2 = a keyword argument or '-' for none, then grep -F patterns.
 launch() {
   local want="$1" arg="$2"
@@ -121,6 +134,7 @@ launch() {
 pr() { printf '[{"number":7,"baseRefName":"%s","isDraft":true,"headRefOid":"%s","headRepository":{"name":"smoke"},"headRepositoryOwner":{"login":"%s"},"labels":%s,"assignees":%s}]' "$1" "${PR_HEAD:-x}" "${2:-me}" "${PR_LABELS:-[]}" "${PR_ASSIGNEES:-[]}"; }
 
 launch 0 - "Base: main (" '"base": "main"'
+status_is finished ""
 pass "no base= takes the branch checked out at launch"
 
 grep -qE '^Run: .*/\.to-done/runs/demo-[0-9]{8}T[0-9]{6}Z-[0-9]+ \(pid [0-9]+\)$' "$TMP_ROOT/output" || fail "the first line names the run"
@@ -196,7 +210,8 @@ git -C "$target" commit -q --allow-empty -m unpublished
 git -C "$target" branch -q agent/demo HEAD
 git -C "$target" reset -q --hard origin/main
 refused "agent/demo has commits that were never published."
-pass "an unpublished agent branch with its own commits is refused"
+status_is refused "Refusing to start: agent/demo has commits that were never published."
+pass "an unpublished agent branch with its own commits is refused, and status.json says so"
 
 git -C "$target" push -q origin "main:refs/heads/agent/demo"
 refused "agent/demo has commits its remote lacks, left by an earlier run."
@@ -330,7 +345,18 @@ loop demo plan base=main base=dev
 expect 2 "$?" "base= given more than once"
 loop demo plan skills=
 expect 2 "$?" "skills= needs a value"
-pass "keyword errors"
+status_is refused "skills= needs a value"
+pass "keyword errors, each leaving status.json refused"
+
+TO_DONE_EFFORT_PLANNER=extreme launch 2 - 'TO_DONE_EFFORT_PLANNER or TO_DONE_EFFORT is "extreme"; expected one of: low, medium, high, xhigh, max.'
+status_is refused 'TO_DONE_EFFORT_PLANNER or TO_DONE_EFFORT is "extreme"'
+pass "an invalid effort is refused, and status.json says so"
+
+mkdir "$target/.to-done/config"
+launch 2 - "EISDIR"
+status_is refused "EISDIR"
+rmdir "$target/.to-done/config"
+pass "a .to-done/config that cannot be read is refused, and status.json names the error"
 
 xdg="$TMP_ROOT/xdg"
 mkdir -p "$xdg/git"
@@ -461,6 +487,17 @@ out="$(PRE_EXISTING=1 snippet plan skills=worktree 2>&1)"
 case "$out" in *"could not create"*) ;; *) fail "expected could not create, got: $out" ;; esac
 pass "the snippet starts nothing when its run directory exists"
 
+# With run=, the run directory is located without the slug: a malformed one is refused into status.json.
+mkdir -m 700 "$target/.to-done/runs/bad-slug"
+touch "$target/.to-done/runs/bad-slug/console.log"
+loop API plan skills=worktree run=.to-done/runs/bad-slug
+expect 2 "$?" "Refusing to start: API is not a spec slug"
+node -e '
+  const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+  if (s.outcome?.result !== "refused" || !s.outcome.reason.includes("API is not a spec slug")) { console.error(JSON.stringify(s, null, 2)); process.exit(1); }' \
+  "$target/.to-done/runs/bad-slug/status.json" || fail "status.json: expected refused for the slug"
+pass "run= with a malformed slug leaves status.json refused"
+
 mkdir -m 700 "$target/.to-done/runs/demo-x"
 touch "$target/.to-done/runs/demo-x/other"
 loop demo plan skills=worktree run=.to-done/runs/demo-x
@@ -502,6 +539,39 @@ for _ in $(seq 1 50); do grep -q ready "$TMP_ROOT/mute" && break; sleep 0.1; don
 launch 2 - "Refusing to start: another to-done run of demo is running in this repository; its pid could not be read."
 kill "$mute"
 pass "a lock holder that answers nothing is refused with the no-pid text"
+
+# Secrets are never committed, so a linked worktree reads the main worktree's.
+linked="$TMP_ROOT/linked"
+git -C "$target" worktree add -q --detach "$linked" origin/main
+cp -r "$target/docs" "$target/.scratch" "$linked/"
+(cd "$linked" && PATH="$TMP_ROOT/bin:$PATH" node "$LOOP" demo plan skills=worktree base=main) >"$TMP_ROOT/output" 2>&1
+grep -qF "not found. Copy the template" "$TMP_ROOT/output" && fail "the linked worktree looked for its own secrets"
+grep -qF "Agent env:" "$TMP_ROOT/output" || fail "the run did not get past reading its secrets"
+grep -qxF "Secrets: $target/.to-done/secrets" "$TMP_ROOT/output" || fail "the console does not name the main worktree's secrets"
+pass "a launch from a linked worktree with a detached HEAD and base= reads the main worktree's secrets"
+
+# The secrets are checked where they live: the main worktree's ignore rules and index, not the linked one's.
+linked_plan() { (cd "$linked" && PATH="$TMP_ROOT/bin:$PATH" node "$LOOP" demo plan skills=worktree base=main) >"$TMP_ROOT/output" 2>&1; }
+printf 'runs/\n' >"$target/.to-done/.gitignore"
+linked_plan
+expect 2 "$?" "$target/.to-done/secrets is not gitignored by this repo"
+printf 'runs/\nsecrets\n' >"$target/.to-done/.gitignore"
+git -C "$target" add -f .to-done/secrets
+linked_plan
+expect 2 "$?" "$target/.to-done/secrets is tracked; untrack it: git -C $target rm -r --cached .to-done/secrets"
+git -C "$target" rm -q --cached .to-done/secrets
+git -C "$target" worktree remove --force "$linked"
+pass "a linked-worktree launch checks the main worktree's secrets for ignore rules and tracking"
+
+# A GitHub queue's parent spec: more than one, or a failed lookup, refuses rather than reading as none.
+git -C "$target" update-ref -d refs/heads/agent/demo
+mv "$target/.scratch" "$TMP_ROOT/scratch.keep"
+FAKE_SPECS=$'{"number":3}\n{"number":4}' launch 2 - "Refusing to start: more than one open kind:spec issue carries spec:demo (#3, #4); close all but one."
+status_is refused "more than one open kind:spec issue"
+FAKE_SPECS=- launch 2 - "Refusing to start: could not look up the demo queue's parent spec:" "spec lookup failed"
+FAKE_SPECS='{"number":3}' launch 0 -
+mv "$TMP_ROOT/scratch.keep" "$target/.scratch"
+pass "a GitHub queue with two parent specs, or an unreadable one, is refused"
 
 # A shared branch whose queue cannot be read refuses, rather than reading as no queue.
 missing_tree=$(printf '040000 tree %s\t.scratch\n' 1111111111111111111111111111111111111111 | git -C "$target" mktree --missing)

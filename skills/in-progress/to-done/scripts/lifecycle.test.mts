@@ -32,7 +32,7 @@ type State = {
   waited: number;
 };
 
-function fake(over: Partial<State> = {}, launchPr?: number) {
+function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) => void) {
   const s: State = {
     prs: [],
     comments: [],
@@ -105,7 +105,7 @@ function fake(over: Partial<State> = {}, launchPr?: number) {
       return s.remaining;
     },
   };
-  return { s, lc: new Lifecycle(host, cfg, launchPr) };
+  return { s, lc: new Lifecycle(host, cfg, launchPr, onPr) };
 }
 
 const pr = (over: Partial<Pr> = {}): Pr => ({
@@ -170,6 +170,14 @@ test("adopting a new PR applies spec label, stalled label and assignee, creating
   assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
   assert.deepEqual(s.prs[0]!.assignees, ["owner"]);
   assert.equal(lc.pr, 7);
+});
+
+test("every PR the run comes to work on is reported once: found at launch, adopted, or tracked", () => {
+  const known: number[] = [];
+  fake({ prs: [pr()] }, 7, (n) => known.push(n)).lc.publish();
+  fake({ prs: [pr()] }, undefined, (n) => known.push(n)).lc.adopt("owner");
+  fake({ prs: [pr()] }, undefined, (n) => known.push(n)).lc.track();
+  assert.deepEqual(known, [7, 7, 7]);
 });
 
 test("adopting with no resolvable assignee skips the assignment", () => {
@@ -252,12 +260,13 @@ test("repair writes nothing when the PR is complete or absent", () => {
 
 // Invariant 5: every push goes through publish.
 
-test("publish pushes without a PR while none exists, every time", () => {
+test("publish pushes without a PR while none exists, every time, and never waits for one", () => {
   const { lc, s } = fake({ local: "c2" });
   lc.publish();
   s.local = "c3";
   lc.publish();
   assert.deepEqual(writes(s), ["push", "push"]);
+  assert.equal(s.waited, 0);
 });
 
 test("publish stalls a ready PR before pushing", () => {
@@ -457,6 +466,31 @@ test("a stall GitHub shows late still stalls", () => {
   const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], lag: 2 });
   lc.beginReview(7);
   assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && s.waited > 0);
+});
+
+test("a PR GitHub lists late after the composer opens it is adopted, at the pushed tip", () => {
+  const { lc, s } = fake({ local: "c2" });
+  lc.publish();
+  s.prs = [pr({ headRefOid: "c2", labels: [], assignees: [] })];
+  s.stale = { prs: [], reads: 3 };
+  assert.equal(lc.adopt("owner"), undefined);
+  assert.ok(s.waited > 0 && s.waited < SETTLE_MS, String(s.waited));
+  assert.equal(lc.pr, 7);
+});
+
+test("adopting a PR that never shows reports none once SETTLE_MS has passed", () => {
+  const { lc, s } = fake();
+  lc.publish();
+  assert.match(lc.adopt("owner")!, /no open pull request/);
+  assert.ok(s.waited >= SETTLE_MS, String(s.waited));
+});
+
+test("adopting a PR on another base refuses at once, without waiting for the pushed tip", () => {
+  const { lc, s } = fake({ local: "c2" });
+  lc.publish();
+  s.prs = [pr({ baseRefName: "main", headRefOid: "c1" })];
+  assert.match(lc.adopt("owner")!, /targets main, not dev/);
+  assert.equal(s.waited, 0);
 });
 
 test("reads wait only for the loop's own writes", () => {

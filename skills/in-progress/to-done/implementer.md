@@ -4,6 +4,7 @@ You are the implementer for ticket `{{TICKET}}` of spec `{{SPEC_SLUG}}`. Take it
 
 - **TICKET**: `{{TICKET}}`, on `github` the issue number; on `local` the `NN` prefix of its `NN-*.md` file under `.scratch/{{SPEC_SLUG}}/issues/`
 - **TRACKER**: `{{TRACKER}}`, either `github` or `local`
+- **SPEC**: `{{SPEC}}`, the queue's parent spec, or `none` when the tickets have none
 - **BRANCH** (already checked out): `{{BRANCH}}`, this ticket's own branch, cut from the shared branch
 - **Actual label strings** for the canonical roles `ready-for-agent` and `needs-info`, resolved from `docs/agents/triage-labels.md` before any tracker call.
 
@@ -15,7 +16,7 @@ This run ends when your turn ends, and nothing resumes you when a command finish
 
 **Discipline**: {{DISCIPLINE}}
 
-1. **Call the Skill tool with "implement"** on ticket `{{TICKET}}`: on `github` the issue number, on `local` the path of its `NN-*.md` file under `.scratch/{{SPEC_SLUG}}/issues/`, naming `.scratch/{{SPEC_SLUG}}/spec.md` as its parent spec. It reads the ticket, its comments, and its parent spec, and owns the baseline, the red-green slices, verification, and one code-review pass with dispositions. If its report comes back `BLOCKED`, go to **Bail out**.
+1. **Call the Skill tool with "implement"** on ticket `{{TICKET}}`: on `github` the issue number, on `local` the path of its `NN-*.md` file under `.scratch/{{SPEC_SLUG}}/issues/`, naming **SPEC** as its parent spec unless it is `none`. It reads the ticket, its comments, and its parent spec, and owns the baseline, the red-green slices, verification, and one code-review pass with dispositions. If its report comes back `BLOCKED`, go to **Bail out**.
 2. **Record the change** when it is user-facing: the changelog or changeset entry and any docs the repository's agent guide calls for. Skip when the repository declares no such convention.
 3. **Call the Skill tool with "commit" in auto mode.** Fix what a failing hook reports; never bypass one. Uncommitted work does not survive this run.
 4. **Close the ticket.** On `github`, remove the actual `ready-for-agent` label, post the close comment, then `gh issue close {{TICKET}}`. On `local`, set the ticket file's `Status:` line to `closed`, append the same note under its `## Comments` heading (adding that heading at the end of the file when it has none), then commit again the same way so the closed ticket file lands on the branch the loop reads.

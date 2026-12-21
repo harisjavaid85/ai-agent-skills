@@ -30,4 +30,5 @@ else if (a.startsWith("pr edit") && pr) {
   fs.writeFileSync(prFile, JSON.stringify(pr));
 } else if (a.startsWith("label list")) console.log(["needs-info", "ready-for-human", "spec:demo"].join("\n"));
 else if (a.startsWith("label create")) {}
+else if (a.startsWith("api --paginate")) {} // no issue carries the slug's label
 else console.log("[]");

@@ -5,6 +5,7 @@ You are the PR composer for spec `{{SPEC_SLUG}}`. Open or refresh the draft pull
 - **BRANCH**: `{{BRANCH}}`
 - **BASE**: `{{BASE}}`, the branch the PR targets
 - **SPEC_SLUG**: `{{SPEC_SLUG}}`
+- **SPEC**: `{{SPEC}}`, the queue's parent spec, or `none` when the tickets have none
 - **TRACKER**: `{{TRACKER}}`, either `github` or `local`
 - **MODE**: `{{MODE}}`, `complete` when the queue drained, `partial` when the loop stopped early
 - **INCOMPLETE_REASON**: `{{INCOMPLETE_REASON}}`, empty in `complete` mode
@@ -16,8 +17,8 @@ You are the PR composer for spec `{{SPEC_SLUG}}`. Open or refresh the draft pull
 
 **Discipline**: {{DISCIPLINE}}
 
-1. **Compose the caller extra block** below whenever the loop stopped early (`partial` mode) or there is stuck work (**WIP_BRANCHES** is non-empty). In `complete` mode with no stuck work, pass no block: `/open-pr`'s own enrichment already reports the spec and every closed ticket, and there is nothing unfinished to describe.
-2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft base={{BASE}}`, passing the block as the caller extra block when there is one. It owns the push, existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop.
+1. **Compose the caller extra block** below whenever the loop stopped early (`partial` mode) or there is stuck work (**WIP_BRANCHES** is non-empty). In `complete` mode with no stuck work, pass no block: `open-pr`'s own enrichment already reports **SPEC** (no spec section when `none`) and every closed ticket, and there is nothing unfinished to describe.
+2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft base={{BASE}} tracker={{TRACKER}} spec={{SPEC}}`, passing the block as the caller extra block when there is one. It owns the push, existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop.
 3. Report the PR number and URL it returns.
 
 Leave the PR's labels and assignee to the loop. The PR stays a draft.

@@ -130,24 +130,31 @@ export function adoptRun(runs: string, dir: string): void {
 }
 
 /**
- * The exact paths the loop and sandcastle write inside the target repo must be
- * ignored by the repo's own rules (its .gitignore files and .git/info/exclude),
- * and none of it tracked. Sandcastle writes only its worktrees there. Returns
- * the refusal items.
+ * The exact paths the loop and sandcastle write inside the repo must be ignored
+ * by the repo's own rules (its .gitignore files and .git/info/exclude), and
+ * none of it tracked, each in the worktree that holds it: the secrets in the
+ * main worktree, the launch's own paths in the launching one. Sandcastle writes
+ * only its worktrees there. Returns the refusal items.
  */
-export function checkIgnored(target: string, runDir: string): string[] {
+export function checkIgnored(target: string, runDir: string, secrets: Secrets): string[] {
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const items: string[] = [];
-  const rel = path.relative(target, runDir);
-  for (const p of [".to-done/secrets", `${rel}/`, ".sandcastle/worktrees/"]) {
-    const ignored = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-q", p], { cwd: target, env });
+  const paths = [
+    { worktree: secrets.worktree, ignored: SECRETS_PATH, tracked: SECRETS_PATH },
+    { worktree: target, ignored: `${path.relative(target, runDir)}/`, tracked: ".to-done/runs" },
+    { worktree: target, ignored: ".sandcastle/worktrees/", tracked: ".sandcastle/worktrees" },
+  ];
+  const named = (worktree: string, p: string) => (worktree === target ? p : path.join(worktree, p));
+  for (const { worktree, ignored: p } of paths) {
+    const ignored = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-q", p], { cwd: worktree, env });
     if (ignored.status !== 0) {
-      items.push(`${p} is not gitignored by this repo; .to-done/.gitignore needs runs/ and secrets, and the root .gitignore needs .sandcastle/ (or .sandcastle/.gitignore needs worktrees/)`);
+      items.push(`${named(worktree, p)} is not gitignored by this repo; .to-done/.gitignore needs runs/ and secrets, and the root .gitignore needs .sandcastle/ (or .sandcastle/.gitignore needs worktrees/)`);
     }
   }
-  for (const p of [".to-done/runs", ".to-done/secrets", ".sandcastle/worktrees"]) {
-    const tracked = gitIn(target, ["ls-files", "--", p], { env });
-    if (tracked) items.push(`${p} is tracked; untrack it: git rm -r --cached ${p}`);
+  for (const { worktree, tracked: p } of paths) {
+    const tracked = gitIn(worktree, ["ls-files", "--", p], { env });
+    const git = worktree === target ? "git" : `git -C ${word(worktree)}`;
+    if (tracked) items.push(`${named(worktree, p)} is tracked; untrack it: ${git} rm -r --cached ${p}`);
   }
   return items;
 }
@@ -155,6 +162,20 @@ export function checkIgnored(target: string, runDir: string): string[] {
 // ---------------------------------------------------------------------------
 // The driver lock: one driver per spec of a repository.
 // ---------------------------------------------------------------------------
+
+/** The repository's main worktree (a bare repository's own directory): the one home of per-repository files that are never committed. */
+export const mainWorktreeOf = (target: string): string =>
+  gitIn(target, ["worktree", "list", "--porcelain"]).split("\n")[0]!.replace(/^worktree /, "");
+
+const SECRETS_PATH = ".to-done/secrets";
+/** The run's credentials file and the worktree that holds it. */
+export type Secrets = { worktree: string; file: string };
+
+/** Resolved once per run: the main worktree's `.to-done/secrets`, whichever worktree launches. */
+export function secretsOf(target: string): Secrets {
+  const worktree = mainWorktreeOf(target);
+  return { worktree, file: path.join(worktree, SECRETS_PATH) };
+}
 
 /** commonDir: the real path of the repository's `git rev-parse --git-common-dir`. */
 export type Spec = { commonDir: string; slug: string };

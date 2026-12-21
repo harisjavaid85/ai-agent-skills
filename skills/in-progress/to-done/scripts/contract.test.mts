@@ -334,6 +334,9 @@ async function heldDriver(f: ReturnType<typeof driverFixture>, ...args: string[]
 
 const driver = (f: ReturnType<typeof driverFixture>, ...args: string[]) =>
   spawnSync("node", [LOOP, "demo", ...args, "skills=worktree"], { cwd: f.target, env: f.env, encoding: "utf8", timeout: 180_000 });
+/** The run's status.json, from the directory its first console line names. */
+const statusOf = (r: { stderr: string }) =>
+  JSON.parse(readFileSync(path.join(r.stderr.match(/^Run: (.*) \(pid \d+\)$/m)![1]!, "status.json"), "utf8"));
 const script = (f: { stub: string }, role: string, body: string) => writeFileSync(path.join(f.stub, role + ".sh"), body);
 
 /** An implementer that closes its ticket on the ticket branch. */
@@ -439,6 +442,18 @@ if (process.env.CONTRACT_CASE) {
     const before = readFileSync(path.join(f.stub, "before"), "utf8").trim();
     assert.equal(G(f.root + "/origin.git", "rev-parse", "agent/demo"), before, "agent/demo is pushed only as it was before the planner");
     composed(f, /planner hit a systemic fault/);
+  });
+
+  test("a standalone phase stopped by a systemic fault records its reason in status.json", () => {
+    const f = driverFixture();
+    script(f, "planner", "hooks; init default; sleep 2; done_");
+    G(f.target, "push", "-q", "origin", "main:refs/heads/agent/demo");
+    G(f.target, "fetch", "-q", "origin", "agent/demo:agent/demo");
+    const r = driver(f, "plan");
+    assert.equal(r.status, 1, r.stderr);
+    const status = statusOf(r);
+    assert.equal(status.outcome.result, "stopped");
+    assert.match(status.outcome.reason, /^Incomplete: planner hit a systemic fault: the planner session started in permission mode default/);
   });
 
   test("an implementer reporting another mode: its work is saved, nothing lands, exit 1", () => {
@@ -594,10 +609,15 @@ if (process.env.CONTRACT_CASE) {
     const f = reviewFixture("hooks; init; transcript; " + fix(1) + fix(2) + "kept=$(git rev-parse HEAD); echo 3 > fix3.txt; " + VERDICT + "; " + outcome("$kept"));
     const r = driver(f, "review");
     assert.equal(r.status, 2, r.stderr);
+    const status = statusOf(r);
+    assert.equal(status.outcome.result, "stopped");
+    assert.match(status.outcome.reason, /PR #7 is missing a finished review attempt/);
+    assert.equal(status.handed, false);
     const origin = f.root + "/origin.git";
     assert.equal(G(origin, "log", "-1", "--format=%s", "agent/demo"), "fix2");
     assert.equal(G(f.target, "show", "agent/demo.review-1:fix3.txt"), "3");
     assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.review-1"), "Save unfinished review work for PR #7", "a snapshot commit");
+    assert.match(r.stderr, /review kept [0-9a-f]{7,} on agent\/demo\n/);
     assert.match(r.stderr, /kept the review's unfinished work as agent\/demo\.review-1/);
     assert.match(r.stderr, /a finished review attempt \(a fix was blocked; its work is saved as agent\/demo\.review-1\)/);
     const labels = JSON.parse(readFileSync(path.join(f.stub, "pr.json"), "utf8")).labels;
@@ -625,6 +645,7 @@ if (process.env.CONTRACT_CASE) {
       assert.equal(G(f.target, "rev-parse", "agent/demo"), f.start, r.stderr);
       assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.review-1"), "fix1");
       assert.match(r.stderr, /it reported no valid outcome/);
+      assert.doesNotMatch(r.stderr, /review kept/);
     });
   }
 
@@ -641,6 +662,7 @@ if (process.env.CONTRACT_CASE) {
     const r = driver(f, "review");
     assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo"), "fix1", r.stderr);
     assert.doesNotMatch(r.stderr, /it reported no valid outcome/);
+    assert.ok(r.stderr.includes("review kept " + G(f.target, "rev-parse", "--short", "agent/demo") + " on agent/demo"), r.stderr);
   });
 
   test("an outcome the retry corrects, with no completion signal, lands and hands over", () => {
@@ -650,6 +672,8 @@ if (process.env.CONTRACT_CASE) {
     assert.equal(r.status, 0, r.stderr);
     assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo"), "fix1");
     assert.match(r.stderr, /Handed PR #7 to @me\./);
+    const status = statusOf(r);
+    assert.deepEqual([status.outcome.result, status.handed, status.pr, status.phase], ["finished", true, 7, "pr-reviewer"]);
   });
 
   test("a clean review with no fixes lands nothing and hands over", () => {

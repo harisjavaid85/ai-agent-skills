@@ -44,6 +44,7 @@ test("commitOf refuses a name whose meaning depends on where or when it is read,
     ["an ambiguous prefix", shared],
     ["a prefix shorter than git allows", ids[0].slice(0, 3)],
     ["an id naming no object", "1".repeat(ids[0].length)],
+    ["a full id with a digit more", ids[0] + "0"],
     ["a tree id", gitIn(dir, ["rev-parse", "c0^{tree}"])],
   ] as const) {
     assert.equal(commitOf(dir, id), undefined, label);

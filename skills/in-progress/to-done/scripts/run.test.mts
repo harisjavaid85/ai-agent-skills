@@ -16,6 +16,7 @@ import {
   rerunCommand,
   resolveSettings,
   runDirFor,
+  secretsOf,
   settingsLine,
   specOf,
   takeLock,
@@ -97,7 +98,7 @@ test("checkIgnored: the repo's own rules pass, global ones and partial ones do n
   mkdirSync(path.join(r, ".to-done"));
   writeFileSync(path.join(r, ".to-done/.gitignore"), "runs/\nsecrets\n");
   writeFileSync(path.join(r, ".gitignore"), ".sandcastle/\n");
-  assert.deepEqual(checkIgnored(r, run), []);
+  assert.deepEqual(checkIgnored(r, run, secretsOf(r)), []);
 
   const xdg = tmp("to-done-xdg-");
   mkdirSync(path.join(xdg, "git"));
@@ -106,7 +107,7 @@ test("checkIgnored: the repo's own rules pass, global ones and partial ones do n
   const saved = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = xdg;
   try {
-    assert.deepEqual(checkIgnored(r, run), [
+    assert.deepEqual(checkIgnored(r, run, secretsOf(r)), [
       ".to-done/runs/demo-19700101T000000Z-1/ is not gitignored by this repo; .to-done/.gitignore needs runs/ and secrets, and the root .gitignore needs .sandcastle/ (or .sandcastle/.gitignore needs worktrees/)",
     ]);
   } finally {
@@ -117,17 +118,17 @@ test("checkIgnored: the repo's own rules pass, global ones and partial ones do n
   const globalIgnore = path.join(tmp("to-done-gi-"), "ignore");
   writeFileSync(globalIgnore, "runs/\n");
   G(r, "config", "core.excludesFile", globalIgnore);
-  assert.equal(checkIgnored(r, run).length, 1, "a repo-local core.excludesFile is not the repo's rule either");
+  assert.equal(checkIgnored(r, run, secretsOf(r)).length, 1, "a repo-local core.excludesFile is not the repo's rule either");
   G(r, "config", "--unset", "core.excludesFile");
 
   writeFileSync(path.join(r, ".to-done/.gitignore"), "secrets\nruns/*/console.log\n");
-  assert.equal(checkIgnored(r, run).length, 1, "a rule for console.log alone leaves the directory unignored");
+  assert.equal(checkIgnored(r, run, secretsOf(r)).length, 1, "a rule for console.log alone leaves the directory unignored");
 
   writeFileSync(path.join(r, ".to-done/.gitignore"), "runs/\nsecrets\n");
   mkdirSync(path.join(r, ".to-done/runs/old"), { recursive: true });
   writeFileSync(path.join(r, ".to-done/runs/old/x"), "x\n");
   G(r, "add", "-f", ".to-done/runs/old/x");
-  assert.deepEqual(checkIgnored(r, run), [".to-done/runs is tracked; untrack it: git rm -r --cached .to-done/runs"]);
+  assert.deepEqual(checkIgnored(r, run, secretsOf(r)), [".to-done/runs is tracked; untrack it: git rm -r --cached .to-done/runs"]);
 });
 
 test("checkIgnored: a repo that tracks its own .sandcastle/ config passes when the worktrees are ignored", () => {
@@ -140,7 +141,7 @@ test("checkIgnored: a repo that tracks its own .sandcastle/ config passes when t
   writeFileSync(path.join(r, ".sandcastle/main.mts"), "\n");
   G(r, "add", "-A");
   G(r, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "-m", "own sandcastle config");
-  assert.deepEqual(checkIgnored(r, run), []);
+  assert.deepEqual(checkIgnored(r, run, secretsOf(r)), []);
 });
 
 test("rerunCommand carries keyword and environment values, not config ones, and quotes", () => {

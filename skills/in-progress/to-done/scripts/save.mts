@@ -201,17 +201,17 @@ export function stuckTickets(
 
 /**
  * Force-pushes each stuck ticket's highest slot to the unnumbered
- * `<shared>.wip-<ticket>` (safe: the numbered slots stay local). Returns the
- * remote names for the PR. A failed push throws, so the PR never lists fewer
+ * `<shared>.wip-<ticket>` (safe: the numbered slots stay local). Returns what
+ * it published. A failed push throws, so the PR never lists fewer
  * stuck tickets than there are; rerunning is safe.
  */
 export function publishStuckBranches(
   shared: string,
   isClosed: (ticket: number) => boolean,
-): string[] {
+): StuckBranch[] {
   const stuck = stuckTickets(shared, isClosed);
   for (const { slot, remote } of stuck) {
     git(`push --force origin refs/heads/${slot}:refs/heads/${remote}`);
   }
-  return stuck.map((s) => s.remote);
+  return stuck;
 }

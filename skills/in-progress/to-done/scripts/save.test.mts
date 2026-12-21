@@ -199,7 +199,7 @@ test("publishStuckBranches publishes one unnumbered remote per open ticket", () 
 
   const published = publishStuckBranches(SHARED, (t) => t === 12);
 
-  assert.deepEqual(published, [`${SHARED}.wip-7`], "returns the unnumbered remote, ticket 12 skipped");
+  assert.deepEqual(published.map((s) => s.remote), [`${SHARED}.wip-7`], "returns the unnumbered remote, ticket 12 skipped");
   assert.equal(G(origin, `rev-parse ${SHARED}.wip-7`), seven2, "origin holds the highest slot's commit");
   assert.throws(() => G(origin, `rev-parse ${SHARED}.wip-7-2`), "the numbered slot is not pushed");
   assert.throws(() => G(origin, `rev-parse ${SHARED}.wip-12`), "the closed ticket is not pushed");

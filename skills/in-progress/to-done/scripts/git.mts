@@ -4,6 +4,7 @@ export const sh = (command: string): string =>
   execSync(command, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 1 << 30,
   }).trim();
 
 /** Like `sh`, but pipes `input` to stdin (for a free-text `git commit -F -`). */
@@ -21,12 +22,15 @@ export const gitIn = (dir: string, args: string[], opts: { env?: NodeJS.ProcessE
 /**
  * The full id of the one commit that `id` names, given as a full or abbreviated
  * hex object id; undefined otherwise. A hex id means the same object from every
- * worktree and at any time, unlike HEAD or a branch name.
+ * worktree and at any time, unlike HEAD or a branch name. The id is a prefix of
+ * the full one, no longer than the repository's object format allows: git
+ * disambiguates an overlong id by its prefix alone.
  */
 export const commitOf = (dir: string, id: string): string | undefined => {
-  if (!/^[0-9a-f]{4,64}$/.test(id)) return undefined;
+  const length = gitIn(dir, ["rev-parse", "--show-object-format"]) === "sha256" ? 64 : 40;
+  if (!new RegExp(`^[0-9a-f]{4,${length}}$`).test(id)) return undefined;
   const matches = gitIn(dir, ["rev-parse", "--disambiguate=" + id]).split("\n").filter(Boolean);
-  if (matches.length !== 1) return undefined;
+  if (matches.length !== 1 || !matches[0].startsWith(id)) return undefined;
   return gitIn(dir, ["cat-file", "-t", matches[0]]) === "commit" ? matches[0] : undefined;
 };
 
