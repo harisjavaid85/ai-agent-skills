@@ -26,7 +26,7 @@ Existing patterns and compatibility resolve ordinary ambiguity without reopening
 
 The work source decides **what** gets delivered: its outcome, its acceptance criteria, and every **contract**, meaning anything outside the ticket depends on it (a public interface, a schema, a name other tickets use). Everything else a ticket names, such as which file a helper lives in, is a **route**, and a route yields to the repo's standards unless the ticket gives a reason for it. A ticket that contradicts an ADR or the glossary loses to the record and the conflict is listed for you.
 
-The glossary and ADRs are **records**: the code conforms to them. When a ticket files a record from its spec, `implement` copies the spec's text word for word, so the decision is written by the session that made it, not reconstructed from the diff.
+The glossary and ADRs are **records**: the code conforms to them. When a work item files a record, `implement` copies the entry's text word for word: from the work item itself when the entry is written out there (a plan doc, an agent brief, a ticket with no parent spec), or from the parent spec when the ticket names it by number. The decision is written by the session that made it, not reconstructed from the diff. An entry that amends or removes a record names the commit it was written against; if the record has changed since, `implement` ends `BLOCKED` for your decision rather than overwrite the other change.
 
 ## One review, clean handoff
 
@@ -56,7 +56,7 @@ The placement was a **route**, and the repo's standards won. The report lists it
 - One Standards + Spec review is remediated before final verification.
 - The terminal reports `COMPLETE`, or `BLOCKED` with its kind and a concrete reason.
 - Every call it made without you is in the report: a route it set aside under **Declined**, anything you might decide differently under **Needs your decision** with what the code does now, why, and your options.
-- An ADR or glossary entry it files reads exactly as the spec wrote it.
+- An ADR or glossary entry it files reads exactly as its Records entry wrote it.
 - The completed working tree remains uncommitted.
 
 ## Where it fits

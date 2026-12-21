@@ -12,7 +12,7 @@ Reach for it once per repo, before the issue-lifecycle skills. [to-spec](https:/
 
 ## What it writes
 
-Everything lands in reviewable files, not hidden state: the agent guide gains operating-mode and verify sections, and `docs/agents/` gains the config the skills consume at runtime. The agent guide tells agents that the glossary and ADRs are **records** the code conforms to, never edited to match it, and that every other written fact describes the code and is fixed when the code changes. All of it is yours to edit afterwards; re-running the skill updates in place rather than clobbering.
+Everything lands in reviewable files, not hidden state: the agent guide gains operating-mode and verify sections, `docs/agents/` gains the config the skills consume at runtime, and Claude Code's settings point `plansDirectory` at `.plans/` for plan docs unless the repo already sets its own, which it keeps. The agent guide tells agents that the glossary and ADRs are **records** the code conforms to, never edited to match it, and that every other written fact describes the code and is fixed when the code changes. All of it is yours to edit afterwards; re-running the skill updates in place rather than clobbering.
 
 ## Common questions
 

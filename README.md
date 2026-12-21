@@ -207,7 +207,7 @@ Skills I use daily for code work.
 **User-invoked**
 
 - **[ask-author](./skills/engineering/ask-author/SKILL.md)**: Ask which skill or flow fits your situation. A router over the user-invoked skills in this repo.
-- **[grill-with-context](./skills/engineering/grill-with-context/SKILL.md)**: Grilling session that also builds your project's domain model, sharpening terminology and updating `GLOSSARY.md` and ADRs inline.
+- **[grill-with-context](./skills/engineering/grill-with-context/SKILL.md)**: Grilling session that also builds your project's domain model, keeping its decisions and glossary and ADR changes in a resumable plan doc.
 - **[bootstrap-glossary](./skills/engineering/bootstrap-glossary/SKILL.md)**: Create or refresh the repo's domain-language glossary and glossary map in a single batched pass; the audit counterpart to `/domain-modeling`'s inline mode.
 - **[triage](./skills/engineering/triage/SKILL.md)**: Move issues through a state machine of triage roles.
 - **[improve-codebase-architecture](./skills/engineering/improve-codebase-architecture/SKILL.md)**: Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.
@@ -225,7 +225,7 @@ Skills I use daily for code work.
 - **[research](./skills/engineering/research/SKILL.md)**: Investigate a question against high-trust primary sources and capture the findings as a cited Markdown file in the repo, run as a background agent.
 - **[tdd](./skills/engineering/tdd/SKILL.md)**: Test-driven development with a red-green-refactor loop. Builds features or fixes bugs one vertical slice at a time.
 - **[implement](./skills/engineering/implement/SKILL.md)**: Build one explicit issue, plan, or settled conversation autonomously through `/tdd` and one remediated `/code-review`, leaving the result uncommitted.
-- **[domain-modeling](./skills/engineering/domain-modeling/SKILL.md)**: Actively build and sharpen a project's domain model: challenge terms against the glossary, stress-test with edge-case scenarios, and update `GLOSSARY.md` and ADRs inline.
+- **[domain-modeling](./skills/engineering/domain-modeling/SKILL.md)**: Actively build and sharpen a project's domain model: challenge terms against the glossary, stress-test with edge-case scenarios, and record glossary and ADR changes as they settle.
 - **[codebase-design](./skills/engineering/codebase-design/SKILL.md)**: Shared discipline and vocabulary for designing deep modules: a lot of behaviour behind a small interface, placed at a clean seam, testable through that interface.
 - **[writing-findings](./skills/engineering/writing-findings/SKILL.md)**: One format for the findings in any report, grouped by what you must do, each titled as the problem, with its source and the call made on it.
 - **[code-review](./skills/engineering/code-review/SKILL.md)**: Two-axis review of the complete working-tree change set since a fixed point: **Standards** (does each changed file follow the repo's documented standard for its kind, plus a Fowler smell baseline for code?) and **Spec** (does it faithfully implement the originating issue/spec?), run as parallel sub-agents so neither pollutes the other.

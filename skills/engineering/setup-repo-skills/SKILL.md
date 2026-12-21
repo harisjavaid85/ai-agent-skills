@@ -37,7 +37,7 @@ Summarise what's present and what's missing before changing anything.
 
 ## 2. Structural scaffolding
 
-Agent working directories live at the repo root, at the same paths whatever harness is running: `.plans/` for plan and design docs, `.handoffs/` for handoff documents, `.overviews/` for saved source overviews. Don't create them; the skill that writes one creates it.
+Agent working directories live at the repo root, at the same paths whatever harness is running: `.plans/` for plan and design docs, `.handoffs/` for handoff documents, `.overviews/` for saved source overviews. Don't create them; the skill that writes one creates it. A repo's existing `plansDirectory` stands in for `.plans/` everywhere below.
 
 ### `.gitignore`
 
@@ -64,7 +64,7 @@ This allowlist keeps `.claude/settings.json` and `.claude/skills/**` trackable w
 
 ### Claude Code settings
 
-For Claude Code only, `.claude/settings.json` is checked in. Write it if it does not exist. If it already exists, merge the following settings into it: preserve unrelated keys, preserve user-added permission entries, and dedupe `permissions.allow` values.
+For Claude Code only, `.claude/settings.json` is checked in. Write it if it does not exist. If it already exists, merge the following settings into it: preserve unrelated keys, an existing `plansDirectory`, and user-added permission entries, and dedupe `permissions.allow` values.
 
 ```json
 {

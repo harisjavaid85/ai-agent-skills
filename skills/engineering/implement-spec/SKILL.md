@@ -28,8 +28,11 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 4. Use a fresh **implementer subagent** for each ticket, each in its own worktree on its own branch. Each implementer subagent:
    - confirms its worktree is based on the integration branch before starting, and resets onto it if not;
-   - calls the Skill tool with `tdd` to build the ticket;
-   - merges the integration branch tip into its own branch before reporting done
+   - calls the Skill tool with `implement` to build the ticket;
+   - on `COMPLETE`, commits the result and merges the integration branch tip into its own branch before reporting done;
+   - on `BLOCKED`, commits nothing and reports the blocker.
+
+   A `BLOCKED` report ends the run: start no more implementers, merge the ones still running as they report done, then report the blocker and the integration branch.
 
 5. Once an **implementer subagent** completes, merge its work to the integration branch with a **merger subagent**.
 

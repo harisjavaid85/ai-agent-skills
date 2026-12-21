@@ -1,6 +1,6 @@
 ---
 name: to-tickets
-description: Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blocking edges, published to the configured tracker (edges as text in one file per ticket locally, or native blocking links on a real tracker). An optional lifecycle slug groups the tickets under their parent spec.
+description: Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blocking edges, published to the configured tracker (edges as text in one file per ticket locally, or native blocking links on a real tracker). An optional lifecycle slug groups the tickets into one queue, under their parent spec when one exists.
 disable-model-invocation: true
 ---
 
@@ -14,10 +14,10 @@ The issue tracker and triage label vocabulary should have been provided to you. 
 
 Invoke as `/to-tickets [source] [slug=<slug>]`.
 
-- No arguments: use the current conversation.
-- An issue number, URL, or path: use that artifact as the source.
-- One bare kebab-case token: when the tracker config defines **Spec lifecycle operations**, treat it as a lifecycle slug and resolve its parent spec; otherwise treat it as a source path or reference.
-- A source plus `slug=<slug>`: use the explicit source and group the published tickets under that lifecycle slug.
+- No source: use the current conversation.
+- An issue number, URL, or path (a spec, or a plan doc): use that artifact as the source.
+- One bare kebab-case token: when the tracker config defines **Spec lifecycle operations**, treat it as a lifecycle slug; otherwise treat it as a source path or reference.
+- `slug=<slug>`, with or without a source: group the published tickets under that lifecycle slug.
 
 Lifecycle slugs are optional and affect only trackers whose config defines **Spec lifecycle operations**.
 
@@ -25,13 +25,11 @@ Lifecycle slugs are optional and affect only trackers whose config defines **Spe
 
 ### 1. Gather context
 
-Work from whatever is already in the conversation context. If the user passes a reference (a spec path, an issue number or URL) as an argument, fetch it and read its full body and comments.
+Resolve the slug, then the source, using the commands in the tracker config's **Spec lifecycle operations** where it defines them:
 
-For a lifecycle slug, use the commands in the tracker config's **Spec lifecycle operations**:
-
-1. A bare slug resolves the open parent spec carrying it. Continue only when exactly one parent matches. Report zero or multiple matches and stop rather than guessing.
-2. When the source is a tracker issue, inspect its lifecycle labels. Inherit its slug when exactly one exists; continue without grouping when none exists; stop when several exist.
-3. When both an inherited slug and `slug=<slug>` are present, they must match. A supplied slug without a labelled parent must match an existing lifecycle label exactly. `/to-spec` owns lifecycle-label creation.
+1. **Slug.** A source tracker issue carries the slug of its one lifecycle label; stop when it has several. A supplied slug must match a carried one. The slug is the supplied or carried one; with neither, the tickets are ungrouped.
+2. **Parent spec.** With a slug, the parent is the slug's open parent spec: one match is the parent, none means no parent, and several stop with a report rather than a guess. With no slug, a source argument that is a parent spec, as the tracker config defines one, is the parent. A source spec that is not the parent this resolves stops with a report. With no parent, the tickets alone make up the queue.
+3. **Source.** The parent spec, when there is one: it holds the agreed stories and Records, so a source argument naming anything else stops with a report. Otherwise the source argument, else the current conversation. Read an artifact source in full: its body and comments.
 
 ### 2. Explore the codebase (optional)
 
@@ -56,7 +54,7 @@ Give each ticket its **blocking edges**: the other tickets that must complete be
 
 When the source spec has numbered user stories, map every ticket to the story numbers it covers. A pure enabling or prefactoring ticket may map to `None`.
 
-When the source spec has a `## Records` section, assign each entry to exactly one ticket: the earliest that implements any part of it.
+When the source has record changes (a `## Records` section, or changes the conversation agreed), assign each entry to exactly one ticket: the earliest that implements any part of it. With a parent spec, a ticket's Records name the spec's entry numbers with the spec reference the tracker resolves: `1, 2 and 3 of #789 (Spec: data-integrity)`, or `1 of .scratch/<slug>/spec.md` on a local tracker. With none, they carry the entries in domain-modeling's Records format (call the Skill tool with "domain-modeling").
 
 Draft acceptance criteria using the rules under **Acceptance criteria** below.
 
@@ -70,7 +68,7 @@ Present the proposed breakdown as a numbered list. For each ticket, show:
 - **Blocked by**: which other tickets (if any) must complete first
 - **What it delivers**: the end-to-end behaviour this ticket makes work
 - **Covers user stories**: source story numbers, only when the source has numbered stories
-- **Records**: the source spec's Records entry numbers it files, only when the spec has a Records section
+- **Records**: the record changes it files, only when the source has any
 
 Ask the user:
 
@@ -80,7 +78,7 @@ Ask the user:
 
 When numbered stories exist, calculate and report any uncovered story numbers. Publication remains blocked until every story is covered or the source spec is updated to remove it.
 
-When the spec has Records entries, report any entry no ticket files or more than one ticket files. Publication remains blocked until every entry is filed by exactly one ticket.
+When the source has record changes, report any entry no ticket files or more than one ticket files. Publication remains blocked until every entry is filed by exactly one ticket.
 
 Iterate until the user approves the breakdown.
 
@@ -90,7 +88,7 @@ Publish the approved tickets. **How** depends on the tracker `/setup-repo-skills
 
 - **Local files** → write one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). Each file's "Blocked by" lists the numbers/titles it depends on. Use the per-ticket file template below: one ticket per file, never a single combined file.
 - **A real issue tracker (GitHub, Linear, …)** → publish one issue per ticket in dependency order (blockers first) so each ticket's blocking edges can reference real identifiers. Use the platform's native blocking / sub-issue relationship where it has one, and omit the body's **Blocked by** section: the link is then the only record, and the tracker renders it. Where the platform has none, set each ticket's "Blocked by" to the blocking issues. If the source was an existing issue, make each ticket its sub-issue (tracker doc's operation). Apply the `ready-for-agent` triage label unless instructed otherwise; the tickets are agent-grabbable by construction.
-- **A tracker with Spec lifecycle operations, when a slug is in play** → also apply the lifecycle label to every published ticket.
+- **A tracker with Spec lifecycle operations, when a slug is in play** → also ensure the lifecycle label exists (create it idempotently) and apply it to every published ticket.
 
 Work the **frontier**: any ticket whose blockers are all done. For a purely linear chain that means top to bottom.
 
@@ -112,7 +110,7 @@ Do NOT close or modify any parent issue.
 
 ## Records
 
-<The spec's Records entry numbers this ticket files, with the spec reference the tracker resolves: `1, 2 and 3 of #789 (Spec: data-integrity)`, or `1 of .scratch/<slug>/spec.md` on a local tracker. Omit when the ticket files no record.>
+<The Records step 3 assigns this ticket. Omit when it files none.>
 
 ## Acceptance criteria
 
@@ -137,7 +135,7 @@ The end-to-end behaviour this ticket makes work, from the user's perspective, no
 
 ## Records
 
-<The spec's Records entry numbers this ticket files, with the spec reference the tracker resolves: `1, 2 and 3 of #789 (Spec: data-integrity)`, or `1 of .scratch/<slug>/spec.md` on a local tracker. Omit when the ticket files no record.>
+<The Records step 3 assigns this ticket. Omit when it files none.>
 
 ## Acceptance criteria
 

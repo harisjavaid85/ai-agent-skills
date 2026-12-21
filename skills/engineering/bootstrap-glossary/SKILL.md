@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 The audience is a human onboarding _and_ an agent loading context, and both should use the same domain language. Keep it a glossary, not a spec or operational handbook.
 
-This is the **batched** mode of domain modeling: run once to establish `GLOSSARY.md`, then occasionally to audit drift. The **inline** mode, challenging terms as they come up mid-session and updating the glossary the moment a term resolves, is the `/domain-modeling` skill, which other skills (`/grill-with-context`, `/triage`) use while they work. Formats are canonical there: [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md) and [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md).
+This is the **batched** mode of domain modeling: run once to establish `GLOSSARY.md`, then occasionally to audit drift. The **inline** mode, challenging terms as they come up mid-session and recording each the moment it resolves, is the `domain-modeling` skill, which other skills (`grill-with-context`, `triage`) use while they work. Formats are canonical there: [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md) and [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md).
 
 ## Terminology used in this skill
 

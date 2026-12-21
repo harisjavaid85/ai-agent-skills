@@ -19,7 +19,7 @@ _Avoid_: ticket (use only when quoting external systems that call them tickets, 
 A `wayfinder` unit: a child **Issue** of a `wayfinder:map` holding a *question* whose resolution is a decision, not a slice of a build to execute. The **decision** qualifier is what keeps it distinct from an implementation ticket; `wayfinder` introduces the term, then uses "ticket".
 
 **Lifecycle slug**:
-A kebab-case identifier that groups one parent spec with its implementation tickets across their shared lifecycle.
+A kebab-case identifier that groups a queue of implementation tickets, and their parent spec when one exists, across their shared lifecycle.
 _Avoid_: PRD slug
 
 **Triage role**:
@@ -55,7 +55,7 @@ Skill-authoring terms (**steps**, **reference**, **progressive disclosure**, **l
 - A **Ticket** is an **Issue** produced by `to-tickets`
 - A triaged **Issue** carries one **Issue category** and one **Triage role** at a time
 - A **Decision ticket** is an **Issue** (a child of a `wayfinder:map`)
-- A **Lifecycle slug** groups one parent spec and its implementation **Tickets**
+- A **Lifecycle slug** groups implementation **Tickets**, under at most one parent spec
 - A **Repo mode** and a **Coding standard** are orthogonal axes: mode sets rigor, standard sets convention
 
 ## Flagged ambiguities

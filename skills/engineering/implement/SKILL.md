@@ -28,7 +28,7 @@ An AI disclaimer, in any wording, marks text an agent wrote; whether that text i
 
 When the ticket belongs to a spec, also read the parent spec and its comments through the repository's documented issue-tracker workflow. The spec is context; the ticket is the work item. Where the ticket or its comments conflict with the spec, the ticket wins, and the conflict is a **Needs your decision** item in the final report. A ticket with no parent, or whose parent cannot be found, proceeds on the ticket alone.
 
-When the ticket has a `## Records` section, resolve the text of each entry it names from the spec it references, as that spec's human comments amend it. An entry whose text cannot be found ends the run `BLOCKED`.
+When the work item has a `## Records` section, resolve the text of each entry: an entry written out in the section is its own text; an entry named by number comes from the spec it references, as that spec's human comments amend it. An entry whose text cannot be found, or whose target entry no longer reads as it did at the base commit the entry names, ends the run `BLOCKED`.
 
 **Complete when:** one authoritative work item and any explicit overrides are identified, and the text of every Records entry it names is resolved.
 
@@ -63,11 +63,11 @@ Run the `/code-review` skill exactly once. Pass it:
 
 - The fixed point from step 2.
 - The exact work source and explicit overrides from step 1, with the requirements as its comments amended them.
-- The resolved text of each Records entry the ticket files.
+- The resolved text of each Records entry the work item files.
 - Each departure recorded so far: a route set aside for a standard, or ticket detail set aside for a record, naming the standard or record behind it.
 - Any paths excluded in step 2.
 
-Judge every finding by **Precedence and stopping**, and fix every finding that holds for the work item. Each finding becomes an item in the final report, placed by **Precedence and stopping** when it sets a route aside or contests the text of a filed record; the filed text stays as the spec wrote it. Do not rerun `/code-review`.
+Judge every finding by **Precedence and stopping**, and fix every finding that holds for the work item. Each finding becomes an item in the final report, placed by **Precedence and stopping** when it sets a route aside or contests the text of a filed record; the filed text stays as its entry wrote it. Do not rerun `/code-review`.
 
 After remediation, re-read every line of prose the change wrote, from the files rather than from memory, each against its own format:
 
@@ -103,7 +103,7 @@ The work lands on a branch a human reviews, where a wrong call is cheap to corre
 | An outcome or contract conflicts with a standard | Follow the work source |
 | An outcome or contract contradicts a record, and the outcome can still be delivered as the record says | Follow the record |
 | Ordinary ambiguity | The smallest conservative interpretation (step 3) |
-| A decision only the user can make: a record change the outcome needs and the work item does not authorize, a missing or unresolvable source, a Records entry whose text cannot be found, irreconcilable requirements, an operation with no safe default | `BLOCKED`, kind `decision` |
+| A decision only the user can make: a record change the outcome needs and the work item does not authorize, a missing or unresolvable source, a Records entry whose text cannot be found or whose target changed since its base commit, irreconcilable requirements, an operation with no safe default | `BLOCKED`, kind `decision` |
 | A fault: unavailable required infrastructure, verification that stays red | `BLOCKED`, kind `fault` |
 
 ## Final report

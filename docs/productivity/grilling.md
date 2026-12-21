@@ -13,7 +13,7 @@ Typing `/grilling` directly gets you the plain interview and nothing else. Where
 | What you have | Reach for |
 | --- | --- |
 | You aren't working in a working directory | [grill-me](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/productivity/grill-me.md): the same [session](https://www.aihero.dev/ai-coding-dictionary/session), under a name the agent will never fire by itself |
-| You are in a working directory | [grill-with-context](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/grill-with-context.md): the same session, and it writes `GLOSSARY.md` and ADRs as it goes |
+| You are in a working directory | [grill-with-context](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/grill-with-context.md): the same session, and it keeps its decisions and glossary and ADR changes in a plan doc as it goes |
 | An effort too big to hold in one session | [wayfinder](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/wayfinder.md): it charts a map and runs grilling inside the decision tickets |
 | A question that talking cannot settle: how something should look or feel | [prototype](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/prototype.md): build the throwaway version, then come back |
 | A skill of your own that needs an interview | Invoke `/grilling` from it, rather than writing another interview |

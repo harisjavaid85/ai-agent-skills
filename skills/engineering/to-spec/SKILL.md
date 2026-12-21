@@ -1,18 +1,23 @@
 ---
 name: to-spec
-description: "Turn the current conversation into a spec and publish it to the project issue tracker, optionally grouped under a lifecycle slug: no interview, just synthesis of what you've already discussed."
+description: "Turn the current conversation, or a plan doc or issue, into a spec and publish it to the project issue tracker, optionally grouped under a lifecycle slug: no interview, just synthesis of what was already settled."
 disable-model-invocation: true
 ---
 
-This skill takes the current conversation context and codebase understanding and produces a spec. Do NOT interview the user; just synthesize what you already know.
+This skill turns its source and your codebase understanding into a spec. Do NOT interview the user; just synthesize what the source settled.
 
 The issue tracker and triage label vocabulary should have been provided to you. If not, tell the user to run `/setup-repo-skills`.
 
 ## Arguments
 
-Invoke as `/to-spec [slug]`.
+Invoke as `/to-spec [source] [slug=<slug>]`.
 
-The optional kebab-case slug identifies the spec's lifecycle where the tracker config defines **Spec lifecycle operations**. Without a slug, the parent remains an ungrouped spec; on a tracker without lifecycle operations, a slug has no effect.
+- No source: use the current conversation.
+- An issue number, URL, or path (a plan doc, say): use that artifact as the source, read in full: its body, its comments, and the issues it links as holding its decisions (a wayfinder map's tickets).
+- One bare kebab-case token: when the tracker config defines **Spec lifecycle operations**, the lifecycle slug, with the current conversation as the source; otherwise a source path or reference.
+- `slug=<slug>`: the lifecycle slug, with or without a source.
+
+The slug identifies the spec's lifecycle where the tracker config defines **Spec lifecycle operations**. Without a slug, the parent remains an ungrouped spec; on a tracker without lifecycle operations, a slug has no effect.
 
 ## Process
 
@@ -22,7 +27,7 @@ The optional kebab-case slug identifies the spec's lifecycle where the tracker c
 
 Check with the user that these seams match their expectations.
 
-3. Write the spec using the template below, then publish it to the project issue tracker. If the tracker config defines **Spec lifecycle operations**, follow its commands:
+3. Write the spec using the template below; when the source has record changes, call the Skill tool with "domain-modeling" for its Records format first. Then publish it to the project issue tracker. If the tracker config defines **Spec lifecycle operations**, follow its commands:
 
    - Ensure the fixed parent marker exists.
    - When a slug is supplied, run the uniqueness check; if the slug is already in use, stop and report the existing parent: creating and updating specs are separate operations. Otherwise create the lifecycle label idempotently.
@@ -74,43 +79,7 @@ Exception: if a prototype produced a snippet that encodes a decision more precis
 
 ## Records
 
-Every record change the conversation agreed that is not yet in the repo: ADRs to add, amend, or remove, glossary terms to add, update, or remove. An addition or amendment is written out in full; a removal names what goes. This is the last point where the conversation's context exists, and the ticket that implements an entry files its text word for word. A glossary term already written to `GLOSSARY.md` during the conversation needs no entry.
-
-An amendment replaces the whole ADR or glossary entry, so write it after reading the current file, as it reads afterwards. Number the entries, one kind per entry, each naming the path it changes (a new ADR names its `docs/adr/` directory):
-
-- **New ADR (`<adr directory>`): <title>**: the full ADR, in the format of [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md).
-- **Amended ADR (`<path to the ADR>`): <title>**: the whole ADR.
-- **Removed ADR (`<path to the ADR>`): <title>**: an ADR a new one replaces or that no longer holds.
-- **Glossary terms added (`<path to GLOSSARY.md>`)**: each new entry, in the format of [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md).
-- **Glossary terms updated (`<path to GLOSSARY.md>`)**: each whole entry.
-- **Glossary terms removed (`<path to GLOSSARY.md>`)**: the names of the removed terms.
-
-<records-example>
-
-### 1. New ADR (`docs/adr/`): Data integrity across app versions
-
-```md
-(the full ADR text)
-```
-
-### 2. Amended ADR (`docs/adr/0020-support-marks.md`): Support marks
-
-```md
-(the whole ADR as it reads afterwards)
-```
-
-### 3. Glossary terms added (`supabase/GLOSSARY.md`)
-
-```md
-**Data revision**:
-A count of the changes to one versioned document, kept by the database for every writer.
-```
-
-### 4. Glossary terms removed (`GLOSSARY.md`)
-
-- **Geometry hash**
-
-</records-example>
+The source's record changes, in domain-modeling's Records format.
 
 Omit this section when the spec changes no record.
 
@@ -124,7 +93,7 @@ A list of testing decisions that were made. Include:
 
 ## Out of Scope
 
-A description of the things that are out of scope for this spec.
+A description of the things that are out of scope for this spec, including every point the source parked.
 
 ## Further Notes
 

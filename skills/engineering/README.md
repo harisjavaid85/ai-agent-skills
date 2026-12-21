@@ -7,7 +7,7 @@ Skills I use daily for code work.
 Reachable only when you type them (Claude Code: `disable-model-invocation: true`; Codex: `policy.allow_implicit_invocation: false` in `agents/openai.yaml`).
 
 - **[ask-author](./ask-author/SKILL.md)**: Ask which skill or flow fits your situation. A router over the user-invoked skills in this repo.
-- **[grill-with-context](./grill-with-context/SKILL.md)**: Grilling session that also builds your project's domain model, sharpening terminology and updating `GLOSSARY.md` and ADRs inline.
+- **[grill-with-context](./grill-with-context/SKILL.md)**: Grilling session that also builds your project's domain model, keeping its decisions and glossary and ADR changes in a resumable plan doc.
 - **[bootstrap-glossary](./bootstrap-glossary/SKILL.md)**: Create or refresh the repo's domain-language glossary and glossary map in a single batched pass; the audit counterpart to `/domain-modeling`'s inline mode.
 - **[triage](./triage/SKILL.md)**: Move issues through a state machine of triage roles.
 - **[improve-codebase-architecture](./improve-codebase-architecture/SKILL.md)**: Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.
@@ -28,7 +28,7 @@ Model- or user-reachable (rich trigger phrasing so the model can reach for them)
 - **[research](./research/SKILL.md)**: Investigate a question against high-trust primary sources and capture the findings as a cited Markdown file in the repo, run as a background agent.
 - **[tdd](./tdd/SKILL.md)**: Test-driven development with a red-green-refactor loop. Builds features or fixes bugs one vertical slice at a time.
 - **[implement](./implement/SKILL.md)**: Build one explicit issue, plan, or settled conversation autonomously through `/tdd` and one remediated `/code-review`, leaving the result uncommitted.
-- **[domain-modeling](./domain-modeling/SKILL.md)**: Actively build and sharpen a project's domain model by challenging terms, stress-testing with scenarios, and updating `GLOSSARY.md` and ADRs inline.
+- **[domain-modeling](./domain-modeling/SKILL.md)**: Actively build and sharpen a project's domain model by challenging terms, stress-testing with scenarios, and recording glossary and ADR changes as they settle.
 - **[codebase-design](./codebase-design/SKILL.md)**: Shared discipline and vocabulary for designing deep modules: small interfaces, clean seams, testable through the interface.
 - **[writing-findings](./writing-findings/SKILL.md)**: One format for the findings in any report, grouped by what you must do, each titled as the problem, with its source and the call made on it.
 - **[code-review](./code-review/SKILL.md)**: Two-axis review of the complete working-tree change set since a fixed point: **Standards** (does each changed file follow the repo's documented standard for its kind, plus a Fowler smell baseline for code?) and **Spec** (does it faithfully implement the originating issue/spec?), run as parallel sub-agents.

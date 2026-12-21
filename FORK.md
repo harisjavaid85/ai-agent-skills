@@ -63,7 +63,8 @@ in `SKILL.md` frontmatter are quoted YAML scalars when they contain a colon.
 | --- | --- | --- |
 | `skills/engineering/{implement,code-review,tdd,to-tickets,resolving-merge-conflicts}/**`, `skills/productivity/handoff/**` | hand-merge | Behaviour changed on upstream skills; Fork-only skills |
 | `skills/engineering/to-spec/SKILL.md` | hand-merge | Spec lifecycle; Records, titles and review precedence |
-| `skills/engineering/domain-modeling/**`, `skills/engineering/setup-repo-skills/domain.md` | hand-merge | KNOWLEDGE.md; Records, titles and review precedence |
+| `skills/engineering/domain-modeling/**`, `skills/engineering/setup-repo-skills/domain.md` | hand-merge | KNOWLEDGE.md; Records, titles and review precedence; Plan docs and record travel |
+| `skills/engineering/{grill-with-context,triage,improve-codebase-architecture,implement-spec,wayfinder}/**` | hand-merge | Renamed skills; Plan docs and record travel |
 | `skills/engineering/ask-author/**` | hand-merge | Renamed skills |
 | `skills/engineering/setup-matt-pocock-skills/**`, wherever rename detection lands it | port by hand into `setup-repo-skills`, or drop | Fork-only skills |
 | Fork-only paths: fork-only skills (except `setup-repo-skills/domain.md`) and their docs pages, fork ADRs (1003 onward), the fork's unreleased changesets, `.claude/settings.json`, `tests/**`, `FORK.md` | take ours | Fork-only skills; Repo furniture |
@@ -86,9 +87,9 @@ conflict anywhere, re-apply the fork names; imported `CHANGELOG.md` and `.change
 the historical names.
 
 - **`ask-author`** (upstream: `ask-matt`) *(identity)*. Author-neutral name for the router. Keep the
-  fork's skills in its map.
-- **`grill-with-context`** (upstream: `grill-with-docs`) *(identity)*. The body and description are
-  upstream's. A naming preference, kept by choice at the `fe3b143` sync.
+  fork's skills in its map, and its routes (see Plan docs and record travel).
+- **`grill-with-context`** (upstream: `grill-with-docs`) *(identity)*. A naming preference, kept by
+  choice at the `fe3b143` sync. Its body diverges too: see Plan docs and record travel.
 
 ### Behaviour changed on upstream skills
 
@@ -155,14 +156,15 @@ The in-progress skills ship no docs page and no manifest entry, so they appear o
 
 ### Spec lifecycle
 
-Fork-only and cross-cutting, *(function)*. A parent spec carries `kind:spec` and an optional
-lifecycle slug as the label `spec:<slug>`; tickets inherit the slug, and `open-pr <slug>` finds the
-spec and its tickets by it. Keep at a conflict:
+Fork-only and cross-cutting, *(function)*. A lifecycle slug is the label `spec:<slug>`: it
+groups a queue of tickets, under their parent spec (marked `kind:spec`) when one exists, and
+`open-pr <slug>` finds the spec and the tickets by it. Keep at a conflict:
 
-- `to-spec`: the slug argument, and the publication step: the `kind:spec` marker in place of a
+- `to-spec`: the source and slug arguments, and the publication step: the `kind:spec` marker in place of a
   triage-state label, the slug uniqueness check across open and closed parents, and label creation.
-- `to-tickets`: slug inheritance, the labels on each ticket, the story-coverage check, and the
-  acceptance-criteria rules.
+- `to-tickets`: resolving the slug, then the parent spec, then the source (a parent spec is the
+  source, and any other source argument stops), label creation at publication, the labels on
+  each ticket, the story-coverage check, and the acceptance-criteria rules.
 
 The `gh` commands live in the **Spec lifecycle operations** section of
 `setup-repo-skills/issue-tracker-github.md`, so `to-spec` and `to-tickets` stay tracker-agnostic.
@@ -190,16 +192,40 @@ Keep at a conflict:
   contradicts `## Editing an ADR`, so it is left out.
 - `setup-repo-skills/domain.md`: the records definition, the cache test scoped to descriptions, and
   the identifier rule under `## Glossary`.
+- `domain-modeling/RECORDS-FORMAT.md`: the entry format every `## Records` section uses, including
+  the base commit an amending or removing entry names.
 - `to-spec`: the `## Records` section, the reason line in Implementation Decisions, and the title
   line.
 - `to-tickets`: `## Records` in both templates and its assignment rule, the title line, and the
   reason line in the acceptance-criteria rules.
-- `implement`: filing Records, `## Precedence and stopping`, the prose re-read, and the report's
+- `implement`: filing Records and the base-commit check, `## Precedence and stopping`, the prose re-read, and the report's
   findings groups from `writing-findings`.
 - `code-review`: the per-kind standards and the Spec axis's records and departures checks.
 
 The title line, one sentence starting "A title names the outcome", is byte-identical in `commit`,
 `open-pr`, `to-spec`, and `to-tickets`. An edit to it is an edit to all four.
+
+### Plan docs and record travel
+
+Fork-only and cross-cutting, *(function)*. Every planning output is durable, and record changes land
+with the code that implements them, never uncommitted in the checkout a session ran in. Keep at a
+conflict:
+
+- `grill-with-context`: its whole body: the slug argument (derived from the topic when absent), and the
+  plan doc, written every round and resumed from.
+- `domain-modeling/SKILL.md`: "Record each change as it settles" (the Records of the output the caller
+  names, else a plan doc; only a session whose output is the record writes it directly), in place of
+  upstream's inline `GLOSSARY.md` updates. `domain-modeling/PLAN-FORMAT.md`, the plan doc's directory
+  and format, is fork-only.
+- `to-spec`: reading an issue source with its comments and the issues it links as holding decisions, and
+  carrying the source's parked points into Out of Scope.
+- `wayfinder`: the resolution comment as the session's output, with its `## Records`.
+- `implement-spec`: implementers run `implement`, where upstream's run `tdd`, and commit only on `COMPLETE`;
+  a `BLOCKED` ticket ends the run (step 4).
+- `ask-author`: the artifact handoff that lets a session end between grill, spec, and tickets; the
+  plan doc to `/to-tickets` route; `implement-spec` running `implement`.
+- `triage`: record changes going to the agent brief's `## Records` (step 4 and `AGENT-BRIEF.md`).
+- `improve-codebase-architecture`: the plan doc as the grilling loop's output, and "Record the term".
 
 ### Repo furniture
 
@@ -210,9 +236,11 @@ The title line, one sentence starting "A title names the outcome", is byte-ident
   of `aihero.dev/skills-<name>`. Rules and template in `.agents/writing-docs.md`. Three kinds:
   - **Fork-only skills' pages** *(function)*. Upstream has none; keep ours.
   - **Pages of skills whose behaviour diverges** *(function)*: `ask-author`, `implement`,
-    `code-review`, `tdd`, `to-spec`, `to-tickets`, `resolving-merge-conflicts`, `handoff`, and
-    `domain-modeling`. Keep what documents the fork's behaviour, and take upstream's page for the
-    rest.
+    `code-review`, `tdd`, `to-spec`, `to-tickets`, `resolving-merge-conflicts`, `handoff`,
+    `domain-modeling`, `grill-with-context`, `triage`, `improve-codebase-architecture`,
+    `implement-spec`, `wayfinder`, and the `grill-me`, `grilling`, and `wait-what` pages' lines on
+    `grill-with-context`. Keep what documents the fork's
+    behaviour, and take upstream's page for the rest.
   - **Every other page** is upstream's. Take theirs, then repoint links and names.
 - **`.agents/writing-docs.md`** *(correctness)*. Keep the link rule targeting this repo and the
   examples naming fork skills.

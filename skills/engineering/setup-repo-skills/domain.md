@@ -8,8 +8,8 @@ When you learn or decide something durable, route it rather than leaving it in a
 
 ### 1. What kind of thing is it?
 
-- a **term**, a word for a domain concept → the glossary (`GLOSSARY.md`); you write it, in the format the `/domain-modeling` skill carries in its `GLOSSARY-FORMAT.md`.
-- a **decision** taken among real alternatives, and its tradeoffs → an ADR (`docs/adr/`); you write it, in the format the `/domain-modeling` skill carries in its `ADR-FORMAT.md`.
+- a **term**, a word for a domain concept → the glossary (`GLOSSARY.md`); you write it, in the format the `domain-modeling` skill carries in its `GLOSSARY-FORMAT.md`.
+- a **decision** taken among real alternatives, and its tradeoffs → an ADR (`docs/adr/`); you write it, in the format the `domain-modeling` skill carries in its `ADR-FORMAT.md`.
 - a **rule** for how the agent should work → operational policy (`AGENTS.md` / `CLAUDE.md`); you write it, sparingly, because it loads every session.
 - a **fact** about how the system behaves → step 2; you write it.
 
@@ -48,9 +48,9 @@ Whatever you add, state it as what **is currently true**, and note the addition 
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in (in multi-context repos, also each context's own `docs/adr/` beside its `GLOSSARY.md`). If your output contradicts one, surface it and leave the ADR as it stands, e.g. _"Contradicts ADR-0007 (event-sourced orders), but worth reopening because…"_.
 - **`.out-of-scope/`**: records of rejected feature requests. Check before proposing work that may have been declined before.
 
-If any of these don't exist, **proceed silently**. Don't flag their absence or suggest creating them upfront. They are created lazily: the glossary and ADRs by the producer skills (`/domain-modeling`, `/bootstrap-glossary`, `/grill-with-context`) as terms and decisions get resolved, and `KNOWLEDGE.md` as facts are learned.
+If any of these don't exist, **proceed silently**. Don't flag their absence or suggest creating them upfront. They are created lazily: the glossary and ADRs when `implement` files a record change with the code, or when a session whose output is the record itself writes it (`bootstrap-glossary`, a single ADR), and `KNOWLEDGE.md` as facts are learned.
 
-Layout is self-describing on disk: a root `GLOSSARY-MAP.md` means multi-context (a root `GLOSSARY.md` may still exist alongside it for repo-wide carrier terms); a root `GLOSSARY.md` with no map means single-context. (Canonical layout also in the `/domain-modeling` skill's `GLOSSARY-FORMAT.md`.)
+Layout is self-describing on disk: a root `GLOSSARY-MAP.md` means multi-context (a root `GLOSSARY.md` may still exist alongside it for repo-wide carrier terms); a root `GLOSSARY.md` with no map means single-context. (Canonical layout also in the `domain-modeling` skill's `GLOSSARY-FORMAT.md`.)
 
 ```
 single-context:
