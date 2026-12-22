@@ -113,11 +113,12 @@ out_value() { grep -E "^$1=" "$TMP_ROOT/output" | cut -d= -f2-; }
 REQUESTER=(--author requester --requester-harness claude --requester-model req-model --requester-effort unknown)
 
 # $1 = mode (start|resume), remaining = extra args. A start also passes
-# REQUESTER unless NO_REQUESTER is set. Exit status is the script's.
+# REQUESTER unless NO_REQUESTER is set. A resume writes review-2.md unless ROUND
+# says otherwise. Exit status is the script's.
 review() {
   local mode=$1 n requester=()
   shift
-  n=$([[ "$mode" == "start" ]] && echo 1 || echo 2)
+  n=$([[ "$mode" == "start" ]] && echo 1 || echo "${ROUND:-2}")
   [[ "$mode" != "start" || -n "${NO_REQUESTER:-}" ]] || requester=("${REQUESTER[@]}")
   (cd "$repo" && "$SCRIPT" "$mode" "${requester[@]}" "$@" \
     --packet .cross-checks/r/request.md \
@@ -362,6 +363,20 @@ review resume --session-id thread-1 || fail "resume should succeed"
 grep -qx 'AUTHOR=requester' <(state) && grep -qx 'REQUESTER_MODEL=req-model' <(state) &&
   grep -qx 'REQUESTER_EFFORT=unknown' <(state) || fail "resume should carry the Requester and Author forward"
 pass "the review state records the session, the Requester, the Reviewer, and the Author"
+
+new_repo
+review start || fail "start should succeed"
+for ((round = 2; round <= 10; round++)); do
+  ROUND=$round review resume --session-id thread-1 || fail "round $round should run"
+done
+[ -e "$repo/.cross-checks/r/review-10.md" ] || fail "round 10 should leave its review file"
+grep -qx 'REVIEW_COUNT=10' <(state) || fail "the state should count 10 rounds"
+: >"$STUB_LOG"
+ROUND=11 review resume --session-id thread-1 && fail "round 11 should be refused"
+grep -qF "review cap of 10 has been reached" "$TMP_ROOT/output" || fail "the refusal should name the cap"
+[ ! -s "$STUB_LOG" ] || fail "the refusal should come before the reviewer runs"
+grep -qx 'REVIEW_COUNT=10' <(state) || fail "a refused round should not be counted"
+pass "round 10 runs and round 11 is refused"
 
 for missing in --author --requester-harness --requester-model --requester-effort; do
   new_repo

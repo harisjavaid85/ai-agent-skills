@@ -37,10 +37,10 @@ Defaults:
 - The Reviewer's harness is the other harness from yours: a Claude Code Requester gets `codex`, a Codex Requester gets `claude`. Use the same harness only when the user asks for it.
 - The Reviewer's model and effort are the script's defaults for that harness, which `<skill-dir>/scripts/review.sh --help` lists.
 - Revisions are allowed for artifacts whose Author is `requester`.
-- The review budget is 5 rounds.
+- The review budget is 10 rounds.
 - Stop early when both blocking issue counters are zero.
 - "Review only" means no revisions and a budget of one round.
-- An explicit review budget may be 1 through 5; never exceed 5.
+- An explicit review budget may be 1 through 10; never exceed 10.
 
 Revision permission and review budget are independent. With a one-round budget, you may revise accepted findings when permitted, but must report the result as revised and not re-reviewed.
 
