@@ -253,8 +253,20 @@ PHASE=review launch 2 - "No open pull request"
 [ "$(git -C "$target" rev-parse agent/demo)" = "$remote_tip" ] || fail "agent/demo should be at the remote tip"
 pass "a local agent branch level with its push remote starts"
 
+# A drained queue on agent/demo, so the review gets past the PR's state to its credentials.
+drained() {
+  export GIT_INDEX_FILE="$TMP_ROOT/drained-index"
+  git -C "$target" read-tree "$remote_tip"
+  blob="$(printf -- '---\nstatus: closed\nlabels: [ready-for-agent]\n---\n# A ticket\n' | git -C "$target" hash-object -w --stdin)"
+  git -C "$target" update-index --add --cacheinfo "100644,$blob,.scratch/demo/issues/1.md"
+  git -C "$target" commit-tree "$(git -C "$target" write-tree)" -p "$remote_tip" -m drained
+}
+drained_tip="$(drained)"
+git -C "$target" update-ref refs/heads/agent/demo "$drained_tip"
+git -C "$target" push -q origin agent/demo
+
 # The review refuses without a usable codex, naming the command that reruns it.
-FAKE_BROKEN=codex FAKE_PRS="$(PR_HEAD="$remote_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)" \
+FAKE_BROKEN=codex FAKE_PRS="$(PR_HEAD="$drained_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)" \
   PHASE=review launch 2 - \
   "Warning: codex is not usable in the host runtime: codex: broken." \
   "The review phase will refuse to start." \
@@ -263,7 +275,7 @@ FAKE_BROKEN=codex FAKE_PRS="$(PR_HEAD="$remote_tip" PR_LABELS='[{"name":"needs-i
 pass "an unusable codex warns at startup and refuses the review with its rerun command"
 
 # Review-time checks with a usable codex: the reviewer sandbox, then the bound login itself.
-review_pr="$(PR_HEAD="$remote_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)"
+review_pr="$(PR_HEAD="$drained_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)"
 FAKE_PRS="$review_pr" FAKE_SANDBOX_ERROR="sandbox: bwrap: No permissions to create a new namespace" PHASE=review launch 2 -
 holds "Cannot review PR #7: Codex's reviewer sandbox cannot start here: sandbox: bwrap: No permissions to create a new namespace.
 Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
@@ -276,6 +288,8 @@ holds "Cannot review PR #7: $TMP_ROOT/no-login.json does not exist; run \`codex 
 Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
 cp "$TMP_ROOT/secrets.keep" "$target/.to-done/secrets"
 pass "the review refuses a Codex login that is not usable, with its rerun command"
+git -C "$target" update-ref refs/heads/agent/demo "$remote_tip"
+git -C "$target" push -q origin "+agent/demo"
 
 git -C "$target" config remote.origin.pushurl "https://user:s3cret@example.invalid/x.git"
 refused "origin's push URL carries credentials (https://***@example.invalid/x.git). A run reaches GitHub with GH_TOKEN only; remove them: git remote set-url --push origin https://example.invalid/x.git"

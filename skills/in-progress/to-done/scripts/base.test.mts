@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { baseRefusal, compareToOrigin, prBaseFailure, resolveBase, reviewTargetFailure } from "./base.mts";
+import { baseRefusal, compareToOrigin, prBaseFailure, resolveBase } from "./base.mts";
 
 test("defaults to the launched branch", () => {
   assert.deepEqual(resolveBase({ head: "dev" }), { base: "dev", source: "launched branch" });
@@ -91,15 +91,7 @@ test("a local base that is behind, level, or missing is fine", () => {
   for (const cmp of ["behind", "level", "missing"] as const) assert.equal(baseRefusal("dev", cmp), undefined);
 });
 
-test("a PR is reviewable only when it targets the run's base and its head is the local tip", () => {
-  const pr = { number: 7, baseRefName: "dev", headRefOid: "abc" };
-  assert.equal(reviewTargetFailure(pr, "dev", "abc"), undefined);
-  assert.match(reviewTargetFailure({ ...pr, baseRefName: "main" }, "dev", "abc")!, /PR #7 targets main, not dev/);
-  assert.match(reviewTargetFailure(pr, "dev", "def")!, /local agent branch is not PR #7's head/);
-  assert.match(reviewTargetFailure(pr, "dev", undefined)!, /local agent branch is not PR #7's head/);
-});
-
-test("a PR targeting another base is refused, before composing as before reviewing", () => {
+test("a PR targeting another base is refused", () => {
   assert.equal(prBaseFailure({ number: 7, baseRefName: "dev" }, "dev"), undefined);
   assert.match(prBaseFailure({ number: 7, baseRefName: "main" }, "dev")!, /PR #7 targets main, not dev/);
 });

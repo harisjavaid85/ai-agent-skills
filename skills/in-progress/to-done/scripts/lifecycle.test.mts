@@ -13,6 +13,8 @@ const cfg = {
 
 type State = {
   prs: Pr[];
+  /** Not listed as open, but a write still reaches them. */
+  closed: Pr[];
   comments: Comment[];
   repoLabels: Set<string>;
   local?: string;
@@ -35,6 +37,7 @@ type State = {
 function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) => void) {
   const s: State = {
     prs: [],
+    closed: [],
     comments: [],
     repoLabels: new Set([cfg.stalled, cfg.ready, cfg.specLabel]),
     local: "c1",
@@ -57,7 +60,7 @@ function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) 
     s.calls.push(op);
     if (s.failing.has(op.split(" ")[0])) throw new Error(op + " failed");
   };
-  const find = (n: number) => s.prs.find((p) => p.number === n)!;
+  const find = (n: number) => [...s.prs, ...s.closed].find((p) => p.number === n)!;
   const host: Host = {
     openPrs: () => {
       guard("openPrs");
@@ -313,19 +316,43 @@ test("a failed stall stops publish before the push", () => {
   assert.ok(!s.calls.includes("push"));
 });
 
-// Invariant 4: every review starts on a stalled PR whose identity and base match.
+// Invariant 4: every reviewer attempt starts on a stalled PR that passes the check.
 
 test("beginReview stalls a ready PR and returns the verdicts that predate it", () => {
   const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], comments: [verdict("v1", "approved")] });
-  const before = lc.beginReview(7);
+  const before = lc.beginReview(7, "c1", "owner");
   assert.deepEqual([...before], ["v1"]);
   assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
 });
 
-test("beginReview refuses a closed or retargeted PR without writing", () => {
-  for (const prs of [[], [pr({ baseRefName: "main" })], [pr({ number: 8 })]]) {
+const UNREADY: [string, (s: State) => void, string][] = [
+  ["targets another base", (s) => (s.prs[0]!.baseRefName = "main"), "the base `dev` (it targets main)"],
+  ["has a head that moved alone", (s) => (s.prs[0]!.headRefOid = "c2"), "its head at c1 (it is at c2)"],
+  ["has a local branch that moved alone", (s) => (s.local = "c2"), "the local `agent/s` at c1 (it is at c2)"],
+  [
+    "has a head and a local branch that moved together",
+    (s) => (s.local = s.prs[0]!.headRefOid = "c2"),
+    "its head at c1 (it is at c2) and the local `agent/s` at c1 (it is at c2)",
+  ],
+  ["lacks the spec label", (s) => (s.prs[0]!.labels = s.prs[0]!.labels.filter((l) => l !== cfg.specLabel)), "the `spec:s` label"],
+  ["lacks the assignee", (s) => (s.prs[0]!.assignees = []), "an assignment to @owner"],
+  ["has an open ticket", (s) => (s.remaining = 1), "a drained queue (1 ticket remains)"],
+  ["has an unreadable queue", (s) => (s.remaining = new Error("rate limited")), "a drained queue (could not read it)"],
+];
+
+for (const [label, change, missing] of UNREADY) {
+  test("beginReview refuses a PR that " + label + ", and stalls it", () => {
+    const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+    change(s);
+    assert.equal(lc.beginReview(7, "c1", "owner"), "PR #7 is missing " + missing);
+    assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && !s.prs[0]!.labels.includes(cfg.ready));
+  });
+}
+
+test("beginReview refuses a closed or replaced PR without writing", () => {
+  for (const prs of [[], [pr({ number: 8 })]]) {
     const { lc, s } = fake({ prs });
-    assert.throws(() => lc.beginReview(7));
+    assert.equal(lc.beginReview(7, "c1", "owner"), "PR #7 is missing an open pull request");
     assert.deepEqual(writes(s), []);
   }
 });
@@ -334,30 +361,27 @@ test("a retarget during the stall stops the review and the push", () => {
   const retarget = (f: ReturnType<typeof fake>) => (f.s.onEdit = () => (f.s.prs[0]!.baseRefName = "main"));
   const review = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
   retarget(review);
-  assert.throws(() => review.lc.beginReview(7), /could not stall/);
+  assert.equal(review.lc.beginReview(7, "c1", "owner"), "PR #7 is missing the base `dev` (it targets main)");
   const push = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] }, 7);
   retarget(push);
   assert.throws(() => push.lc.publish(), /could not stall/);
   assert.ok(!push.s.calls.includes("push"));
 });
 
-test("reviewable names a published head that is not the local tip", () => {
-  assert.equal(fake({ prs: [pr()] }).lc.reviewable(7), undefined);
-  assert.match(fake({ prs: [pr()], local: "c2" }).lc.reviewable(7)!, /not PR #7's head/);
-  assert.match(fake().lc.reviewable(7)!, /no longer/);
-});
-
 test("beginReview stops when the stall fails", () => {
   const { lc, s } = fake({ prs: [pr({ labels: [cfg.ready] })] });
   s.failing.add("editLabels");
-  assert.throws(() => lc.beginReview(7));
+  assert.throws(() => lc.beginReview(7, "c1", "owner"));
 });
 
 // Invariants 1 to 3: only handOver marks ready, and only when everything holds.
 
 function reviewed(over: Partial<State> = {}, comments = [verdict("v2", "approved")], range = RANGE) {
-  const f = fake({ prs: [pr()], comments: [verdict("v1", "approved")], ...over });
-  const attempt: Attempt = { before: f.lc.beginReview(7), range };
+  const f = fake({ prs: [pr()], comments: [verdict("v1", "approved")] });
+  const before = f.lc.beginReview(7, "c1", "owner");
+  assert.ok(typeof before !== "string", String(before));
+  const attempt: Attempt = { before, range };
+  Object.assign(f.s, over);
   f.s.comments = [...f.s.comments, ...comments];
   return { ...f, attempt };
 }
@@ -400,13 +424,6 @@ test("handOver ignores an indented marker", () => {
   stalledFor(reviewed({}, [{ id: "v2", body: "  " + cfg.marker + "\nCross-check: approved", viewerDidAuthor: true }]), /a verdict comment/);
 });
 
-test("handOver needs the spec label and the assignee", () => {
-  const r = reviewed();
-  r.s.prs[0]!.labels = [cfg.stalled];
-  r.s.prs[0]!.assignees = [];
-  stalledFor(r, /the .spec:s. label and an assignment to @owner/);
-});
-
 test("handOver reads the outcome only from the line under the marker", () => {
   stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + " note\nCross-check: approved", viewerDidAuthor: true }]), /a verdict comment/);
   stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nnote\nCross-check: approved", viewerDidAuthor: true }]), /a .Cross-check:. line/);
@@ -440,42 +457,59 @@ for (const [label, line] of [
   });
 }
 
-test("handOver keeps a partial queue stalled", () => {
+for (const [label, change, missing] of UNREADY) {
+  test("handOver never marks a PR ready that " + label, () => {
+    const { lc, s, attempt } = reviewed();
+    change(s);
+    s.calls.length = 0;
+    assert.equal(lc.handOver(7, attempt, "owner"), "PR #7 is missing " + missing + ", so it stays a stalled PR");
+    assert.ok(!s.calls.some((c) => c.includes("+" + cfg.ready)), s.calls.join("\n"));
+    assert.ok(s.prs[0]!.labels.includes(cfg.stalled));
+  });
+
+  test("handOver stalls the PR again when, while it is marked ready, it " + label, () => {
+    const { lc, s, attempt } = reviewed();
+    s.onEdit = () => change(s);
+    assert.equal(lc.handOver(7, attempt, "owner"), "PR #7 is missing " + missing + ", so it stays a stalled PR");
+    assert.ok(s.calls.some((c) => c.includes("+" + cfg.ready)), "it was marked ready first");
+    assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && !s.prs[0]!.labels.includes(cfg.ready));
+  });
+}
+
+for (const [label, change, reported] of [
+  ["closes", (s, p) => ((s.prs = []), (s.closed = [p])), /^PR #7 is missing an open pull request, so it stays a stalled PR$/],
+  ["gains the stalled label back", (_, p) => p.labels.push(cfg.stalled), /^PR #7 is missing removal of the .needs-info. label, so it stays a stalled PR$/],
+  ["is joined by a second open PR", (s, p) => (s.prs = [p, pr({ number: 8 })]), /more than one open PR/],
+  ["cannot be read back", (s) => s.failing.add("openPrs"), /openPrs failed/],
+] as [string, (s: State, p: Pr) => void, RegExp][]) {
+  test("handOver takes the ready label off again when the PR, while it is marked ready, " + label, () => {
+    const { lc, s, attempt } = reviewed();
+    const p = s.prs[0]!;
+    s.onEdit = () => {
+      s.onEdit = undefined;
+      change(s, p);
+    };
+    let out: string | undefined;
+    try {
+      out = lc.handOver(7, attempt, "owner");
+    } catch (e) {
+      out = (e as Error).message;
+    }
+    assert.match(out!, reported);
+    assert.ok(p.labels.includes(cfg.stalled) && !p.labels.includes(cfg.ready), p.labels.join());
+  });
+}
+
+test("handOver counts the tickets a queue still holds", () => {
   stalledFor(reviewed({ remaining: 2 }), /a drained queue \(2 tickets remain\)/);
-  stalledFor(reviewed({ remaining: 1 }), /a drained queue \(1 ticket remains\)/);
 });
 
-test("handOver treats an unreadable queue as not drained", () => {
-  stalledFor(reviewed({ remaining: new Error("rate limited") }), /a drained queue \(could not read it\)/);
-});
-
-test("handOver needs the PR's head at the commit the review kept, even when the branch moved there too", () => {
-  const r = reviewed();
-  r.s.local = "c2";
-  r.s.prs[0]!.headRefOid = "c2";
-  stalledFor(r, /its head at c1, the commit the review kept/);
-});
-
-test("handOver stalls the PR again when its head moves while it is marked ready", () => {
-  const r = reviewed();
-  r.s.onEdit = () => (r.s.prs[0]!.headRefOid = "c2");
-  stalledFor(r, /its head at c1, the commit the review kept/);
-  assert.ok(r.s.prs[0]!.labels.includes(cfg.stalled));
-});
-
-test("handOver ignores a local tip that moved after the review was published", () => {
+test("handOver of a closed PR reports it and writes nothing", () => {
   const { lc, s, attempt } = reviewed();
-  s.local = "c2";
-  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
-});
-
-test("handOver needs the same PR on the expected base", () => {
-  const r = reviewed();
-  r.s.prs[0]!.baseRefName = "main";
-  stalledFor(r, /the base .dev. \(it targets main\)/);
-  const gone = reviewed();
-  gone.s.prs = [];
-  assert.equal(gone.lc.handOver(7, gone.attempt, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
+  s.prs = [];
+  s.calls.length = 0;
+  assert.equal(lc.handOver(7, attempt, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
+  assert.deepEqual(writes(s), []);
 });
 
 // Invariant 8: every read of the PR shows the loop's own writes.
@@ -501,7 +535,7 @@ test("a push GitHub never shows keeps the PR stalled once SETTLE_MS has passed",
 
 test("a stall GitHub shows late still stalls", () => {
   const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], lag: 2 });
-  lc.beginReview(7);
+  lc.beginReview(7, "c1", "owner");
   assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && s.waited > 0);
 });
 

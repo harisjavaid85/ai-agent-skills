@@ -28,7 +28,7 @@ This skill runs a queue; it never fills one. Point it at a slug `to-tickets` has
 | `plan` | Print the frontier and stop. Writes nothing to the tracker or the branches |
 | `implement <ticket>` | Take one workable ticket from open to closed, and publish it |
 | `pr` | Open or refresh the draft PR |
-| `review` | Review the PR |
+| `review` | Review the PR, if it could be handed over afterwards (§3) |
 
 ## Runtimes
 
@@ -129,8 +129,10 @@ The PR's labels say which of the two it is, and the loop verifies both states ra
 
 | Labels | Means |
 | --- | --- |
-| `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not approve the PR's head. If it stopped early, unstick it and relaunch; do not review yet. Otherwise settle what the latest verdict names, then re-run the `review` phase |
+| `spec:<slug>` + `needs-info` | The loop stopped early, refused to review, or the review did not approve the PR's head. If it stopped early, unstick it and relaunch; do not review yet. Otherwise settle what the `Not reviewing` line or the latest verdict names, then re-run the `review` phase |
 | `spec:<slug>` + `ready-for-human` | Drained, and the cross-check approved the head it was handed over at. Yours to look at |
+
+Before every reviewer attempt, retries included, the loop checks that the PR could be handed over afterwards: open on the base, its head and the local `agent/<slug>` both at the commit the review starts from, the `spec:<slug>` label, the assignee, and a drained queue. If anything is missing it starts no reviewer session, leaves an open PR stalled, and says what: `Not reviewing: PR #119 is missing a drained queue (1 ticket remains)`. `--force` does not skip this. The same check, at the commit the review kept, runs again before the ready label is set and once it is.
 
 The third line of the review's verdict comment, `Reviewed: <start>..<end>`, names the commits it covers, after `<start>` up to `<end>`. An approval holds only while `<end>` is the PR's head: commits pushed since are unreviewed, so re-run the `review` phase.
 

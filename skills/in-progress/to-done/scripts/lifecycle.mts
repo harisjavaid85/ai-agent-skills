@@ -4,15 +4,19 @@
 //
 // Invariants (the reasons behind each function):
 // 1. Only handOver marks a PR ready.
-// 2. Ready needs the same open PR on the base, its head at the commit the
-//    review attempt kept, a drained queue, that attempt finished, and a new
-//    approved verdict from it that names exactly the attempt's range.
+// 2. Ready needs the PR to pass the check (4), the review attempt finished, and
+//    a new approved verdict from it that names exactly the attempt's range.
 // 3. A verdict speaks for the commits it names, and no others. It is a comment
 //    by the loop's own user whose first line is the marker, whose second,
 //    `Cross-check: <outcome>`, is its outcome, and whose third,
 //    `Reviewed: <start>..<end>`, is git's range in full ids.
-// 4. A review stalls the PR, and checks its identity and base, before
-//    anything else it does.
+// 4. The loop checks the PR's state every time it relies on it, with one check
+//    (#lacks), against the one commit it is working on: the review's start
+//    before every reviewer attempt, retries included, and the end of the
+//    attempt's range before the ready label is set and in the read that
+//    confirms it. An attempt stalls an open PR before the check. A failure
+//    leaves it stalled, and once the ready label is set, so does anything else
+//    that keeps the PR from being confirmed.
 // 5. Every push goes through publish, which checks the expected PR, stalls it
 //    if ready, then pushes.
 // 6. No run starts by publishing commits an earlier run left behind.
@@ -23,7 +27,7 @@
 //    before any check judges what it sees. Another PR, or one on another base,
 //    is judged at once.
 
-import { compareToOrigin, prBaseFailure, reviewTargetFailure, targetsBase } from "./base.mts";
+import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
 import { git, quote, sh } from "./git.mts";
 
 export type Pr = { number: number; baseRefName: string; headRefOid: string; labels: string[]; assignees: string[] };
@@ -247,42 +251,51 @@ export class Lifecycle {
     if (tip) this.#wrote(pr?.number, { head: tip });
   }
 
-  /** Before the first reviewer attempt: why the published PR is not what the reviewer would read, or undefined. */
-  reviewable(number: number): string | undefined {
-    const pr = this.find();
-    if (pr?.number !== number) return "PR #" + number + " is no longer " + this.cfg.branch + "'s open PR.";
-    return reviewTargetFailure(pr, this.cfg.base, this.host.localTip());
-  }
-
-  /** Invariant 4: before each reviewer attempt. Returns the verdicts that predate it. */
-  beginReview(number: number): Set<string> {
-    const pr = this.#require(number);
-    this.#know(number);
-    if (pr.labels.includes(this.cfg.ready) || !pr.labels.includes(this.cfg.stalled)) this.#stall(number);
+  /**
+   * Invariant 4, before each reviewer attempt: stalls the PR, then checks it at
+   * `start`, the commit the review starts from. Returns the verdicts that
+   * predate the attempt, or what the PR is missing, which means no attempt.
+   */
+  beginReview(number: number, start: string, assignee: string): Set<string> | string {
+    let pr = this.find();
+    if (pr?.number === number) {
+      this.#know(number);
+      if (pr.labels.includes(this.cfg.ready) || !pr.labels.includes(this.cfg.stalled)) pr = this.#stall(number, false);
+    }
+    const missing = this.#lacks(pr, number, start, assignee);
+    if (missing.length > 0) return missingLine(number, missing);
     return this.#verdictIds(this.host.comments(number));
   }
 
-  /**
-   * Invariants 1 to 3, after the review's fixes are published: marks the PR
-   * ready, or keeps it stalled. Returns what it lacks, or undefined.
-   */
-  handOver(number: number, attempt: Attempt, assignee: string): string | undefined {
-    const pr = this.find();
-    if (pr?.number !== number) return stays(number, ["an open pull request"]);
+  /** Invariant 4: what `pr`, as just read, lacks of everything ready needs apart from the verdict, at `commit`. */
+  #lacks(pr: Pr | undefined, number: number, commit: string, assignee: string): string[] {
+    if (pr?.number !== number) return ["an open pull request"];
+    const { base, branch, specLabel } = this.cfg;
     const missing: string[] = [];
-    const { start, end } = attempt.range;
-    const headAtEnd = "its head at " + end + ", the commit the review kept";
-    if (pr.headRefOid !== end) missing.push(headAtEnd);
-    if (pr.baseRefName !== this.cfg.base) missing.push(targetsBase(pr, this.cfg.base));
-    if (!pr.labels.includes(this.cfg.specLabel)) missing.push(labelPart(this.cfg.specLabel));
+    if (pr.baseRefName !== base) missing.push(targetsBase(pr, base));
+    if (pr.headRefOid !== commit) missing.push("its head at " + commit + " (it is at " + pr.headRefOid + ")");
+    const tip = this.host.localTip();
+    if (tip !== commit) missing.push("the local `" + branch + "` at " + commit + (tip ? " (it is at " + tip + ")" : " (it does not exist)"));
+    if (!pr.labels.includes(specLabel)) missing.push(labelPart(specLabel));
     if (assignee && !pr.assignees.includes(assignee)) missing.push("an assignment to @" + assignee);
-    let remaining: number | undefined;
     try {
-      remaining = this.host.remaining();
+      const remaining = this.host.remaining();
+      if (remaining > 0) missing.push("a drained queue (" + remaining + (remaining === 1 ? " ticket remains)" : " tickets remain)"));
     } catch {
       missing.push("a drained queue (could not read it)");
     }
-    if (remaining) missing.push("a drained queue (" + remaining + (remaining === 1 ? " ticket remains)" : " tickets remain)"));
+    return missing;
+  }
+
+  /**
+   * Invariants 1 to 4, after the review's fixes are published: marks the PR
+   * ready, or keeps it stalled. Returns what it lacks, or undefined.
+   */
+  handOver(number: number, attempt: Attempt, assignee: string): string | undefined {
+    const { start, end } = attempt.range;
+    const pr = this.find();
+    const missing = this.#lacks(pr, number, end, assignee);
+    if (pr?.number !== number) return stays(number, missing);
     if (attempt.unfinished) missing.push("a finished review attempt (" + attempt.unfinished + ")");
 
     const comments = this.host.comments(number);
@@ -302,18 +315,27 @@ export class Lifecycle {
       this.#stall(number, false);
       return stays(number, missing);
     }
-    this.host.ensureLabel(this.cfg.ready);
-    this.#editLabels(number, [this.cfg.ready], [this.cfg.stalled]);
-    const after = this.find();
-    if (after?.number !== number) return stays(number, ["an open pull request"]);
-    if (after.headRefOid !== end) {
-      this.#stall(number, false);
-      return stays(number, [headAtEnd]);
+    const { ready, stalled } = this.cfg;
+    this.host.ensureLabel(ready);
+    let after: Pr | undefined;
+    let unmet: string[];
+    try {
+      this.#editLabels(number, [ready], [stalled]);
+      after = this.find();
+      unmet = this.#lacks(after, number, end, assignee);
+      if (after?.number === number) {
+        if (!after.labels.includes(ready)) unmet.push(labelPart(ready));
+        if (after.labels.includes(stalled)) unmet.push("removal of " + labelPart(stalled));
+      }
+    } catch (e) {
+      this.#editLabels(number, [stalled], [ready]);
+      throw e;
     }
-    const labels: string[] = [];
-    if (!after.labels.includes(this.cfg.ready)) labels.push(labelPart(this.cfg.ready));
-    if (after.labels.includes(this.cfg.stalled)) labels.push("removal of " + labelPart(this.cfg.stalled));
-    return labels.length > 0 ? stays(number, labels) : undefined;
+    if (unmet.length === 0) return undefined;
+    // A PR that is no longer open cannot be read back, so its stall goes unconfirmed.
+    if (after?.number === number) this.#stall(number, false);
+    else this.#editLabels(number, [stalled], [ready]);
+    return stays(number, unmet);
   }
 
   /** The same open PR, on the base; throws otherwise. */
@@ -325,8 +347,8 @@ export class Lifecycle {
     return pr;
   }
 
-  /** Moves the PR to stalled and confirms it, on the base unless the caller already reports a retarget; throws when it cannot. */
-  #stall(number: number, checkBase = true): void {
+  /** Moves the PR to stalled and returns the read that confirms it, on the base unless the caller already reports a retarget; throws when it cannot. */
+  #stall(number: number, checkBase = true): Pr {
     const { stalled, ready } = this.cfg;
     this.host.ensureLabel(stalled);
     this.#editLabels(number, [stalled], [ready]);
@@ -334,6 +356,7 @@ export class Lifecycle {
     if (pr?.number !== number || pr.labels.includes(ready) || !pr.labels.includes(stalled) || (checkBase && prBaseFailure(pr, this.cfg.base))) {
       throw new Error("could not stall PR #" + number);
     }
+    return pr;
   }
 
   /** Spec label, assignee, exactly one of stalled or ready; any repair sets stalled. Returns what is still missing. */

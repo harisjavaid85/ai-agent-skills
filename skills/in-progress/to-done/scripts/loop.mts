@@ -1144,27 +1144,28 @@ function reviewPostcondition(kept: unknown, reviewStart: string): string | undef
 }
 
 /**
- * Runs the reviewer once, on its own branch: the loop lands its whole fixes up
- * to the commit it reports and saves the rest. Only a verdict this attempt
- * posts counts, and only if it finished.
+ * Runs the reviewer once, on its own branch cut at reviewStart: the loop lands
+ * its whole fixes up to the commit it reports and saves the rest. Only a
+ * verdict this attempt posts counts, and only if it finished. Returns what the
+ * PR is missing, without starting a session, when it is not ready for review.
  */
-async function runPrReviewer(pr: number): Promise<Attempt> {
+async function runPrReviewer(pr: number, reviewStart: string, assignee: string): Promise<Attempt | string> {
   // First, so whatever stops this attempt leaves the PR stalled.
-  const before = lc.beginReview(pr);
+  const before = lc.beginReview(pr, reviewStart, assignee);
+  if (typeof before === "string") return before;
 
   const refusal = reviewRefusal();
   if (refusal) fail(`Cannot review PR #${pr}: ${refusal}.\nFix that, then run the review on its own: ${rerun("review")}`);
 
-  const reviewStart = git(`rev-parse ${quote(`refs/heads/${BRANCH}`)}`);
   clearReview(saveCtx, REVIEW_BRANCH, pr);
   // Computed here, so the prompt carries a commit rather than a branch name to quote.
-  const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(`refs/heads/${BRANCH}`)}`);
+  const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(reviewStart)}`);
   let kept = reviewStart;
   let unfinished: string | undefined;
   try {
     const result = await runPhase("pr-reviewer", () =>
       runSession("pr-reviewer", {
-        ...phaseOpts({ branch: REVIEW_BRANCH, base: BRANCH, deps: true }),
+        ...phaseOpts({ branch: REVIEW_BRANCH, base: reviewStart, deps: true }),
         name: "pr-reviewer",
         agent: agentFor("prReviewer"),
         promptFile: promptPath("pr-reviewer.md"),
@@ -1202,8 +1203,13 @@ async function runPrReviewer(pr: number): Promise<Attempt> {
     unfinished = "it reported no valid outcome";
   }
 
-  fastForwardShared(kept);
-  if (kept !== reviewStart) console.error(`   review kept ${git(`rev-parse --short ${kept}`)} on ${BRANCH}`);
+  if (git(`rev-parse ${quote(`refs/heads/${BRANCH}`)}`) === reviewStart) {
+    fastForwardShared(kept);
+    if (kept !== reviewStart) console.error(`   review kept ${git(`rev-parse --short ${kept}`)} on ${BRANCH}`);
+  } else {
+    // Not thrown: handOver then names the commits, and the PR stays stalled.
+    unfinished ??= `${BRANCH} moved during the review`;
+  }
   const slot = saveBailOut(saveCtx, REVIEW_BRANCH, { review: pr }, { reason: unfinished ?? "a fix was blocked" });
   if (slot) {
     console.error(`   kept the review's unfinished work as ${slot}`);
@@ -1251,9 +1257,10 @@ const publish = (): Promise<void> => withRetry("push", () => lc.publish());
 
 /** Reviews the PR, publishes the fixes, then hands it over or keeps it stalled. Returns what it lacks. */
 async function reviewAndHandOver(pr: number, assignee: string): Promise<string | undefined> {
-  const unreviewable = lc.reviewable(pr);
-  if (unreviewable) return `Not reviewing: ${unreviewable}`;
-  const attempt = await withRetry("pr-reviewer", () => runPrReviewer(pr));
+  // Pinned across retries, so a branch that moves between attempts is caught.
+  const reviewStart = git(`rev-parse ${quote(`refs/heads/${BRANCH}`)}`);
+  const attempt = await withRetry("pr-reviewer", () => runPrReviewer(pr, reviewStart, assignee));
+  if (typeof attempt === "string") return `Not reviewing: ${attempt}`;
   await publish();
   return withRetry("hand over", () => lc.handOver(pr, attempt, assignee));
 }

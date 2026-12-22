@@ -697,6 +697,62 @@ if (process.env.CONTRACT_CASE) {
     assert.match(r.stderr, /Handed PR #7 to @me\./);
   });
 
+  /** How many reviewer sessions the run started. */
+  const reviewers = (f: { stub: string }): number =>
+    existsSync(path.join(f.stub, "calls")) ? readFileSync(path.join(f.stub, "calls"), "utf8").split("\n").filter((l) => l.startsWith("reviewer ")).length : 0;
+  /** Commits to agent/demo, then moves it and, since the stub gh reads it, the PR's head. */
+  const MOVE = (body: string) => 'wt="$STUB_DIR/move"; git worktree add -q --detach "$wt" agent/demo; (cd "$wt"; ' + body + '; git add -A; git commit -q -m moved; git update-ref refs/heads/agent/demo HEAD); git worktree remove --force "$wt"; ';
+
+  test("a PR whose queue is not drained is not reviewed, with --force too, and names what is missing", () => {
+    for (const force of [[], ["--force"]]) {
+      const f = reviewFixture("hooks; init; transcript; " + VERDICT + "; " + outcome("$(git rev-parse HEAD)"));
+      const wt = path.join(f.root, "reopen");
+      G(f.target, "worktree", "add", "-q", wt, "agent/demo");
+      put(wt, ".scratch/demo/issues/02-b.md", "# 02: B\n\nStatus: ready-for-agent\n");
+      G(wt, "commit", "-q", "-a", "-m", "reopen");
+      G(f.target, "worktree", "remove", "--force", wt);
+      G(f.target, "push", "-q", "origin", "agent/demo");
+      const r = driver(f, "review", ...force);
+      assert.equal(r.status, 2, r.stderr);
+      assert.equal(statusOf(r).outcome.reason, "Not reviewing: PR #7 is missing a drained queue (1 ticket remains)");
+      assert.equal(reviewers(f), 0);
+    }
+  });
+
+  for (const [label, body, missing] of [
+    ["the queue changed", "sed -i 's/Status: closed/Status: ready-for-agent/' .scratch/demo/issues/02-b.md", /a drained queue \(1 ticket remains\)$/],
+    ["the branch and the PR's head moved together", "echo x > x.txt", /its head at [0-9a-f]{40} \(it is at [0-9a-f]{40}\) and the local `agent\/demo` at [0-9a-f]{40} \(it is at [0-9a-f]{40}\)$/],
+  ] as const) {
+    test("no second reviewer session starts when " + label + " after a first attempt failed", () => {
+      const f = reviewFixture("hooks; init; transcript; " + MOVE(body) + 'result "API Error: 529 overloaded"; exit 1');
+      const r = driver(f, "review");
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stderr, /pr-reviewer: transient failure, retrying in 30s/);
+      assert.match(statusOf(r).outcome.reason, /^Not reviewing: PR #7 is missing /);
+      assert.match(statusOf(r).outcome.reason, missing);
+      assert.equal(reviewers(f), 1);
+      const labels = JSON.parse(readFileSync(path.join(f.stub, "pr.json"), "utf8")).labels;
+      assert.ok(labels.includes("needs-info") && !labels.includes("ready-for-human"), "the PR stays stalled: " + labels);
+    });
+  }
+
+  test("a branch that moves during a finished review: nothing lands, its fixes are saved, and the PR stays stalled, saying so", () => {
+    const f = reviewFixture("hooks; init; transcript; " + MOVE("echo x > x.txt") + fix(1) + VERDICT + "; " + outcome("$(git rev-parse HEAD)"));
+    const r = driver(f, "review");
+    assert.equal(r.status, 2, r.stderr);
+    const moved = G(f.target, "rev-parse", "agent/demo");
+    const kept = G(f.target, "rev-parse", "agent/demo.review-1");
+    assert.equal(G(f.target, "log", "-1", "--format=%s", moved), "moved");
+    assert.equal(G(f.target, "log", "-1", "--format=%s", kept), "fix1");
+    assert.equal(
+      statusOf(r).outcome.reason,
+      "PR #7 is missing its head at " + kept + " (it is at " + moved + ") and the local `agent/demo` at " + kept + " (it is at " + moved + ")" +
+        " and a finished review attempt (agent/demo moved during the review), so it stays a stalled PR",
+    );
+    const labels = JSON.parse(readFileSync(path.join(f.stub, "pr.json"), "utf8")).labels;
+    assert.ok(labels.includes("needs-info") && !labels.includes("ready-for-human"), "the PR stays stalled: " + labels);
+  });
+
   test("a reviewer reporting another mode: nothing lands, the branch is saved, the run exits as a systemic fault", () => {
     const f = reviewFixture(fix(1) + "hooks; init default; sleep 2; " + fix(2) + "done_");
     const r = driver(f, "review");

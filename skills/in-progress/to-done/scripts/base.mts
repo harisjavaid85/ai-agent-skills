@@ -66,18 +66,6 @@ export function baseRefusal(base: string, cmp: Comparison): string | undefined {
   return undefined;
 }
 
-/** One check before either review path: the PR the verdict lands on is the diff the reviewer reads. */
-export function reviewTargetFailure(
-  pr: { number: number; baseRefName: string; headRefOid: string },
-  base: string,
-  tip: string | undefined,
-): string | undefined {
-  const wrongBase = prBaseFailure(pr, base);
-  if (wrongBase) return wrongBase;
-  if (tip !== pr.headRefOid) return `the local agent branch is not PR #${pr.number}'s head; bring it level with the PR first.`;
-  return undefined;
-}
-
 /** A PR retargeted mid-run is a human's call: composing or reviewing it would work against another base. */
 export function prBaseFailure(pr: { number: number; baseRefName: string }, base: string): string | undefined {
   return pr.baseRefName === base ? undefined : `PR #${pr.number} targets ${pr.baseRefName}, not ${base}; retargeting is a human's call.`;
