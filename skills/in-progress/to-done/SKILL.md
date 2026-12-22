@@ -129,8 +129,10 @@ The PR's labels say which of the two it is, and the loop verifies both states ra
 
 | Labels | Means |
 | --- | --- |
-| `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not approve. If it stopped early, unstick it and relaunch; do not review yet. Otherwise settle what the latest verdict names, then re-run the `review` phase |
-| `spec:<slug>` + `ready-for-human` | Drained, and the cross-check approved. Yours to look at |
+| `spec:<slug>` + `needs-info` | The loop stopped early, or the review did not approve the PR's head. If it stopped early, unstick it and relaunch; do not review yet. Otherwise settle what the latest verdict names, then re-run the `review` phase |
+| `spec:<slug>` + `ready-for-human` | Drained, and the cross-check approved the head it was handed over at. Yours to look at |
+
+The third line of the review's verdict comment, `Reviewed: <start>..<end>`, names the commits it covers, after `<start>` up to `<end>`. An approval holds only while `<end>` is the PR's head: commits pushed since are unreviewed, so re-run the `review` phase.
 
 To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. For more work than a comment holds, publish another ticket with the slug's label and relaunch: the run keeps the branch and the PR, and builds only what is open. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Lifecycle, PrMismatch, SETTLE_MS, type Comment, type Host, type Pr, type RemoteBranch } from "./lifecycle.mts";
+import { Lifecycle, PrMismatch, SETTLE_MS, type Attempt, type Comment, type Host, type Pr, type RemoteBranch } from "./lifecycle.mts";
 
 const cfg = {
   branch: "agent/s",
@@ -117,9 +117,11 @@ const pr = (over: Partial<Pr> = {}): Pr => ({
   ...over,
 });
 
-const verdict = (id: string, line: string, mine = true): Comment => ({
+const RANGE = { start: "b0", end: "c1" };
+
+const verdict = (id: string, line: string, { mine = true, range = RANGE } = {}): Comment => ({
   id,
-  body: cfg.marker + "\nCross-check: " + line + "\n\nbody",
+  body: cfg.marker + "\nCross-check: " + line + "\nReviewed: " + range.start + ".." + range.end + "\n\nbody",
   viewerDidAuthor: mine,
 });
 
@@ -353,21 +355,21 @@ test("beginReview stops when the stall fails", () => {
 
 // Invariants 1 to 3: only handOver marks ready, and only when everything holds.
 
-function reviewed(over: Partial<State> = {}, comments = [verdict("v2", "approved")]) {
+function reviewed(over: Partial<State> = {}, comments = [verdict("v2", "approved")], range = RANGE) {
   const f = fake({ prs: [pr()], comments: [verdict("v1", "approved")], ...over });
-  const before = f.lc.beginReview(7);
+  const attempt: Attempt = { before: f.lc.beginReview(7), range };
   f.s.comments = [...f.s.comments, ...comments];
-  return { ...f, before };
+  return { ...f, attempt };
 }
 
 test("handOver marks an approved, drained, published PR ready", () => {
-  const { lc, s, before } = reviewed();
-  assert.equal(lc.handOver(7, { before }, "owner"), undefined);
+  const { lc, s, attempt } = reviewed();
+  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
   assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.ready, cfg.specLabel].sort());
 });
 
 const stalledFor = (r: ReturnType<typeof reviewed>, pattern: RegExp) => {
-  const out = r.lc.handOver(7, { before: r.before }, "owner")!;
+  const out = r.lc.handOver(7, r.attempt, "owner")!;
   assert.match(out, /^PR #7 is missing .*, so it stays a stalled PR$/);
   assert.match(out, pattern);
   assert.ok(!r.s.prs[0] || !r.s.prs[0].labels.includes(cfg.ready));
@@ -386,7 +388,7 @@ test("handOver ignores a verdict from before this attempt", () => {
 });
 
 test("handOver ignores a copied approval posted by someone else", () => {
-  stalledFor(reviewed({}, [verdict("v2", "unavailable (x)"), verdict("v3", "approved", false)]), /unavailable/);
+  stalledFor(reviewed({}, [verdict("v2", "unavailable (x)"), verdict("v3", "approved", { mine: false })]), /unavailable/);
 });
 
 test("handOver ignores a comment quoting the marker mid-text", () => {
@@ -411,14 +413,32 @@ test("handOver reads the outcome only from the line under the marker", () => {
 });
 
 test("handOver keeps an unfinished review attempt stalled", () => {
-  const { lc, s, before } = reviewed();
-  assert.match(lc.handOver(7, { before, unfinished: "it left uncommitted changes" }, "owner")!, /a finished review attempt \(it left uncommitted changes\)/);
+  const { lc, s, attempt } = reviewed();
+  assert.match(lc.handOver(7, { ...attempt, unfinished: "it left uncommitted changes" }, "owner")!, /a finished review attempt \(it left uncommitted changes\)/);
   assert.ok(s.prs[0]!.labels.includes(cfg.stalled));
 });
 
 test("handOver needs a Cross-check line", () => {
   stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nno line", viewerDidAuthor: true }]), /a .Cross-check:. line/);
 });
+
+const START = "0".repeat(39) + "a";
+const END = "0".repeat(39) + "b";
+const OTHER = "0".repeat(39) + "c";
+
+for (const [label, line] of [
+  ["is missing", ""],
+  ["is shortened", "Reviewed: " + START.slice(0, 7) + ".." + END.slice(0, 7)],
+  ["has another start", "Reviewed: " + OTHER + ".." + END],
+  ["has another end", "Reviewed: " + START + ".." + OTHER],
+  ["is not directly under the Cross-check line", "\nReviewed: " + START + ".." + END],
+] as const) {
+  test("handOver keeps the PR stalled when the Reviewed line " + label, () => {
+    const comment = { id: "v2", body: cfg.marker + "\nCross-check: approved\n" + line + "\n\nbody", viewerDidAuthor: true };
+    const r = reviewed({ prs: [pr({ headRefOid: END })], local: END }, [comment], { start: START, end: END });
+    stalledFor(r, new RegExp("a .Reviewed: " + START + "\\.\\." + END + ". line"));
+  });
+}
 
 test("handOver keeps a partial queue stalled", () => {
   stalledFor(reviewed({ remaining: 2 }), /a drained queue \(2 tickets remain\)/);
@@ -429,10 +449,24 @@ test("handOver treats an unreadable queue as not drained", () => {
   stalledFor(reviewed({ remaining: new Error("rate limited") }), /a drained queue \(could not read it\)/);
 });
 
-test("handOver needs the published head to be the local tip", () => {
+test("handOver needs the PR's head at the commit the review kept, even when the branch moved there too", () => {
   const r = reviewed();
   r.s.local = "c2";
-  stalledFor(r, /the branch tip/);
+  r.s.prs[0]!.headRefOid = "c2";
+  stalledFor(r, /its head at c1, the commit the review kept/);
+});
+
+test("handOver stalls the PR again when its head moves while it is marked ready", () => {
+  const r = reviewed();
+  r.s.onEdit = () => (r.s.prs[0]!.headRefOid = "c2");
+  stalledFor(r, /its head at c1, the commit the review kept/);
+  assert.ok(r.s.prs[0]!.labels.includes(cfg.stalled));
+});
+
+test("handOver ignores a local tip that moved after the review was published", () => {
+  const { lc, s, attempt } = reviewed();
+  s.local = "c2";
+  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
 });
 
 test("handOver needs the same PR on the expected base", () => {
@@ -441,24 +475,27 @@ test("handOver needs the same PR on the expected base", () => {
   stalledFor(r, /the base .dev. \(it targets main\)/);
   const gone = reviewed();
   gone.s.prs = [];
-  assert.equal(gone.lc.handOver(7, { before: gone.before }, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
+  assert.equal(gone.lc.handOver(7, gone.attempt, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
 });
 
 // Invariant 8: every read of the PR shows the loop's own writes.
 
 test("a push GitHub shows late still hands over, after waiting for it", () => {
-  const { lc, s, before } = reviewed({ lag: 3 });
+  const range = { start: "b0", end: "c2" };
+  const { lc, s, attempt } = reviewed({ lag: 3 }, [verdict("v2", "approved", { range })], range);
   s.local = "c2";
   lc.publish();
-  assert.equal(lc.handOver(7, { before }, "owner"), undefined);
+  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
   assert.ok(s.waited > 0 && s.waited < SETTLE_MS, String(s.waited));
 });
 
 test("a push GitHub never shows keeps the PR stalled once SETTLE_MS has passed", () => {
-  const { lc, s, before } = reviewed({ lag: 1000 });
+  const range = { start: "b0", end: "c2" };
+  const r = reviewed({ lag: 1000 }, [verdict("v2", "approved", { range })], range);
+  const { lc, s } = r;
   s.local = "c2";
   lc.publish();
-  stalledFor({ lc, s, before }, /the branch tip/);
+  stalledFor(r, /its head at c2/);
   assert.ok(s.waited >= SETTLE_MS, String(s.waited));
 });
 

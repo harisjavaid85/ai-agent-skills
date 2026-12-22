@@ -42,22 +42,26 @@ Do not push; the loop owns every remote write to the branch.
 
 ## Verdict comment
 
-One comment, whatever the outcome: a review that finds nothing still needs to say so. It opens with the marker line verbatim and the `Cross-check:` line right under it; the loop reads the outcome there.
+One comment, whatever the outcome: a review that finds nothing still needs to say so. It opens with the marker line verbatim, the `Cross-check:` line right under it, and the `Reviewed:` line right under that; the loop reads the outcome and the commits it covers there.
 
 ```markdown
 {{REVIEW_MARKER}}
 Cross-check: <approved | not approved (<reason>) | unavailable (<reason>)>
+Reviewed: {{FIXED_POINT}}..<end>
 
 {{DISCLAIMER}}
 
 ## Branch review
 
-<at most two sentences: what was reviewed, whether the branch delivers the intent, and the cross-check's verdict line>
+<at most two sentences: the first says whether this was a full or a partial review, and of what; then whether the branch delivers the intent, and the cross-check's verdict line>
 
 <findings groups>
 ```
 
 `Cross-check:` is `approved` when its report's verdict line says approved with no revision left unreviewed; `not approved (<reason>)` when it completed a round but not that (a decision pending, the budget spent, a last revision not re-reviewed); `unavailable (<reason>)` when it completed no round (a reviewer login or access issue, a reviewer sandbox that cannot start, or a round the script failed).
+
+`Reviewed:` names the commits this verdict speaks for, and is there whatever the `Cross-check:` value. `<end>` is the full 40-character sha of the commit you report as `kept` (**Output**, below), so post the verdict only after your last fix. The review is full when the range starts where the branch left `{{BASE}}`, as **FIXED_POINT** does, and partial when it starts later.
+
 Call the Skill tool with "writing-findings", and merge into the groups every item this review produced: the cross-check report's items, every kept implement run's items, every human comment (fixed, declined, or left for a decision), the tickets' carried items, and the title and subject checks. Decisions are the items worth a human's attention, so do not pad them to look thorough.
 
 ## Output

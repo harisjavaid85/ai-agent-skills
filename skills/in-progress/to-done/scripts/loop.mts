@@ -1209,7 +1209,7 @@ async function runPrReviewer(pr: number): Promise<Attempt> {
     console.error(`   kept the review's unfinished work as ${slot}`);
     unfinished ??= `a fix was blocked; its work is saved as ${slot}`;
   }
-  return { before, unfinished };
+  return { before, range: { start: fixedPoint, end: kept }, unfinished };
 }
 
 /**

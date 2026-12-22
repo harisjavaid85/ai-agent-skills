@@ -20,7 +20,14 @@ test("pr-reviewer.md treats only the loop user's marker-first comments as verdic
   assert.doesNotMatch(text, /AI disclaimer/);
 });
 
-test("the verdict opens with the marker, then the approval line and the disclaimer", () => {
+test("the verdict opens with the marker, then the approval line, the range line and the disclaimer", () => {
   const text = read("pr-reviewer.md");
-  assert.match(text, /\{\{REVIEW_MARKER\}\}\nCross-check: <approved \| not approved \(<reason>\) \| unavailable \(<reason>\)>\n\n\{\{DISCLAIMER\}\}/);
+  assert.match(text, /\{\{REVIEW_MARKER\}\}\nCross-check: <approved \| not approved \(<reason>\) \| unavailable \(<reason>\)>\nReviewed: \{\{FIXED_POINT\}\}\.\.<end>\n\n\{\{DISCLAIMER\}\}/);
+});
+
+test("the verdict's range ends at the commit reported as kept, and its first sentence says full or partial", () => {
+  const text = read("pr-reviewer.md");
+  assert.match(text, /`<end>` is the full 40-character sha of the commit you report as `kept`/);
+  assert.match(text, /whatever the `Cross-check:` value/);
+  assert.match(text, /the first says whether this was a full or a partial review/);
 });

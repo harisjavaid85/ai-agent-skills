@@ -601,7 +601,8 @@ if (process.env.CONTRACT_CASE) {
     script(f, "reviewer", typeof reviewer === "string" ? reviewer : reviewer(f.tag));
     return { ...f, start: G(f.target, "rev-parse", "agent/demo") };
   }
-  const VERDICT = String.raw`node -e 'const fs=require("fs");const f=process.env.STUB_DIR+"/comments.json";const c=fs.existsSync(f)?JSON.parse(fs.readFileSync(f)):[];c.push({id:"v"+c.length,body:"<!-- to-done:reviewed -->\nCross-check: approved",viewerDidAuthor:true});fs.writeFileSync(f,JSON.stringify(c))'`;
+  /** A verdict for the commits after the fork point, up to `kept` when the script set it, or else HEAD. */
+  const VERDICT = 'RANGE=$(git merge-base origin/main HEAD)..$(git rev-parse "${kept:-HEAD}") ' + String.raw`node -e 'const fs=require("fs");const f=process.env.STUB_DIR+"/comments.json";const c=fs.existsSync(f)?JSON.parse(fs.readFileSync(f)):[];c.push({id:"v"+c.length,body:"<!-- to-done:reviewed -->\nCross-check: approved\nReviewed: "+process.env.RANGE,viewerDidAuthor:true});fs.writeFileSync(f,JSON.stringify(c))'`;
   const fix = (n: number) => "echo " + n + " > fix" + n + ".txt; git add -A; git commit -q -m fix" + n + "; ";
   const outcome = (kept: string) => 'done_ "<outcome>{\\"kept\\":\\"' + kept + '\\"}</outcome>"';
 
@@ -674,6 +675,18 @@ if (process.env.CONTRACT_CASE) {
     assert.match(r.stderr, /Handed PR #7 to @me\./);
     const status = statusOf(r);
     assert.deepEqual([status.outcome.result, status.handed, status.pr, status.phase], ["finished", true, 7, "pr-reviewer"]);
+  });
+
+  test("a verdict posted before the review's last fix keeps the PR stalled, naming the range it should carry", () => {
+    const f = reviewFixture("hooks; init; transcript; " + VERDICT + "; " + fix(1) + outcome("$(git rev-parse HEAD)"));
+    const r = driver(f, "review");
+    assert.equal(r.status, 2, r.stderr);
+    const [start, end] = [G(f.target, "rev-parse", "main"), G(f.root + "/origin.git", "rev-parse", "agent/demo")];
+    assert.equal(G(f.target, "log", "-1", "--format=%s", end), "fix1");
+    assert.equal(
+      statusOf(r).outcome.reason,
+      "PR #7 is missing a `Reviewed: " + start + ".." + end + "` line under the verdict's `Cross-check:` line, so it stays a stalled PR",
+    );
   });
 
   test("a clean review with no fixes lands nothing and hands over", () => {

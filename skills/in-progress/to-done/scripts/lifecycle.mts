@@ -4,11 +4,13 @@
 //
 // Invariants (the reasons behind each function):
 // 1. Only handOver marks a PR ready.
-// 2. Ready needs the same open PR on the base, its head at the local tip, a
-//    drained queue, a finished review attempt, and a new approved verdict
-//    from that attempt.
-// 3. A verdict is a comment by the loop's own user whose first line is the
-//    marker; its second line, `Cross-check: <outcome>`, is its outcome.
+// 2. Ready needs the same open PR on the base, its head at the commit the
+//    review attempt kept, a drained queue, that attempt finished, and a new
+//    approved verdict from it that names exactly the attempt's range.
+// 3. A verdict speaks for the commits it names, and no others. It is a comment
+//    by the loop's own user whose first line is the marker, whose second,
+//    `Cross-check: <outcome>`, is its outcome, and whose third,
+//    `Reviewed: <start>..<end>`, is git's range in full ids.
 // 4. A review stalls the PR, and checks its identity and base, before
 //    anything else it does.
 // 5. Every push goes through publish, which checks the expected PR, stalls it
@@ -27,8 +29,12 @@ import { git, quote, sh } from "./git.mts";
 export type Pr = { number: number; baseRefName: string; headRefOid: string; labels: string[]; assignees: string[] };
 /** viewerDidAuthor: posted by the GitHub user the loop runs as. */
 export type Comment = { id: string; body: string; viewerDidAuthor: boolean };
-/** One reviewer attempt: the verdicts that predate it, and why it did not finish, when it did not. */
-export type Attempt = { before: Set<string>; unfinished?: string };
+/**
+ * One reviewer attempt: the verdicts that predate it, the commits it reviewed
+ * (after start, up to end, the commit it kept; full ids), and why it did not
+ * finish, when it did not.
+ */
+export type Attempt = { before: Set<string>; range: { start: string; end: string }; unfinished?: string };
 export type RemoteBranch = { state: "absent" } | { state: "unreadable" } | { state: "present"; tip: string };
 
 export interface Host {
@@ -264,7 +270,9 @@ export class Lifecycle {
     const pr = this.find();
     if (pr?.number !== number) return stays(number, ["an open pull request"]);
     const missing: string[] = [];
-    if (pr.headRefOid !== this.host.localTip()) missing.push("the branch tip");
+    const { start, end } = attempt.range;
+    const headAtEnd = "its head at " + end + ", the commit the review kept";
+    if (pr.headRefOid !== end) missing.push(headAtEnd);
     if (pr.baseRefName !== this.cfg.base) missing.push(targetsBase(pr, this.cfg.base));
     if (!pr.labels.includes(this.cfg.specLabel)) missing.push(labelPart(this.cfg.specLabel));
     if (assignee && !pr.assignees.includes(assignee)) missing.push("an assignment to @" + assignee);
@@ -282,9 +290,12 @@ export class Lifecycle {
     const verdict = comments.findLast((c) => fresh.has(c.id) && !attempt.before.has(c.id));
     if (!verdict) missing.push("a verdict comment");
     else {
-      const line = lines(verdict.body)[1]?.match(/^Cross-check:\s*(.+)$/)?.[1]?.trim();
-      if (!line) missing.push("a `Cross-check:` line under the verdict's marker");
-      else if (line !== "approved") missing.push("an independent cross-check: " + line);
+      const [, second, third] = lines(verdict.body);
+      const outcome = second?.match(/^Cross-check:\s*(.+)$/)?.[1]?.trim();
+      if (!outcome) missing.push("a `Cross-check:` line under the verdict's marker");
+      else if (outcome !== "approved") missing.push("an independent cross-check: " + outcome);
+      const reviewed = "Reviewed: " + start + ".." + end;
+      if (third !== reviewed) missing.push("a `" + reviewed + "` line under the verdict's `Cross-check:` line");
     }
 
     if (missing.length > 0) {
@@ -295,6 +306,10 @@ export class Lifecycle {
     this.#editLabels(number, [this.cfg.ready], [this.cfg.stalled]);
     const after = this.find();
     if (after?.number !== number) return stays(number, ["an open pull request"]);
+    if (after.headRefOid !== end) {
+      this.#stall(number, false);
+      return stays(number, [headAtEnd]);
+    }
     const labels: string[] = [];
     if (!after.labels.includes(this.cfg.ready)) labels.push(labelPart(this.cfg.ready));
     if (after.labels.includes(this.cfg.stalled)) labels.push("removal of " + labelPart(this.cfg.stalled));
