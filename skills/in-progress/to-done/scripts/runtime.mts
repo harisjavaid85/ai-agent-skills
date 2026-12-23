@@ -257,15 +257,21 @@ export function teardownAll(): void {
   tornDown = true;
   const groups = new Set(openGroups.keys());
   if (groups.size === 0) return;
-  for (const g of endGroups(groups, teardownKill, syncSleep) as number[]) console.error(survived(g, openGroups.get(g)!));
+  for (const g of endGroups(groups, teardownKill, syncSleep) as number[]) told.warn(survived(g, openGroups.get(g)!));
 }
 
-function installHandlers(): void {
+/** What the process tells its driver: the signal that ends it, before the exit, and each warning. */
+const told = { signal: (_name: string): void => {}, warn: (line: string): void => console.error(line) };
+
+/** The one handler of a signal and an exit. The driver calls it first, so whatever ends the run has a reason. */
+export function installHandlers(tell: Partial<typeof told> = {}): void {
+  Object.assign(told, tell);
   if (handlersInstalled) return;
   handlersInstalled = true;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       teardownAll();
+      told.signal(signal);
       process.exit(128 + constants.signals[signal]);
     });
   }
@@ -333,7 +339,7 @@ export function hostProvider({ session, kill = (pid, sig) => process.kill(pid, s
             groups.delete(g);
             openGroups.delete(g);
           }
-          for (const g of left) console.error(survived(g, session));
+          for (const g of left) told.warn(survived(g, session));
         },
       };
     },

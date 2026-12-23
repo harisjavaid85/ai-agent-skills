@@ -70,3 +70,23 @@ test("implementer.md hands back with the repo's own labels, on the local tracker
 test("pr-reviewer.md counts a close note only when the commits it names are on the branch", () => {
   assert.match(read("pr-reviewer.md"), /A close note counts only when every commit it names is on \*\*BRANCH\*\*/);
 });
+
+test("pr-composer.md leaves every push to the loop, and tells open-pr so", () => {
+  const text = read("pr-composer.md");
+  assert.match(text, /already published/);
+  assert.match(text, /push nothing/);
+  assert.doesNotMatch(text, /owns the push/);
+});
+
+test("pr-composer.md lists each stuck ticket's branch, and says when only the machine that ran the loop has it, and why", () => {
+  const text = read("pr-composer.md");
+  assert.match(text, /\*\*WIP_BRANCHES\*\* \(JSON array of `\{ "ticket", "branch", "why"\? \}`\)/);
+  assert.match(text, /only on the machine that ran the loop: <why>/);
+});
+
+test("SKILL.md describes the fields a caller reads, and its report relays every attention line", () => {
+  const text = read("SKILL.md");
+  assert.match(text, /^- `attention`: /m);
+  assert.match(text, /`handed`: true when this run handed the PR over/);
+  assert.match(text, /relay every `attention` line, after a successful run too/);
+});

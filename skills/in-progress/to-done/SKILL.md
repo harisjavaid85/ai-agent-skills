@@ -27,7 +27,7 @@ This skill runs a queue; it never fills one. Point it at a slug `to-tickets` has
 | --- | --- |
 | `auto` (default) | Plan → implement → commit → repeat until the queue drains, then open and review the PR |
 | `plan` | Print the frontier and stop. Writes nothing to the tracker or the branches |
-| `implement <ticket>` | Take one workable ticket from open to closed, and publish it |
+| `implement <ticket>` | Take one workable ticket from open to closed, and publish it. Also succeeds when an earlier run did the work and only the close was left |
 | `pr` | Open or refresh the draft PR |
 | `review` | Review the whole PR, or with `since=approved` only what is new, if it could be handed over afterwards (§3) |
 
@@ -84,11 +84,13 @@ Report any failure and stop. Do not repair the baseline as part of this skill.
 
 ### The shared branch
 
-The first launch sets the base, `base=` or else the branch checked out; later runs keep it, and an open PR's base wins. The loop cuts `agent/<slug>` from `origin/<base>` if it does not exist, and uses whatever it finds otherwise. The PR targets the base.
+The first launch sets the base, `base=` or else the branch checked out; later runs keep it, and an open PR's base wins. The loop cuts `agent/<slug>` from `origin/<base>` if it does not exist, and uses whatever it finds otherwise. The PR targets the base. Another machine takes `base=`, or else its checked-out branch, until a PR names the base.
+
+Every launch but `plan` first brings the branch level with origin, and the loop does so again before it picks a ticket and before finished work lands: commits only one side has are pushed or fetched. When both sides have commits the other lacks, it stops and moves neither. When someone commits to the branch while a ticket is built, that attempt is saved and the ticket built again on top of the commit.
 
 For a `.scratch/<slug>/` queue, nothing needs committing by hand. The loop copies the queue onto the branch itself, so the agents can read a ticket and record closing it. That seed is the handover: **before it, the working copy is the queue; after it, the branch is**, which is what the implementers write to, and the local analogue of the GitHub remote. A ticket an implementer hands back is committed there as well, its file only, and pushed, however the attempt ended; its code stays in the saved copy (§3).
 
-So a queue edited after the run starts is ignored, and the loop warns when it spots that. To change the queue mid-run, commit to `agent/<slug>` and push it; to start over, delete the branch locally and on origin, then relaunch. Do not check the branch out and leave it checked out. The loop moves the ref without touching a working tree, which would show as a phantom diff in yours.
+So a queue edited after the run starts is ignored, and the loop warns when it spots that. To change the queue mid-run, commit to `agent/<slug>`, here or on origin; to start over, delete the branch locally and on origin, then relaunch. Do not check the branch out and leave it checked out. The loop moves the ref without touching a working tree, which would show as a phantom diff in yours.
 
 ## 2. Launch
 
@@ -110,13 +112,22 @@ Pass every argument the user gave, unchanged and in order, except `--force` (bel
 
 `setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session dies mid-ticket the moment that session ends. A new session detaches it from that. Nothing is then watching stdout, hence the redirect. `$run` is the run's directory: `console.log` is its narrative, whose first line names the directory and the driver's pid; `status.json` is its state as data (§3); `run.pid` holds that pid; the phase-session logs land under `logs/`. Report the directory. Stop a run with `kill <pid>`.
 
-The loop checks its own launch and **refuses to start** when a ticket could not be read, when nothing is workable, when a `.scratch/<slug>/` directory shadows a live GitHub queue, when the base is ambiguous or `origin/<base>` lacks commits the local base has, or, for every phase but `plan`, when `agent/<slug>` differs from its remote branch. These are the mistakes no in-run guard catches, because they are about whether the loop was aimed at the right thing at all.
+A launch finishes what an earlier run left: it brings the branch level, completes the PR's labels and assignee, closes GitHub tickets whose work had landed, and saves unfinished attempts. It **refuses to start** only when going on would build on something wrong, or when it cannot go on:
 
-If it refuses, report the reason and stop. Do not pass `--force` on the user's behalf: that flag is for a human who has read the warning and decided it is fine anyway.
+- the branch and origin have diverged, or origin cannot be read;
+- a PR of the branch was squash- or rebase-merged, so a new one would hold the same commits again. The refusal names the branches to delete, and any later commits to keep first;
+- the base is ambiguous, or the branch is about to be cut while the local base has commits `origin/<base>` lacks;
+- a `.scratch/<slug>/` queue not yet on the branch sits beside open GitHub issues of the slug, or GitHub cannot be read to check;
+- the branch has more than one open PR;
+- nothing is open and there is nothing to hand over: a wrong slug, or a PR already approved at its head.
+
+With no open ticket but work not yet handed over, `auto` goes straight to the PR and its review. With open tickets but none workable, it refreshes the partial PR, when the branch has work, and exits `1`. A ticket that cannot be read, or a PR label that cannot be set, is reported and the run goes on.
+
+If it refuses, report the reason and stop. Do not pass `--force` on the user's behalf: it means one thing, use the local queue though GitHub has open issues for the slug, and that is a human's call.
 
 In the sandbox runtime it also refuses when the image is missing or was built from other Dockerfiles, naming `scripts/build-image.sh`. Run that from the target repo's root, let it finish, then retry.
 
-To inspect without launching, run `node <skill-dir>/scripts/loop.mts <slug> plan [base=<branch>]` in the foreground instead of the block above. It prints the `base`, `workable`, `remaining`, `excluded`, and the same warnings, writes nothing to the tracker or the branches, and leaves only a `status.json` in a run directory of its own.
+To inspect without launching, run `node <skill-dir>/scripts/loop.mts <slug> plan [base=<branch>]` in the foreground instead of the block above. It prints the `base`, `workable`, `remaining`, `excluded`, and `warnings`, which say what a launch would push, fetch, close, save or refuse. It reads the queue at the commit a launch would work from, writes nothing to the tracker or the branches, and leaves only a `status.json` in a run directory of its own.
 
 If your harness allows, watch `$run/console.log` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `is missing`, `Stopped early`, `Handed PR`) and the pid in `run.pid` ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
 
@@ -124,7 +135,7 @@ If your harness allows, watch `$run/console.log` for milestone lines (`→ ticke
 
 ## 3. Report the outcome
 
-The loop exits `0` when the queue drained, `1` when it stopped early. Either way it tries to open or refresh a draft PR; it runs the review only when the queue drained, so a run that stopped early leaves the PR stalled for a human instead.
+The loop exits `0` when the queue drained, `1` when it stopped early, a launch with no workable ticket included, and `2` on a refusal, a crash, or a single phase that failed. Unless it refused, it tries to open or refresh a draft PR, which needs a branch with commits `origin/<base>` lacks; it runs the review only when the queue drained, so a run that stopped early leaves the PR stalled for a human instead.
 
 The PR's labels say which of the two it is, and the loop verifies both states rather than assuming them:
 
@@ -144,23 +155,24 @@ The third line of the review's verdict comment, `Reviewed: <start>..<end>`, name
 
 To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then run `review since=approved`, or `review` for a full one. For more work than a comment holds, publish another ticket with the slug's label and relaunch: the run keeps the branch and the PR, and builds only what is open. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
 
-It is assigned to the token owner whenever the loop can resolve that login. Repeat any "missing" line the loop prints, because a draft PR with no label looks exactly like one still being worked on.
+It is assigned to the token owner whenever the loop can resolve that login.
 
-**A published ticket that is still open.** On `github` the loop closes a ticket only once its work is on the published `agent/<slug>`, so a ticket can be open though its work is there: closing it failed (the run stops and says so), the run was killed just before closing it, or the branch was pushed by hand after a refused launch. When the commits its close note names are on the published branch, the user closes the ticket and removes the `ready-for-agent` label. Then relaunch, or, when no ticket is left, run `pr` and then `review`, since a launch with nothing workable is refused.
+**A published ticket that is still open.** On `github` a ticket can be open though its work is on the published `agent/<slug>`: closing it failed, or the run was killed just before. Relaunch on the machine that built it, which closes it without building it again, or close it by hand.
 
 **A handed-back ticket** carries the `needs-info` label and a note with the question, and is not dispatched again until someone answers and sets it back to `ready-for-agent`. Answering is the user's. On `github`, they answer in a comment and swap the labels. On `local`, they do both in the ticket's file on `agent/<slug>`: open the branch in a temporary worktree (`git worktree add <dir> agent/<slug>`), answer under `## Comments`, set the `Status:` line to the repo's `ready-for-agent` label, commit, push, and remove the worktree. Then relaunch.
 
-When a run leaves unfinished tickets, the PR's **Stuck work** section names each stuck ticket and its one remote branch `agent/<slug>.wip-<N>`, which holds that ticket's latest attempt. Every attempt's work is saved in the local repo as `agent/<slug>.wip-<N>-<k>`, and work a review could not finish as `agent/<slug>.review-<k>`, named by the console line `kept the review's unfinished work as <slot>`. None of it is merged: take what is useful by hand before it is deleted.
+When a run leaves unfinished tickets, the PR's **Stuck work** section names each stuck ticket and the branch that holds its latest attempt: `agent/<slug>.wip-<N>` on origin, or the local copy when it could not be published, with the reason. The loop never overwrites work on that remote branch that this machine did not save. Every attempt's work is saved in the local repo as `agent/<slug>.wip-<N>-<k>`, the highest `<k>` being the latest, and work a review could not finish as `agent/<slug>.review-<k>`, named by the console line `kept the review's unfinished work as <slot>`. None of it is merged: take what is useful by hand before it is deleted.
 
 **Deleted copies.** Handing the PR over deletes the review copies. When a run opens or refreshes the PR, it deletes the copies of every closed ticket, whoever closed it: the remote branch first, then the local ones. The local ones stay when the remote branch holds work this machine did not save, or cannot be read or deleted, and so does a copy someone has committed to or checked out. The console names each branch that stays and why (`kept <branches>: <why>`), and each one deleted with its sha (`deleted <branch> (was <sha>)`), so `git branch <branch> <sha>` restores it until git prunes the commit.
 
 Read the outcome from `$run/status.json`, which the loop rewrites at every milestone and at exit:
 
-- `outcome`: `result` is `finished`, `stopped`, or `refused` (it ended before any phase session started), with `exitCode` and `reason`, the last line that explains a stop, a refusal, or a PR kept from a human.
-- `tickets`: `closed`, `remaining` (empty when the queue drained, `null` before the loop first read it), and `stuck`, each stuck ticket with its `agent/<slug>.wip-<N>` branch.
-- `pr`, and `handed`: true when the loop marked that PR ready for a human.
+- `outcome`: `result` is `finished` (exit `0`), `stopped`, or `refused` (it ended before any phase session started), with `exitCode` and `reason`: why the run ended, or why the PR was not handed over.
+- `attention`: what else needs a person, one line each, never repeating the reason: a ticket left to a human and why, a published ticket whose close failed, a saved copy that stays and why, work that could not be saved, a PR label or assignee that is missing, every `Warning:`. Empty when there is nothing, and not always empty after a success.
+- `tickets`: `closed`, `remaining` (empty when the queue drained, `null` before the loop first read it), and `stuck`, each ticket with unfinished work and the `branch` that holds its latest attempt: on origin once it is published there, else in the local repo.
+- `pr`, and `handed`: true when this run handed the PR over.
 - While it runs: `phase`, and `current`, the ticket and attempt in flight.
 
-Report whether the queue drained, the PR, whether it was handed over, and `outcome.reason` when it was not. A `status.json` with no `outcome` once the pid has ended means the driver was killed: report the console's last lines as they stand, not a conclusion about the PR. Leave the PR in draft; promoting it to ready is the user's call.
+Report whether the queue drained, the PR, whether it was handed over, and `outcome.reason` when it was not. Then relay every `attention` line, after a successful run too. A `status.json` with no `outcome` once the pid has ended means the driver was killed: report the console's last lines as they stand, not a conclusion about the PR. Leave the PR in draft; promoting it to ready is the user's call.
 
-**Complete when:** the user has the outcome, the PR, and the reason whenever the PR was not handed over.
+**Complete when:** the user has the outcome, the PR, the reason whenever the PR was not handed over, and every `attention` line.

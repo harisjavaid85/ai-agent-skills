@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { git, gitIn, message, quote, sh, shInput, word } from "./git.mts";
+import { git, gitIn, message, quote, said, sh, shInput, word } from "./git.mts";
 import { IncompleteError } from "./failures.mts";
 
 // The names a spec owns, and the branch, ref, and worktree queries shared by
@@ -114,20 +114,38 @@ export function removeWorktreeFor(branch: string): void {
   }
 }
 
+/** The commit a branch is at, undefined when it does not exist. */
+export const tipOf = (branch: string): string | undefined => (branchExists(branch) ? git(`rev-parse ${quote(`refs/heads/${branch}`)}`) : undefined);
+
 /**
- * Commits onto a branch by plumbing, not a checkout, so no working tree or
- * index moves. `stage` runs git commands against a private index that starts
- * as the branch's tree.
+ * Moves a branch from the commit the caller decided on (undefined: it does not
+ * exist) to another, or deletes it (`to` undefined). False, with nothing done,
+ * when it is no longer there: a commit made in between is never lost.
  */
-export function commitOnto(branch: string, commitMessage: string, stage: (staged: (args: string) => string) => void): void {
+export function moveBranch(branch: string, to: string | undefined, from: string | undefined): boolean {
+  const ref = quote(`refs/heads/${branch}`);
+  try {
+    git(to === undefined ? `update-ref -d ${ref} ${from}` : `update-ref ${ref} ${to} "${from ?? ""}"`);
+    return true;
+  } catch (e) {
+    if (tipOf(branch) !== from) return false;
+    throw e;
+  }
+}
+
+/**
+ * Commits onto a branch at `tip` by plumbing, not a checkout, so no working
+ * tree or index moves. `stage` runs git commands against a private index that
+ * starts as the tip's tree. False when the branch has left `tip` (moveBranch).
+ */
+export function commitOnto(branch: string, tip: string, commitMessage: string, stage: (staged: (args: string) => string) => void): boolean {
   const dir = mkdtempSync(path.join(tmpdir(), "to-done-index-"));
   const staged = (args: string): string => sh(`GIT_INDEX_FILE=${quote(path.join(dir, "index"))} git ${args}`);
   try {
-    const tip = git(`rev-parse ${quote(`refs/heads/${branch}`)}`);
     staged(`read-tree ${tip}`);
     stage(staged);
     const commit = shInput(`git commit-tree ${staged("write-tree")} -p ${tip} -F -`, commitMessage);
-    git(`update-ref ${quote(`refs/heads/${branch}`)} ${commit} ${tip}`);
+    return moveBranch(branch, commit, tip);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -135,42 +153,32 @@ export function commitOnto(branch: string, commitMessage: string, stage: (staged
 
 // Shell text, not the URL: a push URL can carry a credential, and commands end up in logs.
 export const PUSH_URL = '"$(git remote get-url --push origin)"';
-export type RemoteBranch = { state: "absent" } | { state: "unreadable" } | { state: "present"; tip: string };
+export type RemoteBranch = { state: "absent" } | { state: "unreadable"; why: string } | { state: "present"; tip: string };
 
 /** A branch as origin's push URL has it. ls-remote exits 2 only when the ref is absent; any other failure is unreadable. */
 export function remoteTip(branch: string): RemoteBranch {
-  const out = sh(`git ls-remote --exit-code ${PUSH_URL} ${quote(`refs/heads/${branch}`)} 2>/dev/null; echo "exit=$?"`);
-  const exit = out.match(/exit=(\d+)$/)?.[1];
-  if (exit === "2") return { state: "absent" };
+  let out: string;
+  try {
+    out = git(`ls-remote --exit-code ${PUSH_URL} ${quote(`refs/heads/${branch}`)}`);
+  } catch (e) {
+    return (e as { status?: number }).status === 2 ? { state: "absent" } : { state: "unreadable", why: said(e) };
+  }
   const tip = out.match(/^([0-9a-f]{40,64})\s/)?.[1];
-  return exit === "0" && tip ? { state: "present", tip } : { state: "unreadable" };
+  return tip ? { state: "present", tip } : { state: "unreadable", why: out };
 }
 
-/** The tickets that have a published recovery branch at origin's push URL, in order. A failed read is logged and reads as none. */
-export function remoteWips(shared: string): number[] {
+/** The tickets that have a published recovery branch at origin's push URL, in order, and the commit each is at. */
+export function remoteWips(shared: string): Map<number, string> {
   const prefix = `refs/heads/${shared}.wip-`;
-  try {
-    return git(`ls-remote ${PUSH_URL} ${quote(`${prefix}*`)}`)
-      .split("\n")
-      .map((line) => line.split("\t")[1] ?? "")
-      .filter((ref) => ref.startsWith(prefix) && /^\d+$/.test(ref.slice(prefix.length)))
-      .map((ref) => Number(ref.slice(prefix.length)))
-      .sort((a, b) => a - b);
-  } catch (e) {
-    console.error(`   could not list ${shared}.wip-* on origin: ${message(e)}`);
-    return [];
-  }
+  const wips = git(`ls-remote ${PUSH_URL} ${quote(`${prefix}*`)}`)
+    .split("\n")
+    .map((line) => line.split("\t") as [string, string?])
+    .filter(([, ref]) => ref?.startsWith(prefix) && /^\d+$/.test(ref.slice(prefix.length)))
+    .map(([tip, ref]) => [Number(ref!.slice(prefix.length)), tip] as const);
+  return new Map(wips.sort((a, b) => a[0] - b[0]));
 }
 
 /** Local branches matching a glob, by short name. */
 export function localBranches(glob: string): string[] {
-  try {
-    return git(`branch --list ${quote(glob)} --format='%(refname:short)'`)
-      .split("\n")
-      .map((b) => b.trim())
-      .filter(Boolean);
-  } catch (e) {
-    console.error(`   could not list ${glob} branches: ${message(e)}`);
-    return [];
-  }
+  return git(`for-each-ref --format='%(refname:lstrip=2)' ${quote(`refs/heads/${glob}`)}`).split("\n").filter(Boolean);
 }

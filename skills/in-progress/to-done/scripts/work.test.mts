@@ -26,7 +26,8 @@ const tmp = (prefix: string): string => {
 };
 const G = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }).trim();
-const ctx = (shared: string): SaveCtx => ({ tracker: "github", shared, disclaimer: "_d_" });
+const status = { attend: () => {}, settle: () => {} };
+const ctx = (shared: string): SaveCtx => ({ tracker: "github", shared, disclaimer: "_d_", status });
 
 /** A repo with a bare origin and the shared branches of each slug, in a directory whose path holds a space. */
 function repo(...slugs: string[]): string {
@@ -181,7 +182,7 @@ const put = (dir: string, content: string): void => {
   writeFileSync(path.join(dir, TICKET), content);
 };
 /** Spec s's local queue on its shared branch, ticket 2's attempt in a worktree, and what publishing pushes. */
-function handBack(publish?: () => void) {
+function handBack(publish?: () => void, level?: (r: string) => void) {
   const r = repo();
   G(r, "checkout", "-q", "-b", "agent/s");
   put(r, READY);
@@ -194,9 +195,11 @@ function handBack(publish?: () => void) {
     tracker: "local",
     shared: "agent/s",
     disclaimer: "_d_",
+    status,
     queue: {
       issues: ".scratch/s/issues",
       needsInfo: "waiting on us",
+      level: async () => level?.(r),
       publish: async () => {
         publish?.();
         published.push(G(r, "rev-parse", "agent/s"));
@@ -249,6 +252,54 @@ test("a ticket edited on the shared branch since the attempt started keeps that 
   assert.equal(G(r, "rev-parse", "agent/s"), edited);
   assert.deepEqual(published, []);
   assert.equal(branchExists("agent/s.wip-2-1"), true);
+});
+
+/** Puts a git first on PATH that runs `before` once, ahead of the first commit-tree. */
+function beforeCommit(before: string): void {
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const bin = tmp("to-done-bin-");
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ "$1" = commit-tree ] && mkdir "${bin}/once" 2>/dev/null && ${real} ${before}\nexec ${real} "$@"\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+}
+
+test("an answer written into the ticket file while its hand-back is being recorded is kept", async (t) => {
+  const { r, start, published, local, wt } = handBack();
+  put(wt, HANDED_BACK);
+  const answered = editShared(r, READY + "\nUse ISO dates.\n");
+  G(r, "update-ref", "refs/heads/agent/s", start);
+  const PATH = process.env.PATH;
+  t.after(() => (process.env.PATH = PATH));
+  beforeCommit(`update-ref refs/heads/agent/s ${answered}`);
+  await clearTicket(local, "agent/s.2", 2);
+  assert.equal(G(r, "rev-parse", "agent/s"), answered);
+  assert.deepEqual(published, []);
+  assert.equal(branchExists("agent/s.wip-2-1"), true);
+});
+
+test("an answer that reached only origin is brought in before a hand-back is recorded over it", async () => {
+  let answered = "";
+  const { r, start, local, wt } = handBack(undefined, (dir) => G(dir, "update-ref", "refs/heads/agent/s", answered));
+  put(wt, HANDED_BACK);
+  answered = editShared(r, READY + "\nUse ISO dates.\n");
+  G(r, "update-ref", "refs/heads/agent/s", start);
+  await clearTicket(local, "agent/s.2", 2);
+  assert.equal(G(r, "rev-parse", "agent/s"), answered);
+});
+
+test("a hand-back in a ticket file whose name git quotes is recorded", async () => {
+  const { r, local, wt } = handBack();
+  const seat = path.join(tmp("to-done cafe-"), "w");
+  G(r, "worktree", "add", "-q", seat, "agent/s");
+  const name = ".scratch/s/issues/03-café.md";
+  writeFileSync(path.join(seat, name), READY);
+  G(seat, "add", "-A");
+  G(seat, "commit", "-q", "-m", "café");
+  G(r, "worktree", "remove", seat);
+  G(r, "worktree", "remove", "--force", wt);
+  const attempt = worktree(r, "agent/s.3", "agent/s");
+  writeFileSync(path.join(attempt, name), HANDED_BACK);
+  await clearTicket(local, "agent/s.3", 3);
+  assert.equal(shared(r, name), HANDED_BACK.trim());
 });
 
 test("other tickets landing meanwhile do not keep a hand-back from being recorded", async () => {

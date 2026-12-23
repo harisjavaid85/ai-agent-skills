@@ -12,12 +12,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { commitOf, git, message, quote, sh, word } from "./git.mts";
-import { causes, classify, ContractError, IncompleteError, Refusal } from "./failures.mts";
-import { branchExists, commitOnto, isSlug, namespaceTags, reviewBranch, ticketBranch, ticketBranches } from "./branches.mts";
-import { clearReview, clearTicket, dropReviewCopies, publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
+import { commitOf, explain, git, message, quote, sh, word } from "./git.mts";
+import { causes, classify, ContractError, IncompleteError, Refusal, RemoteError } from "./failures.mts";
+import { branchExists, commitOnto, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf, worktreeFor } from "./branches.mts";
+import { clearReview, clearTicket, dropReviewCopies, publishStuckBranches, saveBailOut, stuckTickets, type Save, type SaveCtx, type StuckBranch } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
-import { blockFor, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, STILL_OPEN, type Attempt, type Config as LifecycleConfig } from "./lifecycle.mts";
+import { blockFor, Diverged, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, type Attempt, type Config as LifecycleConfig, type Standing } from "./lifecycle.mts";
 import { RunStatus } from "./status.mts";
 import { ticketNumber, ticketsIn, ticketStatus } from "./ticket-file.mts";
 import {
@@ -45,6 +45,7 @@ import {
 } from "./snapshot.mts";import {
   boundary,
   contractOf,
+  installHandlers,
   probeEnvironments,
   probeScript,
   readProbes,
@@ -67,6 +68,10 @@ import { checkRemote, gitUser, REGISTRY, registryOf, withArgs, type Probe, type 
 // Up here, like fail: every milestone and the exit go through it (status.mts).
 const STATUS = new RunStatus(process.pid);
 process.on("exit", (code) => STATUS.end(code));
+installHandlers({
+  signal: (name) => STATUS.say(`stopped by ${name}`, undefined, { reason: true }),
+  warn: (line) => STATUS.attend(line),
+});
 
 // Up here: the agent table below validates at module scope, past its const's TDZ.
 const fail = (reason: string): never => {
@@ -142,7 +147,7 @@ if (usage) fail(usage);
 const SETTINGS = resolveSettings(
   { runtime: keywords.runtime, skills: keywords.skills },
   process.env,
-  parseEnvFile(path.resolve(".to-done", "config")),
+  parseEnvFile(path.resolve(".to-done", "config"), (line) => STATUS.attend(line)),
 );
 
 // TO_DONE_<KNOB> sets every phase; TO_DONE_<KNOB>_<PHASE> overrides one.
@@ -228,12 +233,20 @@ type Frontier = {
   remaining: Ticket[];
   /** Agent-ready but not dispatchable, each with the reason it was skipped. */
   excluded: Excluded[];
+  /** Waiting on a person's answer, whichever run handed them back. */
+  handedBack: number[];
 };
-
-const EMPTY_FRONTIER: Frontier = { workable: [], remaining: [], excluded: [] };
 
 /** The GitHub tickets this run closed, and when. */
 const closedHere = new Map<number, number>();
+/** Tickets whose work is on the shared branch and which do not count as closed yet: when the work landed (ms), and on GitHub why the last close failed. */
+const landed = new Map<number, { at: number; failed?: string }>();
+/** Handed back, or failed ticketTries times: not dispatched again, also when the implementer did not set a hand-back's status. */
+const skipped = new Map<number, "handed back" | "out of tries">();
+
+// The keys of the attention entries this file takes back (status.mts).
+const ticketKey = (ticket: number): string => `ticket ${ticket}`;
+const PR_KEY = "pull request";
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -242,14 +255,18 @@ const SCRATCH_DIR = `.scratch/${slug}`;
 const SCRATCH_ISSUES = `${SCRATCH_DIR}/issues`;
 const BRANCH = `agent/${slug}`;
 const REVIEW_BRANCH = reviewBranch(BRANCH);
-// Local when the queue is on the shared branch (seeded) or in the working copy (not yet).
-const TRACKER = (() => {
-  try {
-    return queueRef() !== null || existsSync(path.resolve(SCRATCH_ISSUES)) ? "local" : "github";
-  } catch (e) {
-    return fail(`Could not read ${BRANCH} to find the ${slug} queue: ${message(e)}`);
-  }
-})();
+const SHARED_REF = `refs/heads/${BRANCH}`;
+
+// Set once by chooseQueue(), after the branch a local queue lives on is level
+// with origin: nothing reads the queue before.
+/** Local when the queue is on the shared branch (seeded) or in the working copy (not yet). */
+let TRACKER: "github" | "local";
+/** The queue's parent spec as every phase prompt names it. */
+let SPEC: string;
+/** Run context for the save subsystem, so it reads nothing from module scope. */
+let saveCtx: SaveCtx;
+/** `plan` only: the commit a launch would work from, which stands in for the shared branch. */
+let planAt: string | undefined;
 // Local git config, so a re-run from any checkout finds the base without base=.
 const BASE_KEY = `branch.${BRANCH}.toDoneBase`;
 const SPEC_LABEL = `spec:${slug}`;
@@ -258,14 +275,6 @@ const SPEC_LABEL = `spec:${slug}`;
 const IMAGE_NAME = setting("IMAGE") || `to-done:${repoTag()}`;
 
 const LABELS = resolveLabels();
-// Run context for the save subsystem, so it reads nothing from module scope.
-const saveCtx: SaveCtx = {
-  shared: BRANCH,
-  disclaimer: DISCLAIMER,
-  ...(TRACKER === "local"
-    ? { tracker: TRACKER, queue: { issues: SCRATCH_ISSUES, needsInfo: LABELS.needsInfo, publish: () => publish() } }
-    : { tracker: TRACKER }),
-};
 const SECRETS = readSecrets();
 /** The run's credential bindings, fixed here: nothing re-resolves them. */
 const BINDINGS = registry.bindAll({ run: RUN_DIR, secrets: SECRETS, launchEnv: { ...process.env }, runtime: RUNTIME });
@@ -281,7 +290,7 @@ const SKILLS = (() => {
 const AGENT_ENV = registry.agentEnv(RUN_DIR, BINDINGS, RUNTIME_NAME);
 
 console.error(`Skills: ${SKILLS.label}`);
-console.error(`Tracker: ${TRACKER}  Branch: ${BRANCH}`);
+console.error(`Branch: ${BRANCH}`);
 console.error(
   `Agents: ${Object.entries(AGENTS)
     .map(([p, a]) => `${p}=${a.model} (${a.effort})`)
@@ -297,7 +306,7 @@ for (const tool of registry.tools) {
   const { problem } = BINDINGS.get(tool.name)!;
   if (!problem) continue;
   if (tool.roles.some((r) => r !== "review")) bindingRefusals.push(problem);
-  else console.error(`Warning: ${problem}.\n  The review phase will refuse to start.`);
+  else STATUS.attend(`Warning: ${problem}.\n  The review phase will refuse to start.`, `review binding ${tool.name}`);
 }
 console.error(`Agent env: ${Object.keys(AGENT_ENV).sort().join("  ")}`);
 refuseAll([...bindingRefusals, ...("refusals" in GIT_USER ? GIT_USER.refusals : [])]);
@@ -308,7 +317,7 @@ refuseAll([...bindingRefusals, ...("refusals" in GIT_USER ? GIT_USER.refusals : 
 
 refuseAll([...checkIgnored(TARGET, RUN_DIR, SECRETS_AT), ...namespaceTags(TARGET, slug)]);
 if (existsSync(path.join(TARGET, ".sandcastle/.env"))) {
-  console.error(
+  STATUS.attend(
     `Warning: ${TARGET}/.sandcastle/.env is ignored; a run's environment comes only from .to-done/secrets, .to-done/config and the launching environment.`,
   );
 }
@@ -322,7 +331,6 @@ if (existsSync(path.join(TARGET, ".sandcastle/.env"))) {
     );
   }
 }
-requireQueue();
 const OVERLAY = path.join(TARGET, ".to-done", "Dockerfile");
 const CONTRACT = contractOf(
   baseDockerfileOf(SKILLS.tree, SKILLS_ROOT),
@@ -397,21 +405,6 @@ const lc = new Lifecycle(shellHost(lifecycleConfig(BASE), handOverRemaining, LAU
 STATUS.update((s) => {
   s.base = BASE;
 });
-/** The queue's parent spec as every phase prompt names it, resolved once. */
-const SPEC = resolveSpec();
-if (phase !== "plan") {
-  const refusal = lc.refusal();
-  if (refusal) fail(`Refusing to start: ${refusal}`);
-  // A run that died after opening the PR left it without its labels or assignee.
-  let missing: string | undefined;
-  try {
-    missing = lc.repair(ASSIGNEE);
-  } catch (e) {
-    fail(`Refusing to start: ${message(e)}`);
-  }
-  if (missing) fail(`Refusing to start: ${missing}; fix it on GitHub, then retry.`);
-}
-
 /** The rerun command for a phase, with this run's keyword and environment settings. */
 const rerun = (phase: string, since?: string): string => rerunCommand(LOOP_PATH, slug, phase, SETTINGS, explicitBase, since);
 
@@ -506,9 +499,12 @@ const phaseOpts = ({ branch, base, deps }: { branch: string; base?: string; deps
 /** Sandcastle fails fast on provider errors; without this one 429 ends the run. */
 async function withRetry<T>(label: string, fn: () => Promise<T> | T): Promise<T> {
   for (let attempt = 1; ; attempt++) {
+    // A turn of the event loop, so a signal that came during synchronous work ends the run here.
+    await new Promise((r) => setImmediate(r));
     try {
       return await fn();
     } catch (e) {
+      if (e instanceof IncompleteError) throw e;
       const kind = classify(e);
       if (kind === "systemic") {
         throw new IncompleteError(`${label} hit a systemic fault: ${message(e)}`);
@@ -586,21 +582,81 @@ function resolveSpec(): string {
       return specs.length === 1 ? `#${specs[0]!.number}` : "none";
     }
     const file = `${SCRATCH_DIR}/spec.md`;
-    const ref = queueRef();
-    const found = ref === null ? existsSync(path.resolve(file)) : git(`ls-tree --full-tree --name-only ${headRef(ref)} -- ${quote(file)}`) !== "";
+    const at = queueRef();
+    const found = at === null ? existsSync(path.resolve(file)) : git(`ls-tree --full-tree --name-only ${quote(at)} -- ${quote(file)}`) !== "";
     return found ? file : "none";
   } catch (e) {
     return fail(`Refusing to start: could not look up the ${slug} queue's parent spec: ${message(e)}`);
   }
 }
 
-/** Every read of the queue: status.json's `remaining` is the last one. */
-function recorded(frontier: Frontier): Frontier {
+/**
+ * Every read of the queue: status.json's `remaining`, `stuck` and each ticket's
+ * attention entry follow the last one. Only what may be dispatched stays workable.
+ */
+function recorded(read: Frontier): Frontier {
+  const frontier = { ...read, workable: read.workable.filter((t) => !landed.has(t.number) && !skipped.has(t.number)) };
+  const before = STATUS.status.tickets.remaining ?? [];
   STATUS.update((s) => {
     s.tickets.remaining = frontier.remaining.map((t) => t.number);
   });
+  for (const ticket of before) if (!frontier.remaining.some((t) => t.number === ticket)) STATUS.settle(ticketKey(ticket));
+  noteTickets(frontier);
+  recordStuck();
   return frontier;
 }
+
+type WhyLeft = { kind: "unclosed" | "handed back" | "out of tries" | "unreadable"; line: string };
+
+/** Why a ticket of the queue is left to a person, or undefined when it is not: workable, blocked by an open ticket, or not agent-ready. */
+function whyLeft(ticket: number, frontier: Frontier): WhyLeft | undefined {
+  const failed = landed.get(ticket)?.failed;
+  if (failed !== undefined) return { kind: "unclosed", line: closeFailed(ticket, failed) };
+  if (skipped.get(ticket) === "out of tries") {
+    return { kind: "out of tries", line: `ticket ${ticket} failed ${LIMITS.ticketTries} times; leaving it in the queue for a human` };
+  }
+  if (skipped.has(ticket) || frontier.handedBack.includes(ticket)) {
+    return { kind: "handed back", line: `ticket ${ticket} was handed back; leaving it for a human` };
+  }
+  const reason = frontier.excluded.find((t) => t.number === ticket)?.reason;
+  return reason === undefined ? undefined : { kind: "unreadable", line: `skipping ticket ${ticket}: ${reason}` };
+}
+
+const closeFailed = (ticket: number, why: string): string =>
+  `ticket ${ticket}'s work is published, but closing it failed: ${why}; relaunch to try again, or close it by hand`;
+
+/** One attention entry per ticket left to a person, and none for the rest. */
+function noteTickets(frontier: Frontier): void {
+  for (const { number } of frontier.remaining) {
+    const why = whyLeft(number, frontier);
+    if (why) STATUS.attend(`   ${why.line}`, ticketKey(number));
+    else STATUS.settle(ticketKey(number));
+  }
+}
+
+/** status.json's `stuck`, at every queue read and every save, so it holds however the run ends. */
+function recordStuck(): void {
+  const open = STATUS.status.tickets.remaining ?? [];
+  const done = (ticket: number): boolean => {
+    if (landed.has(ticket)) return true;
+    if (open.includes(ticket)) return false;
+    try {
+      return knownClosed(ticket);
+    } catch {
+      return false; // publishStuck reports it
+    }
+  };
+  setStuck(stuckTickets(BRANCH, done));
+}
+
+function setStuck(stuck: StuckBranch[]): void {
+  STATUS.update((s) => {
+    s.tickets.stuck = stuck.map(({ ticket, branch }) => ({ ticket, branch }));
+  });
+}
+
+/** Whether a ticket is closed where the queue is, or this run closed it. */
+const knownClosed = (ticket: number): boolean => closedHere.has(ticket) || ticketIsClosed(ticket, queueRef());
 
 function computeFrontier(): Frontier {
   return recorded(TRACKER === "github" ? githubFrontier() : localFrontier());
@@ -609,9 +665,9 @@ function computeFrontier(): Frontier {
 /** For hand-over: the branch's queue, read fresh; a failed or empty read throws rather than reading as drained. */
 function handOverRemaining(): number {
   if (TRACKER === "github") return recorded(githubFrontier()).remaining.length;
-  const files = ticketFilesAt(BRANCH);
+  const files = ticketFilesAt(SHARED_REF);
   if (ticketsIn(files).length === 0) throw new Error(`no queue on ${BRANCH}`);
-  return recorded(localFrontier(readLocalTickets(BRANCH, files))).remaining.length;
+  return recorded(localFrontier(readLocalTickets(SHARED_REF, files))).remaining.length;
 }
 
 type GithubIssue = {
@@ -658,6 +714,7 @@ function readGithubQueue(): Frontier {
   const remaining: Ticket[] = [];
   const workable: Ticket[] = [];
   const excluded: Excluded[] = [];
+  const handedBack: number[] = [];
 
   for (const issue of candidates) {
     const labels = issue.labels.map((l) => l.name);
@@ -665,7 +722,10 @@ function readGithubQueue(): Frontier {
 
     const ticket = { number: issue.number, title: issue.title, body: issue.body };
     remaining.push(ticket);
-    if (!labels.includes(LABELS.readyForAgent)) continue;
+    if (!labels.includes(LABELS.readyForAgent)) {
+      if (labels.includes(LABELS.needsInfo)) handedBack.push(issue.number);
+      continue;
+    }
     if (closedHere.has(issue.number)) {
       excluded.push({ number: issue.number, reason: "this run closed it, but GitHub still lists it as open; relaunch if you reopened it" });
       continue;
@@ -676,7 +736,7 @@ function readGithubQueue(): Frontier {
     else if (state.open === 0) workable.push(ticket);
   }
 
-  return { workable, remaining, excluded };
+  return { workable, remaining, excluded, handedBack };
 }
 
 type BlockerState = { open: number } | { reason: string };
@@ -769,17 +829,20 @@ type LocalTicket = {
 };
 
 function localFrontier(tickets = readLocalTickets(queueRef())): Frontier {
-
   const remaining: Ticket[] = [];
   const workable: Ticket[] = [];
   const excluded: Excluded[] = [];
+  const handedBack: number[] = [];
 
   for (const [number, record] of [...tickets].sort((a, b) => a[0] - b[0])) {
     if (record.status === "closed" || !inQueue([record.status])) continue;
 
     const ticket = { number, title: record.title, body: record.body };
     remaining.push(ticket);
-    if (record.status !== LABELS.readyForAgent) continue;
+    if (record.status !== LABELS.readyForAgent) {
+      if (record.status === LABELS.needsInfo) handedBack.push(number);
+      continue;
+    }
 
     let open = 0;
     let unreadable = record.blockedBy ? undefined : "its `Blocked by:` line could not be parsed";
@@ -796,37 +859,29 @@ function localFrontier(tickets = readLocalTickets(queueRef())): Frontier {
     else if (open === 0) workable.push(ticket);
   }
 
-  return { workable, remaining, excluded };
+  return { workable, remaining, excluded, handedBack };
 }
 
 /**
  * The seed commit is the handover: before it the queue is the working copy,
  * after it the branch, where implementers record a close. Reading the tree
- * afterwards redispatches closed tickets. `null` means the working tree.
+ * afterwards redispatches closed tickets. Returns the revision to read the
+ * queue at, the branch by its full name so a same-named tag never stands in, or
+ * `null` for the working tree.
  */
 function queueRef(): string | null {
-  return branchExists(BRANCH) && ticketFilesAt(BRANCH).length > 0 ? BRANCH : null;
+  const at = planAt ?? (branchExists(BRANCH) ? SHARED_REF : undefined);
+  return at !== undefined && ticketFilesAt(at).length > 0 ? at : null;
 }
 
-// Declarations, not `const` arrows: requireQueue() reads these at module scope,
-// past a const's TDZ.
-
-/** A branch as git must read it: by its full name, so a same-named tag never stands in. */
-function headRef(branch: string): string {
-  return quote(`refs/heads/${branch}`);
-}
-
-function refName(ref: string | null): string {
-  return ref ?? "your working tree";
-}
-
-/** The queue's file names at ref (`null`: the working copy), [] when it has none there. A failed read throws, so it never passes for an empty queue. */
-function ticketFilesAt(ref: string | null): string[] {
-  if (ref === null) {
+/** The queue's file names at a revision (`null`: the working copy), [] when it has none there. A failed read throws, so it never passes for an empty queue. */
+function ticketFilesAt(at: string | null): string[] {
+  if (at === null) {
     return existsSync(path.resolve(SCRATCH_ISSUES)) ? readdirSync(path.resolve(SCRATCH_ISSUES)) : [];
   }
-  return git(`ls-tree --full-tree --name-only ${headRef(ref)} -- ${SCRATCH_ISSUES}/`)
-    .split("\n")
+  // -z: git quotes a name holding other than ASCII without it.
+  return git(`ls-tree -z --full-tree --name-only ${quote(at)} -- ${SCRATCH_ISSUES}/`)
+    .split("\0")
     .filter(Boolean)
     .map((f) => path.posix.basename(f));
 }
@@ -836,17 +891,19 @@ function ticketFilesAt(ref: string | null): string[] {
  * sits beside the ticket). `--force` since the queue is often gitignored.
  */
 function seedQueue(): void {
-  commitOnto(BRANCH, `[Chore] Seed the ${slug} ticket queue\n\n${DISCLAIMER}`, (staged) => staged(`add --force -- ${SCRATCH_DIR}`));
+  const seed = (): boolean =>
+    commitOnto(BRANCH, tipOf(BRANCH)!, `[Chore] Seed the ${slug} ticket queue\n\n${DISCLAIMER}`, (staged) => staged(`add --force -- ${SCRATCH_DIR}`));
+  while (!seed()); // the branch moved meanwhile: onto its new tip
 }
 
 /** Fails rather than warns: `--force` overrides a judgement call, not a missing queue. */
 function requireQueue(): void {
   if (TRACKER !== "local") return;
-  const ref = queueRef();
-  if (ticketsIn(ticketFilesAt(ref)).length === 0) {
-    fail(`No \`NN-*.md\` tickets for ${slug} in ${refName(ref)}: it holds no files named \`NN-*.md\`. Wrong slug?`);
+  const at = queueRef();
+  if (ticketsIn(ticketFilesAt(at)).length === 0) {
+    fail(`No \`NN-*.md\` tickets for ${slug} in ${at === null ? "your working tree" : BRANCH}: it holds no files named \`NN-*.md\`. Wrong slug?`);
   }
-  if (ref === null) return; // nothing to drift from yet; the seed comes later
+  if (at === null) return; // nothing to drift from yet; the seed comes later
 
   // Blob hashes, not `git diff`: the queue lives only on the branch, so a diff
   // against the index would read every file as deleted. Every version the branch
@@ -855,7 +912,7 @@ function requireQueue(): void {
   try {
     const versions = new Set<string>();
     // diff-merges and showRoot: a merge's and a root commit's versions are otherwise left out.
-    const log = git(`-c log.showRoot=true log --full-history --diff-merges=separate --raw -z --no-abbrev --no-renames --format= ${headRef(ref)} -- ${SCRATCH_ISSUES}/`);
+    const log = git(`-c log.showRoot=true log --full-history --diff-merges=separate --raw -z --no-abbrev --no-renames --format= ${quote(at)} -- ${SCRATCH_ISSUES}/`);
     for (const [, id, file] of log.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\0([^\0]+)/g)) {
       versions.add(`${id} ${path.posix.basename(file!)}`);
     }
@@ -866,23 +923,23 @@ function requireQueue(): void {
     /* the drift check is advisory */
   }
   if (drifted.size > 0) {
-    console.error(
-      `Warning: your working tree and ${ref} disagree on ${[...drifted].sort().join(", ")}. ` +
+    STATUS.attend(
+      `Warning: your working tree and ${BRANCH} disagree on ${[...drifted].sort().join(", ")}. ` +
         `The loop reads the branch, so those edits are ignored; commit them there, or ` +
-        `delete ${ref} to restart the spec.`,
+        `delete ${BRANCH} to restart the spec.`,
     );
   }
 }
 
 /** The local queue's tickets by number. */
-function readLocalTickets(ref: string | null, files = ticketFilesAt(ref)): Map<number, LocalTicket> {
+function readLocalTickets(at: string | null, files = ticketFilesAt(at)): Map<number, LocalTicket> {
   const tickets = new Map<number, LocalTicket>();
   for (const file of ticketsIn(files)) {
     const number = ticketNumber(file)!;
     const body =
-      ref === null
+      at === null
         ? readFileSync(path.join(path.resolve(SCRATCH_ISSUES), file), "utf8")
-        : git(`show ${quote(`refs/heads/${ref}:${SCRATCH_ISSUES}/${file}`)}`);
+        : git(`show ${quote(`${at}:${SCRATCH_ISSUES}/${file}`)}`);
     // Strip the `# <NN>: ` (or older dash form) heading prefix; the number is the key.
     const title = (
       body.match(/^#\s+(.+)$/m)?.[1] ?? file.replace(/^\d+[-_]?/, "").replace(/\.md$/, "")
@@ -894,50 +951,189 @@ function readLocalTickets(ref: string | null, files = ticketFilesAt(ref)): Map<n
   return tickets;
 }
 
-/** Launch-time conditions no in-run guard catches: whether the loop was aimed right at all. */
-function launchWarnings(frontier: Frontier): string[] {
-  const warnings: string[] = [];
+// ---------------------------------------------------------------------------
+// The launch. Every phase but `plan` goes through launch(), which refuses only
+// for a reason in lifecycle invariant 6; `plan` says what it would do.
+// ---------------------------------------------------------------------------
 
-  if (frontier.excluded.length > 0) {
-    warnings.push(
-      `${frontier.excluded.length} ticket(s) could not be read, which usually means ` +
-        `the tracker or the token is unhealthy rather than the tickets:\n` +
-        frontier.excluded.map((e) => `     ${e.number}: ${e.reason}`).join("\n"),
-    );
+const refuseStart = (why: string): never => fail(`Refusing to start: ${why}`);
+const commits = (n: number): string => `${n} commit${n === 1 ? "" : "s"}`;
+
+/** A launch step: what fails in it refuses the start, except a fault that ends any run. */
+async function launchStep<T>(label: string, fn: () => T): Promise<T> {
+  try {
+    return await withRetry(label, fn);
+  } catch (e) {
+    if (e instanceof IncompleteError) throw e;
+    return refuseStart(message(e));
   }
+}
 
-  if (frontier.workable.length === 0) {
-    warnings.push(
-      frontier.remaining.length === 0
-        ? `no open ${LABELS.readyForAgent} tickets carry ${SPEC_LABEL}: wrong slug, or nothing to do`
-        : `${frontier.remaining.length} ticket(s) remain but none are workable: ` +
-            `every one is blocked by work outside the loop`,
-    );
+/** In this order: nothing is written before the squash check, and nothing seeded or saved before the queue is chosen. */
+async function launch(): Promise<void> {
+  const standing = await launchStep(`read ${BRANCH}`, () => lc.standing());
+  const merged = await launchStep("read merged PRs", () => lc.squashMerged(standing));
+  if (merged) refuseStart(merged);
+  if (standing.step === "stop") refuseStart(standing.why);
+  try {
+    await bringLevel("an earlier run left");
+  } catch (e) {
+    if (e instanceof IncompleteError) throw e;
+    refuseStart(message(e));
   }
+  await launchStep("complete the PR", completePr);
+  await chooseQueue(refuseStart);
+  for (const ticket of ticketBranches(BRANCH)) {
+    const at = landedAt(ticket, SHARED_REF);
+    if (at !== undefined) landed.set(ticket, { at });
+  }
+  await closeLanded(true);
+  await saveLeftovers();
+}
 
-  // A stray .scratch directory silently wins over a live GitHub queue.
+/** Lifecycle invariant 6: brings the shared branch level with origin. `which` names the commits a push publishes. Returns the step it took. */
+async function bringLevel(which = "origin lacked"): Promise<Standing["step"]> {
+  try {
+    const { step } = await withRetry(`read ${BRANCH}`, () => lc.standing());
+    if (step === "none") return step;
+    const did = await withRetry(step === "push" ? "push" : `level ${BRANCH}`, () => lc.level());
+    if (did.step === "push") console.error(`   published ${BRANCH}: ${commits(did.commits)} ${which}`);
+    if (did.step === "fetch") console.error(`   fetched ${BRANCH}: ${commits(did.commits)} from origin`);
+    return did.step;
+  } catch (e) {
+    if (e instanceof Diverged || e instanceof RemoteError) throw new IncompleteError(e.message);
+    throw e;
+  }
+}
+
+/** Whether the launch left the PR without a label or its assignee. */
+let prIncomplete = false;
+
+/** The PR's labels and assignee: a run that died after opening it left it without them. What cannot be set is reported, and the end of the run tries again. */
+function completePr(): void {
+  const missing = lc.repair(ASSIGNEE);
+  prIncomplete = missing !== undefined;
+  if (missing) STATUS.attend(`   ${missing}`, PR_KEY);
+  else STATUS.settle(PR_KEY);
+}
+
+/** Fixes the tracker, the save context and the spec for the run. `refuse` gets what keeps the queue from being chosen. */
+async function chooseQueue(refuse: (why: string) => void): Promise<void> {
+  let seeded: boolean;
+  try {
+    seeded = queueRef() !== null;
+  } catch (e) {
+    return fail(`Could not read ${BRANCH} to find the ${slug} queue: ${message(e)}`);
+  }
+  TRACKER = seeded || existsSync(path.resolve(SCRATCH_ISSUES)) ? "local" : "github";
+  saveCtx = {
+    shared: BRANCH,
+    disclaimer: DISCLAIMER,
+    status: STATUS,
+    ...(TRACKER === "local"
+      ? { tracker: TRACKER, queue: { issues: SCRATCH_ISSUES, needsInfo: LABELS.needsInfo, level: async () => void (await bringLevel()), publish } }
+      : { tracker: TRACKER }),
+  };
+  console.error(`Tracker: ${TRACKER}`);
+  requireQueue();
   if (TRACKER === "local") {
+    const doubled = await doubledQueue();
+    if (doubled && (seeded || force)) STATUS.attend(`Warning: ${doubled}. The loop works the local queue.`);
+    else if (doubled) refuse(`${doubled}. Only one queue can be worked: remove the other, or pass --force to use the local one.`);
+  }
+  SPEC = resolveSpec();
+}
+
+/** A stray .scratch directory would silently win over a live GitHub queue. Says so, or that it could not be checked. */
+async function doubledQueue(): Promise<string | undefined> {
+  try {
+    const open = await withRetry(`read ${SPEC_LABEL} issues`, () => openIssuesWith(SPEC_LABEL).length);
+    return open > 0 ? `${SCRATCH_ISSUES} makes this a local run, but GitHub also has open ${SPEC_LABEL} issues` : undefined;
+  } catch (e) {
+    return `${SCRATCH_ISSUES} makes this a local run, but GitHub could not be checked for open ${SPEC_LABEL} issues: ${explain(e)}`;
+  }
+}
+
+/** Whether the shared branch, at `at`, has commits origin/<base> lacks. */
+const hasWork = (at = branchExists(BRANCH) ? SHARED_REF : undefined): boolean =>
+  at !== undefined && !isAncestor(quote(at), quote(`refs/remotes/origin/${BASE}`));
+
+/** Why a run with no open ticket has nothing to do, or undefined when its work is still to be handed over. */
+function nothingToDo(at: string | undefined): string | undefined {
+  if (!at || !hasWork(at)) {
+    return `the ${slug} queue has no open ticket, and ${BRANCH} has no commits origin/${BASE} lacks: wrong slug, or nothing to do`;
+  }
+  const tip = git(`rev-parse ${quote(at)}`);
+  const pr = lc.handedOver(git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${tip}`), tip);
+  if (pr === undefined) return undefined;
+  return `the ${slug} queue has no open ticket, and PR #${pr} is already handed over, approved at ${tip}. To review it again, run ${rerun("review")}`;
+}
+
+/** What a launch would find and do, for `plan`: moves no branch and writes nothing to GitHub. */
+async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[] }> {
+  const warnings: string[] = [];
+  const would = (what: string): void => void warnings.push(`a launch would ${what}`);
+  const refuse = (why: string): void => would(`refuse: ${why}`);
+  planAt = tipOf(BRANCH);
+  try {
+    const standing = await withRetry(`read ${BRANCH}`, () => lc.standing());
+    planAt = standing.tip;
+    const merged = await withRetry("read merged PRs", () => lc.squashMerged(standing));
+    if (merged) refuse(merged);
+    else if (standing.step === "stop") refuse(standing.why);
+    else if (standing.step === "push") would(`push ${BRANCH}: ${commits(standing.commits)} origin lacks`);
+    else if (standing.step === "fetch") would(`fetch ${BRANCH}: ${commits(standing.commits)} from origin`);
+  } catch (e) {
+    refuse(message(e));
+  }
+  await chooseQueue(refuse);
+
+  const closes: number[] = [];
+  for (const ticket of ticketBranches(BRANCH)) {
+    const at = TRACKER === "github" && planAt ? landedAt(ticket, planAt) : undefined;
+    if (at === undefined) {
+      if (hasLeftover(ticket)) would(`save what an earlier run left of ticket ${ticket}, which can hand the ticket back`);
+      continue;
+    }
     try {
-      if (openIssuesWith(SPEC_LABEL).length > 0) {
-        warnings.push(
-          `${SCRATCH_ISSUES} made this a local run, but GitHub also has open ` +
-            `${SPEC_LABEL} issues. Only one of them will be worked.`,
-        );
-      }
-    } catch {
-      /* no gh, no remote, no ambiguity */
+      const issue = readIssue(ticket);
+      if (issue.closed || reopenedSince(ticket, at)) continue;
+      closes.push(ticket);
+      would(`close ticket ${ticket}, whose work is on ${BRANCH}, which can free the tickets it blocks`);
+    } catch (e) {
+      would(`try to close ticket ${ticket}, whose work is on ${BRANCH}, but ${message(e)}`);
     }
   }
 
-  return warnings;
+  const read = await withRetry("frontier", computeFrontier);
+  const stays = ({ number }: { number: number }): boolean => !closes.includes(number);
+  const frontier = { ...read, workable: read.workable.filter(stays), remaining: read.remaining.filter(stays), excluded: read.excluded.filter(stays) };
+  if (frontier.workable.length > 0) {
+    if (!planAt && LAUNCH.unpushed) refuse(LAUNCH.unpushed);
+  } else if (frontier.remaining.length > 0) {
+    if (closes.length === 0) would(`stop: ${noneWorkableReason(frontier)}`);
+  } else {
+    const nothing = nothingToDo(planAt);
+    if (nothing) refuse(nothing);
+    else would("open or refresh the PR and review it: no ticket is left");
+  }
+  return { frontier, warnings };
 }
 
-/** `ref` is where a local ticket is read: its own branch until it lands, then the shared one. */
-function ticketIsClosed(ticket: number, ref: string): boolean {
+/** Whether a ticket's own branch holds work a launch would save: commits the shared branch lacks, or uncommitted changes. */
+function hasLeftover(ticket: number): boolean {
+  const branch = ticketBranch(BRANCH, ticket);
+  if (!isAncestor(quote(`refs/heads/${branch}`), quote(planAt ?? `refs/remotes/origin/${BASE}`))) return true;
+  const worktree = worktreeFor(branch);
+  return worktree !== undefined && git(`-C ${quote(worktree)} status --porcelain`) !== "";
+}
+
+/** `at` is the revision a local ticket is read at: its own branch until it lands, then the shared one. */
+function ticketIsClosed(ticket: number, at: string | null): boolean {
   if (TRACKER === "github") {
     return sh(`gh api repos/{owner}/{repo}/issues/${ticket} --jq .state`) === "closed";
   }
-  return readLocalTickets(ref).get(ticket)?.status === "closed";
+  return readLocalTickets(at).get(ticket)?.status === "closed";
 }
 
 // ---------------------------------------------------------------------------
@@ -948,9 +1144,12 @@ function ticketIsClosed(ticket: number, ref: string): boolean {
 
 /** Cuts from origin/<base>. Seeds whenever the branch carries no queue, so a hand-cut branch is seeded too. */
 function ensureSharedBranch(): void {
-  if (!branchExists(BRANCH)) git(`branch --no-track ${BRANCH} ${quote(`refs/remotes/origin/${BASE}`)}`);
+  if (!branchExists(BRANCH)) {
+    if (LAUNCH.unpushed) refuseStart(LAUNCH.unpushed);
+    git(`branch --no-track ${BRANCH} ${quote(`refs/remotes/origin/${BASE}`)}`);
+  }
   storeBase();
-  if (TRACKER === "local" && ticketFilesAt(BRANCH).length === 0) seedQueue();
+  if (TRACKER === "local" && ticketFilesAt(SHARED_REF).length === 0) seedQueue();
 }
 
 function storeBase(): void {
@@ -958,21 +1157,21 @@ function storeBase(): void {
 }
 
 /**
- * Advances the shared branch to a branch or commit without a checkout, so the
- * host's tree is not ours to move. Always a fast-forward (serial loop, cut from
- * this tip); the assertion makes a surprise loud.
+ * Advances the shared branch to a commit without a checkout, so the host's tree
+ * is not ours to move. Only as a fast-forward from the commit it is at now:
+ * false when the branch holds commits `to` was not built on.
  */
-function fastForwardShared(to: string): void {
-  git(`merge-base --is-ancestor ${quote(`refs/heads/${BRANCH}`)} ${quote(to)}`);
-  git(`update-ref refs/heads/${BRANCH} ${git(`rev-parse ${quote(to)}`)}`);
+function fastForwardShared(to: string): boolean {
+  const at = tipOf(BRANCH)!;
+  return isAncestor(at, quote(to)) && moveBranch(BRANCH, git(`rev-parse ${quote(to)}`), at);
 }
 
 /** Recuts start here: whatever an earlier attempt left is saved first (save.mts). */
 const clearTicketBranch = (ticket: number): Promise<void> => clearTicket(saveCtx, ticketBranch(BRANCH, ticket), ticket);
 
-/** Lifecycle invariant 9: before the first queue read of a phase that dispatches, saves what a killed run left on any ticket's branch. */
+/** Lifecycle invariant 9: before the first queue read, saves what a killed run left on any ticket's branch. A landed ticket's branch is no leftover: it says the ticket is still to be closed. */
 async function saveLeftovers(): Promise<void> {
-  const tickets = ticketBranches(BRANCH);
+  const tickets = ticketBranches(BRANCH).filter((ticket) => !landed.has(ticket));
   if (tickets.length === 0) return;
   ensureSharedBranch(); // a save measures the attempt against it
   for (const ticket of tickets) await clearTicketBranch(ticket);
@@ -1097,7 +1296,7 @@ function implementerPostcondition(
   // On GitHub the loop closes the ticket itself, once the work is published.
   if (TRACKER === "github") return undefined;
   try {
-    if (!ticketIsClosed(ticket, branch)) return "reported the ticket closed but it is still open";
+    if (!ticketIsClosed(ticket, `refs/heads/${branch}`)) return "reported the ticket closed but it is still open";
   } catch (e) {
     return `could not confirm the ticket closed: ${message(e)}`;
   }
@@ -1108,7 +1307,7 @@ async function runPrComposer(
   mode: "complete" | "partial",
   reason: string,
   frontier: Frontier,
-  wipBranches: string[],
+  stuck: StuckBranch[],
 ): Promise<void> {
   // Every attempt: composing for a retargeted PR would open a second PR to the old base.
   try {
@@ -1135,7 +1334,7 @@ async function runPrComposer(
         INCOMPLETE_REASON: reason,
         REMAINING: JSON.stringify(titlesOnly(frontier.remaining)),
         EXCLUDED: JSON.stringify(frontier.excluded),
-        WIP_BRANCHES: JSON.stringify(wipBranches),
+        WIP_BRANCHES: JSON.stringify(stuck),
         DISCIPLINE,
       },
       maxIterations: LIMITS.prComposerMaxIter,
@@ -1178,10 +1377,14 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
 
   // Before anything else, so whatever stops this attempt leaves the PR stalled.
   const before = lc.beginReview(pr, reviewStart, assignee);
+  STATUS.settle(PR_KEY); // nothing is missing now, or the reason says what is
   if (typeof before === "string") return before;
 
   const refusal = reviewRefusal();
-  if (refusal) fail(`Cannot review PR #${pr}: ${refusal}.\nFix that, then run the review on its own: ${rerun("review", since)}`);
+  if (refusal) {
+    STATUS.settle(refusal.warned);
+    fail(`Cannot review PR #${pr}: ${refusal.problem}.\nFix that, then run the review on its own: ${rerun("review", since)}`);
+  }
 
   await clearReview(saveCtx, REVIEW_BRANCH, pr);
   const fixedPoint = approval?.commit ?? forkPoint;
@@ -1219,30 +1422,36 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
   } catch (e) {
     const noOutcome = causes(e).some((c) => c instanceof StructuredOutputError) && classify(e) !== "systemic";
     if (!noOutcome) {
-      // Nothing lands from a review that stopped: its branch is saved whole.
-      try {
-        await clearReview(saveCtx, REVIEW_BRANCH, pr, message(e));
-      } catch (saveErr) {
-        console.error(`   could not save the review's work: ${message(saveErr)}`);
-      }
+      await saveStoppedReview(pr, e);
       throw e;
     }
     unfinished = "it reported no valid outcome";
   }
 
-  if (git(`rev-parse ${quote(`refs/heads/${BRANCH}`)}`) === reviewStart) {
-    fastForwardShared(kept);
+  try {
+    await bringLevel();
+  } catch (e) {
+    await saveStoppedReview(pr, e);
+    throw e;
+  }
+  if (tipOf(BRANCH) === reviewStart && fastForwardShared(kept)) {
     if (kept !== reviewStart) console.error(`   review kept ${git(`rev-parse --short ${kept}`)} on ${BRANCH}`);
   } else {
     // Not thrown: handOver then names the commits, and the PR stays stalled.
     unfinished ??= `${BRANCH} moved during the review`;
   }
-  const slot = await saveBailOut(saveCtx, REVIEW_BRANCH, { review: pr }, { reason: unfinished ?? "a fix was blocked" });
-  if (slot) {
-    console.error(`   kept the review's unfinished work as ${slot}`);
-    unfinished ??= `a fix was blocked; its work is saved as ${slot}`;
-  }
+  const slot = await clearReview(saveCtx, REVIEW_BRANCH, pr, unfinished ?? "a fix was blocked");
+  if (slot) unfinished ??= "a fix was blocked";
   return { before, range: { start: fixedPoint, end: kept }, unfinished };
+}
+
+/** Nothing lands from a review that stopped: its branch is saved whole. */
+async function saveStoppedReview(pr: number, e: unknown): Promise<void> {
+  try {
+    await clearReview(saveCtx, REVIEW_BRANCH, pr, message(e));
+  } catch (saveErr) {
+    STATUS.attend(`   could not save the review's work: ${message(saveErr)}`);
+  }
 }
 
 /**
@@ -1275,21 +1484,15 @@ function tokenOwner(): string {
   try {
     return sh("gh api user --jq .login");
   } catch (e) {
-    console.error(`   could not resolve who to hand the PR to: ${message(e)}`);
+    STATUS.attend(`   could not resolve who to hand the PR to: ${message(e)}`);
     return "";
   }
 }
 
-/** GitHub tickets whose work is on the local shared branch, not yet known to be published. */
-const landed = new Set<number>();
-
-/** Every push of the shared branch. The GitHub tickets it publishes are closed by it, whichever push that is. */
+/** Every push of the shared branch but the level step's, and the closes it allows. */
 async function publish(): Promise<void> {
   await withRetry("push", () => lc.publish());
-  for (const ticket of landed) {
-    landed.delete(ticket); // first: a failed close stops the run, and must not also stop its partial PR
-    await closeOnGithub(ticket);
-  }
+  await closeLanded(false);
 }
 
 /** Reviews the PR, publishes the fixes, then hands it over or keeps it stalled. Returns what it lacks. */
@@ -1303,27 +1506,43 @@ async function reviewAndHandOver(pr: number, assignee: string, since?: string): 
   return withRetry("hand over", () => lc.handOver(pr, attempt, assignee));
 }
 
+/**
+ * Opens or refreshes the PR, and reviews it when the queue drained. A partial
+ * run uses the queue read its stop was decided on, less the tickets closed since.
+ */
 async function finalize(
   mode: "complete" | "partial",
-  frontier: Frontier,
+  read: Frontier,
   reason = "",
 ): Promise<void> {
   const assignee = ASSIGNEE;
-
-  // First: publishStuck deletes a closed ticket's copies, so its work must be published by then.
-  await publish();
-  const wipBranches = await withRetry("publish stuck work", publishStuck);
-  await withRetry("pr-composer", () => runPrComposer(mode, reason, frontier, wipBranches));
+  await bringLevel();
+  const work = hasWork();
+  // Before publishStuck, which deletes a closed ticket's copies: its work must be published by then.
+  if (work) await publish();
+  const stuck = await publishStuck();
+  if (!work) {
+    const none = `   no PR to open: ${BRANCH} has no commits origin/${BASE} lacks`;
+    if (mode === "complete") STATUS.say(none, undefined, { reason: true });
+    else console.error(none);
+    return;
+  }
+  const open = ({ number }: { number: number }): boolean => !STATUS.status.tickets.closed.includes(number);
+  const frontier = { ...read, remaining: read.remaining.filter(open), excluded: read.excluded.filter(open) };
+  await withRetry("pr-composer", () => runPrComposer(mode, reason, frontier, stuck));
 
   // Every PR lands stalled; only a finished review promotes it, so a run that
   // dies anywhere still leaves an accurate signal.
   const failure = lc.adopt(assignee);
-  if (failure) STATUS.say(`   ${failure}`, undefined, { reason: true });
   const pr = lc.pr;
+  if (pr === undefined && mode === "complete") return STATUS.say(`   ${failure}`, undefined, { reason: true });
+  if (failure) STATUS.attend(`   ${failure}`, PR_KEY);
+  else STATUS.settle(PR_KEY);
   if (pr === undefined) return;
 
   if (mode === "partial") {
-    STATUS.say(`Stopped early. PR #${pr} left at \`${LABELS.needsInfo}\`.`);
+    const left = lc.stalled(pr) ? `left at \`${LABELS.needsInfo}\`` : `could not be confirmed at \`${LABELS.needsInfo}\``;
+    STATUS.say(`Stopped early. PR #${pr} ${left}.`);
     return;
   }
   const missing = await reviewAndHandOver(pr, assignee);
@@ -1335,16 +1554,14 @@ const finishHandOver = (pr: number, assignee: string): void => {
   STATUS.say(`Handed PR #${pr} to ${assignee ? `@${assignee}` : LABELS.readyForHuman}.`, (s) => {
     s.handed = true;
   });
-  dropReviewCopies(BRANCH);
+  dropReviewCopies(saveCtx);
 };
 
-/** Publishes each stuck ticket's latest attempt and deletes each closed ticket's copies; returns the branch names the PR lists. */
-function publishStuck(): string[] {
-  const stuck = publishStuckBranches(BRANCH, (ticket) => ticketIsClosed(ticket, BRANCH));
-  STATUS.update((s) => {
-    s.tickets.stuck = stuck.map(({ ticket, remote }) => ({ ticket, branch: remote }));
-  });
-  return stuck.map((s) => s.remote);
+/** Publishes each stuck ticket's latest attempt and deletes each closed ticket's copies; returns where each stuck one is, for the PR. */
+async function publishStuck(): Promise<StuckBranch[]> {
+  const stuck = await publishStuckBranches(saveCtx, knownClosed, (ticket) => landed.has(ticket), withRetry);
+  setStuck(stuck);
+  return stuck;
 }
 
 // ---------------------------------------------------------------------------
@@ -1352,103 +1569,204 @@ function publishStuck(): string[] {
 // ---------------------------------------------------------------------------
 
 // Every dispatch, the automatic loop's or the implement phase's, goes through
-// these three.
+// startTicket, then landTicket or parkTicket.
 
-function startTicket(ticket: Ticket, attempt: number, tries: number): void {
-  STATUS.say(`→ ticket ${ticket.number} (attempt ${attempt}/${tries}): ${ticket.title}`, (s) => {
-    s.current = { ticket: ticket.number, attempt };
+/** One attempt at a ticket, on the ticket's own branch. */
+type Dispatch = { ticket: number; branch: string; attempt: number; tries: number };
+
+function startTicket({ ticket, attempt, tries }: Dispatch, title: string): void {
+  STATUS.say(`→ ticket ${ticket} (attempt ${attempt}/${tries}): ${title}`, (s) => {
+    s.current = { ticket, attempt };
   });
 }
 
-/** Lifecycle invariant 9: only for work already published. A failure stops the run, since the ticket would be dispatched again. */
-async function closeOnGithub(ticket: number): Promise<void> {
+type Issue = { closed: boolean; labels: string[] };
+
+function readIssue(ticket: number): Issue {
   try {
-    await withRetry(`close ticket ${ticket}`, () => {
-      sh(`gh issue close ${ticket}`);
-      closedHere.set(ticket, Date.now());
-      sh(`gh issue edit ${ticket} --remove-label ${quote(LABELS.readyForAgent)}`);
-    });
+    const issue = JSON.parse(sh(`gh api repos/{owner}/{repo}/issues/${ticket}`)) as { state: string; labels?: { name: string }[] };
+    return { closed: issue.state === "closed", labels: (issue.labels ?? []).map((l) => l.name) };
   } catch (e) {
-    throw new IncompleteError(`ticket ${ticket}'s work is published on ${BRANCH}, but closing the ticket failed (${STILL_OPEN}): ${message(e)}`);
+    throw new Error(`could not read the issue: ${explain(e)}`);
   }
 }
 
-/** A finished ticket lands on the shared branch, is published, and only then counts as closed; it leaves `remaining` as it joins `closed`. */
-async function landTicket(ticket: number, branch: string): Promise<void> {
-  fastForwardShared(`refs/heads/${branch}`);
-  if (TRACKER === "github") landed.add(ticket);
-  await publish();
-  await clearTicketBranch(ticket);
+/** Whether the issue was reopened at `at` (ms) or later. GitHub's times are whole seconds. */
+function reopenedSince(ticket: number, at: number): boolean {
+  const reopened = '.[] | select(.event == "reopened") | .created_at';
+  try {
+    return sh(`gh api --paginate ${quote(`repos/{owner}/{repo}/issues/${ticket}/events?per_page=100`)} --jq ${quote(reopened)}`)
+      .split("\n")
+      .filter(Boolean)
+      .some((time) => Date.parse(time) >= Math.floor(at / 1000) * 1000);
+  } catch (e) {
+    throw new Error(`could not read the issue's history: ${explain(e)}`);
+  }
+}
+
+/**
+ * When an earlier run landed a ticket whose own branch is still here, in ms, or
+ * undefined when it did not: that branch has commits made after it was cut,
+ * `shared` contains them, and the shared branch's reflog says when it moved
+ * there. A ticket's branch goes only once its issue is closed (finishTicket).
+ */
+function landedAt(ticket: number, shared: string): number | undefined {
+  const own = ticketBranch(BRANCH, ticket);
+  const tip = tipOf(own)!;
+  const cut = git(`log -g --format=%H ${quote(`refs/heads/${own}`)} --`).split("\n").at(-1);
+  if (!cut || cut === tip || !isAncestor(tip, quote(shared))) return undefined;
+  const moves = git(`log -g --date=unix --format='%H %gd' ${quote(SHARED_REF)} --`).split("\n").filter((move) => move.startsWith(tip));
+  const seconds = moves.at(-1)?.match(/@\{(\d+)\}$/)?.[1];
+  return seconds === undefined ? undefined : Number(seconds) * 1000;
+}
+
+/** Closes the tickets whose work is published, whichever push that took; `again`: also those a close failed for. */
+async function closeLanded(again: boolean): Promise<void> {
+  for (const [ticket, { failed }] of landed) if (again || failed === undefined) await closeTicket(ticket);
+}
+
+/**
+ * Lifecycle invariant 9: the one place that closes issues, only for work already
+ * published. It goes by what it reads: a close whose response was lost worked,
+ * and an issue reopened since the work landed is an open ticket again. A failure
+ * is reported, unless every later step would hit it too. A local ticket's work
+ * and its status are published together, so nothing is left to close.
+ */
+async function closeTicket(ticket: number): Promise<void> {
+  const work = landed.get(ticket)!;
+  if (TRACKER === "local") {
+    landed.delete(ticket);
+    if (ticketIsClosed(ticket, SHARED_REF)) await finishTicket(ticket);
+    return;
+  }
+  let issue: Issue | undefined;
+  try {
+    issue = await withRetry(`close ticket ${ticket}`, () => {
+      const before = readIssue(ticket);
+      if (before.closed) return before;
+      if (reopenedSince(ticket, work.at)) return undefined;
+      try {
+        sh(`gh issue close ${ticket}`);
+      } catch (e) {
+        if (!closedAfterAll(ticket)) throw e;
+      }
+      return before;
+    });
+  } catch (e) {
+    work.failed = explain(e);
+    if (e instanceof IncompleteError) throw e;
+    STATUS.attend(`   ${closeFailed(ticket, work.failed)}`, ticketKey(ticket));
+    return;
+  }
+  landed.delete(ticket);
+  if (!issue) {
+    console.error(`   ticket ${ticket} was reopened after its work landed; it is an open ticket again`);
+    return;
+  }
+  closedHere.set(ticket, Date.now());
+  await finishTicket(ticket);
+  if (!issue.labels.includes(LABELS.readyForAgent)) return;
+  try {
+    await withRetry(`label ticket ${ticket}`, () => sh(`gh issue edit ${ticket} --remove-label ${quote(LABELS.readyForAgent)}`));
+  } catch (e) {
+    STATUS.attend(`   ticket ${ticket} is closed, but its ${LABELS.readyForAgent} label could not be removed: ${explain(e)}`);
+  }
+}
+
+function closedAfterAll(ticket: number): boolean {
+  try {
+    return readIssue(ticket).closed;
+  } catch {
+    return false;
+  }
+}
+
+/** A ticket counts as closed: it leaves `remaining` as it joins `closed`, and its own branch goes. */
+async function finishTicket(ticket: number): Promise<void> {
+  STATUS.settle(ticketKey(ticket));
   STATUS.say(`✓ ticket ${ticket} closed`, (s) => {
-    s.current = null;
+    if (s.current?.ticket === ticket) s.current = null;
     s.tickets.closed.push(ticket);
     s.tickets.remaining = s.tickets.remaining?.filter((n) => n !== ticket) ?? null;
   });
+  try {
+    await clearTicketBranch(ticket);
+  } catch (e) {
+    STATUS.attend(`   kept ${ticketBranch(BRANCH, ticket)}: ticket ${ticket} is closed, but ${message(e)}`);
+  }
+  recordStuck();
 }
 
-/** The work survives on its parked slot, carrying whatever was reached. `reason`: this line is why the run stops. */
-async function parkTicket(ticket: number, branch: string, failed: string, attempt: number, tries: number, reason = false): Promise<void> {
-  await saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, failed, attempt, tries));
-  STATUS.say(`   ticket ${ticket} did not close: ${failed}`, (s) => {
+/**
+ * A finished ticket lands on the shared branch, is published, and only then
+ * counts as closed. Returns why it did not land: someone committed to the shared
+ * branch while it was built, and nobody tested the two together.
+ */
+async function landTicket(dispatch: Dispatch): Promise<string | undefined> {
+  const { ticket, branch } = dispatch;
+  try {
+    await bringLevel();
+  } catch (e) {
+    await parkStopped(dispatch, e);
+    throw e;
+  }
+  const at = Date.now();
+  if (!fastForwardShared(`refs/heads/${branch}`)) return `${BRANCH} moved while it was being built`;
+  landed.set(ticket, { at });
+  await publish();
+  STATUS.update((s) => {
     s.current = null;
-  }, { reason });
+  });
+  return undefined;
 }
 
-/** Parks a ticket whose session threw, before the run stops. A failed save is logged; the session's reason still wins. */
-async function parkStopped(ticket: number, branch: string, e: unknown, attempt: number, tries: number): Promise<void> {
+/** The work survives on its parked slot, carrying whatever was reached. Returns the line that says so. */
+async function parkTicket({ ticket, branch, attempt, tries }: Dispatch, failed: string): Promise<string> {
+  await saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, failed, attempt, tries));
+  recordStuck();
+  STATUS.update((s) => {
+    s.current = null;
+  });
+  return `   ticket ${ticket} did not close: ${failed}`;
+}
+
+/** Parks a ticket whose session threw, before the run stops. A failed save is reported; the session's reason still wins. */
+async function parkStopped({ ticket, branch, attempt, tries }: Dispatch, e: unknown): Promise<void> {
   try {
     await saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, message(e), attempt, tries));
   } catch (saveErr) {
-    console.error(`   could not save ticket ${ticket}: ${message(saveErr)}`);
+    STATUS.attend(`   could not save ticket ${ticket}: ${message(saveErr)}`);
   }
+  recordStuck();
 }
 
-type SkipReason = "handed back" | "out of tries";
-
-/** Names the skipped and the blocked tickets, so the partial PR points a human at both. */
-function noneWorkableReason(frontier: Frontier, skipped: Map<number, SkipReason>): string {
-  const remaining = frontier.remaining.map((t) => t.number);
-  const handedBack = remaining.filter((t) => skipped.get(t) === "handed back");
-  const outOfTries = remaining.filter((t) => skipped.get(t) === "out of tries");
-  const blocked = remaining.filter((t) => !skipped.has(t) && !frontier.workable.some((w) => w.number === t));
-  const parts: string[] = [];
-  if (handedBack.length > 0) {
-    parts.push(`${handedBack.length} handed back (${handedBack.join(", ")})`);
-  }
-  if (outOfTries.length > 0) {
-    parts.push(`${outOfTries.length} skipped after ${LIMITS.ticketTries} attempts (${outOfTries.join(", ")})`);
-  }
-  if (blocked.length > 0) {
-    parts.push(`${blocked.length} blocked, unreadable or waiting on information (${blocked.join(", ")})`);
-  }
-  return (
-    `${frontier.remaining.length} ticket(s) remain, none workable: ` +
-    `${parts.length > 0 ? parts.join("; ") : "their state could not be read"}. Left for a human.`
-  );
+/** Counts the tickets by why they are left, so the partial PR points a human at each. */
+function noneWorkableReason(frontier: Frontier): string {
+  const left = frontier.remaining.map(({ number }) => ({ number, kind: whyLeft(number, frontier)?.kind }));
+  const part = (what: string, ...kinds: (WhyLeft["kind"] | undefined)[]): string[] => {
+    const tickets = left.filter(({ kind }) => kinds.includes(kind)).map(({ number }) => number);
+    return tickets.length > 0 ? [`${tickets.length} ${what} (${tickets.join(", ")})`] : [];
+  };
+  const parts = [
+    ...part("built but not closed", "unclosed"),
+    ...part("handed back", "handed back"),
+    ...part(`skipped after ${LIMITS.ticketTries} attempts`, "out of tries"),
+    ...part("blocked, unreadable or not agent-ready", "unreadable", undefined),
+  ];
+  return `${frontier.remaining.length} ticket(s) remain, none workable: ${parts.join("; ")}. Left for a human.`;
 }
 
 async function auto(): Promise<void> {
   const startedAt = Date.now();
   const tries = new Map<number, number>();
-  // Handed back, or failed ticketTries times: not dispatched again, so one stuck
-  // ticket does not end the run for the rest. Says why a ticket is left, and
-  // holds for a hand-back whose status the implementer did not set.
-  const skipped = new Map<number, SkipReason>();
   let consecutiveFailures = 0;
-  await saveLeftovers();
-  let frontier = computeFrontier();
   let finalized = false;
-
-  // Refuse the wrong launches, rather than confirming every right one.
-  const warnings = launchWarnings(frontier);
-  if (warnings.length > 0 && !force) {
-    fail(
-      `Refusing to start:\n${warnings.map((w) => `   - ${w}`).join("\n")}\n\n` +
-        `Run \`${rerun("plan")}\` to inspect, or re-run with --force to go anyway.`,
-    );
+  let frontier = await withRetry("frontier", computeFrontier);
+  if (frontier.remaining.length === 0) {
+    const nothing = await launchStep("read the PR", () => nothingToDo(tipOf(BRANCH)));
+    if (nothing) refuseStart(nothing);
   }
-
-  ensureSharedBranch();
+  if (frontier.workable.length > 0 || hasWork()) ensureSharedBranch();
 
   try {
     for (let i = 0; i < LIMITS.outerIter; i++) {
@@ -1458,34 +1776,32 @@ async function auto(): Promise<void> {
         );
       }
 
-      frontier = await withRetry("frontier", computeFrontier);
-      for (const { number, reason } of frontier.excluded) {
-        console.error(`   skipping ticket ${number}: ${reason}`);
+      const step = await bringLevel();
+      if (i > 0 || step === "fetch") {
+        await closeLanded(true);
+        frontier = await withRetry("frontier", computeFrontier);
       }
 
-      // Skipped tickets stay in `remaining` (so the run ends `partial`) but are
-      // not offered for dispatch again.
-      const workable = frontier.workable.filter((t) => !skipped.has(t.number));
-
-      if (workable.length === 0) {
+      if (frontier.workable.length === 0) {
         if (frontier.remaining.length === 0) {
           STATUS.say("Queue drained.");
           finalized = true;
           await finalize("complete", frontier);
           return;
         }
-        throw new IncompleteError(noneWorkableReason(frontier, skipped));
+        throw new IncompleteError(noneWorkableReason(frontier));
       }
 
-      const ticket = (await runPlanner(workable))[0]!;
+      const ticket = (await runPlanner(frontier.workable))[0]!;
 
       const attempt = (tries.get(ticket.number) ?? 0) + 1;
       tries.set(ticket.number, attempt);
 
-      startTicket(ticket, attempt, LIMITS.ticketTries);
+      const branch = ticketBranch(BRANCH, ticket.number);
+      const dispatch = { ticket: ticket.number, branch, attempt, tries: LIMITS.ticketTries };
+      startTicket(dispatch, ticket.title);
 
       // Recut from the current tip: a retry must not inherit the failed tree.
-      const branch = ticketBranch(BRANCH, ticket.number);
       await clearTicketBranch(ticket.number);
 
       let failed: string | undefined;
@@ -1498,30 +1814,23 @@ async function auto(): Promise<void> {
         failed = implementerPostcondition(ticket.number, result, branch);
       } catch (e) {
         if (e instanceof IncompleteError) {
-          await parkStopped(ticket.number, branch, e, attempt, LIMITS.ticketTries);
+          await parkStopped(dispatch, e);
           throw e;
         }
         failed = message(e);
       }
 
+      failed ??= await landTicket(dispatch);
       if (!failed) {
-        await landTicket(ticket.number, branch);
         consecutiveFailures = 0;
         continue;
       }
 
-      await parkTicket(ticket.number, branch, failed, attempt, LIMITS.ticketTries);
+      STATUS.say(await parkTicket(dispatch, failed));
       consecutiveFailures++;
-      if (handedBack) {
-        skipped.set(ticket.number, "handed back");
-        console.error(`   ticket ${ticket.number} was handed back; leaving it for a human`);
-      } else if (attempt >= LIMITS.ticketTries) {
-        skipped.set(ticket.number, "out of tries");
-        console.error(
-          `   ticket ${ticket.number} failed ${LIMITS.ticketTries} times; ` +
-            `leaving it in the queue for a human`,
-        );
-      }
+      if (handedBack) skipped.set(ticket.number, "handed back");
+      else if (attempt >= LIMITS.ticketTries) skipped.set(ticket.number, "out of tries");
+      noteTickets(frontier);
       if (consecutiveFailures >= LIMITS.consecutiveFailures) {
         throw new IncompleteError(
           `${consecutiveFailures} tickets in a row failed to close: ` +
@@ -1532,13 +1841,12 @@ async function auto(): Promise<void> {
 
     throw new IncompleteError(`ticket limit of ${LIMITS.outerIter} reached`);
   } catch (e) {
-    if (!(e instanceof IncompleteError)) throw e;
     report(e);
     if (!finalized) {
       try {
-        await finalize("partial", frontier, e.message);
+        await finalize("partial", frontier, message(e));
       } catch (finalizeError) {
-        console.error(`Could not file the partial PR: ${message(finalizeError)}`);
+        STATUS.attend(`Could not file the partial PR: ${message(finalizeError)}`);
       }
     }
     throw e;
@@ -1592,10 +1900,10 @@ function readSecrets(): Record<string, string> {
         `It must stay gitignored; .to-done/.gitignore is where that rule belongs.`,
     );
   }
-  const secrets = parseEnvFile(SECRETS_FILE);
+  const secrets = parseEnvFile(SECRETS_FILE, (line) => STATUS.attend(line));
   const unread = Object.keys(secrets).filter((k) => !registry.declaredSecrets.includes(k));
   if (unread.length > 0) {
-    console.error(`Warning: ${SECRETS_FILE} sets ${unread.join(", ")}, which the loop does not read. Delete them.`);
+    STATUS.attend(`Warning: ${SECRETS_FILE} sets ${unread.join(", ")}, which the loop does not read. Delete them.`);
   }
   return secrets;
 }
@@ -1631,7 +1939,7 @@ function preflight(): void {
   for (const environment of probeEnvironments(RUNTIME_NAME)) {
     const tools: string[] = [];
     for (const { probe, status, line, problem } of runProbes(environment, probes)) {
-      if (problem && reviewOnly(probe)) console.error(`Warning: ${problem}.\n  The review phase will refuse to start.`);
+      if (problem && reviewOnly(probe)) STATUS.attend(`Warning: ${problem}.\n  The review phase will refuse to start.`, `review probe ${probe.id}`);
       else if (problem) refusals.push(problem);
       if (probe.read === "version") {
         tools.push(`${probe.id} ${problem && reviewOnly(probe) ? "unusable" : (line.match(/\d+\.\d+(\.\d+)?/)?.[0] ?? "?")}`);
@@ -1653,7 +1961,7 @@ function preflight(): void {
  */
 function warnIfAbiDiffers(abi: string, environment: ProbeEnvironment): void {
   if (!existsSync(path.resolve("node_modules")) || abi === process.versions.modules) return;
-  console.error(
+  STATUS.attend(
     `Warning: this host builds native modules for Node ABI ${process.versions.modules}; ` +
       `${environment.label} runs ABI ${abi}.\n` +
       `  node_modules is copied from here into every worktree, so any dependency with an\n` +
@@ -1662,16 +1970,16 @@ function warnIfAbiDiffers(abi: string, environment: ProbeEnvironment): void {
   );
 }
 
-/** Before the review: its probes again, then every review credential the run bound, re-checked. */
-function reviewRefusal(): string | undefined {
+/** Before the review: its probes again, then every review credential the run bound, re-checked. `warned`: the key of the entry startup warned under. */
+function reviewRefusal(): { problem: string; warned: string } | undefined {
   const environment = probeEnvironments(RUNTIME_NAME).find((e) => e.roles.includes("review"))!;
   const review = registry.probes(PROBE_INPUTS).filter((p) => p.roles.includes("review"));
-  const probed = runProbes({ ...environment, roles: ["review"] }, review).find((r) => r.problem)?.problem;
-  if (probed) return probed;
+  const probed = runProbes({ ...environment, roles: ["review"] }, review).find((r) => r.problem);
+  if (probed) return { problem: probed.problem!, warned: `review probe ${probed.probe.id}` };
   for (const tool of registry.tools) {
     if (!tool.roles.includes("review")) continue;
     const problem = BINDINGS.get(tool.name)!.revalidate();
-    if (problem) return problem;
+    if (problem) return { problem, warned: `review binding ${tool.name}` };
   }
   return undefined;
 }
@@ -1770,8 +2078,8 @@ function isAncestor(a: string, b: string): boolean {
   }
 }
 
-/** Read once at startup: switching the checkout mid-run changes nothing. */
-function resolveLaunchBase(): { base: string; pr?: number; repo: string } {
+/** Read once at startup: switching the checkout mid-run changes nothing. `unpushed`: why the shared branch cannot be cut from origin/<base>, which only a cut refuses for. */
+function resolveLaunchBase(): { base: string; pr?: number; repo: string; unpushed?: string } {
   // One repository: gh targets it, and origin fetches from it and pushes to it,
   // so the PR's head and base live in the repository the loop reads.
   let target = "";
@@ -1826,48 +2134,43 @@ function resolveLaunchBase(): { base: string; pr?: number; repo: string } {
     localInOrigin: !!local && !!origin && isAncestor(local, origin),
     originInLocal: !!local && !!origin && isAncestor(origin, local),
   });
-  const refusal = baseRefusal(base, cmp);
-  if (refusal) fail(`Refusing to start: ${refusal}`);
+  const unpushed = baseRefusal(base, cmp);
+  if (unpushed && cmp === "absent") fail(`Refusing to start: ${unpushed}`);
 
   console.error(`Base: ${base} (${source})`);
-  return { base, pr: pr?.number, repo: fetched };
+  return { base, pr: pr?.number, repo: fetched, unpushed };
 }
 
 async function main(): Promise<void> {
+  if (phase !== "plan") await launch();
   switch (phase) {
     case "auto":
       return auto();
 
     case "plan": {
-      const frontier = computeFrontier();
-      const warnings = launchWarnings(frontier);
-      // The planner runs on the shared branch, which only a launch cuts: inspection writes nothing.
-      const canRank = frontier.workable.length > 0 && branchExists(BRANCH);
-      if (frontier.workable.length > 0 && !canRank) {
-        warnings.push(`workable is in creation order: ${BRANCH} does not exist yet, and the first launch cuts it`);
+      const { frontier, warnings } = await inspectLaunch();
+      const { workable, remaining, excluded } = frontier;
+      // The planner runs on the shared branch as it is here, and inspection moves nothing.
+      const canRank = planAt !== undefined && tipOf(BRANCH) === planAt;
+      if (workable.length > 0 && !canRank) {
+        const why = planAt === undefined ? "does not exist yet, and the first launch cuts it" : "here is not at the commit a launch would work from";
+        warnings.push(`workable is in creation order: ${BRANCH} ${why}`);
       }
-      const ranked = canRank ? await runPlanner(frontier.workable) : frontier.workable;
-      console.log(
-        JSON.stringify(
-          {
-            base: BASE,
-            ...frontier,
-            workable: titlesOnly(ranked),
-            remaining: titlesOnly(frontier.remaining),
-            warnings,
-          },
-          null,
-          2,
-        ),
-      );
+      const ranked = canRank ? await runPlanner(workable) : workable;
+      console.log(JSON.stringify({ base: BASE, workable: titlesOnly(ranked), remaining: titlesOnly(remaining), excluded, warnings }, null, 2));
       return;
     }
 
     case "implement": {
       const ticket = Number(phaseArg);
-      await saveLeftovers();
+      // The launch may have found it landed, with only the close left to do.
+      if (STATUS.status.tickets.closed.includes(ticket)) {
+        console.log(JSON.stringify({ result: "closed", reason: "its work had already landed" }, null, 2));
+        return;
+      }
+      stopIfUnclosed(ticket);
       // The one dispatch rule, named or picked: only a workable ticket of this queue.
-      const frontier = computeFrontier();
+      const frontier = await withRetry("frontier", computeFrontier);
       const named = frontier.workable.find((t) => t.number === ticket);
       if (!named) {
         const excluded = frontier.excluded.find((t) => t.number === ticket);
@@ -1876,39 +2179,57 @@ async function main(): Promise<void> {
           : frontier.remaining.some((t) => t.number === ticket)
             ? "it is not agent-ready, or an open ticket blocks it"
             : `it is not an open ticket in the ${slug} queue`;
-        fail(`Refusing to start: ticket ${ticket} is not workable: ${why}.`);
+        if (excluded) STATUS.settle(ticketKey(ticket)); // the reason says it
+        return refuseStart(`ticket ${ticket} is not workable: ${why}.`);
       }
-      const branch = ticketBranch(BRANCH, ticket);
       ensureSharedBranch();
-      startTicket(named, 1, 1);
+      await bringLevel();
+      const dispatch = { ticket, branch: ticketBranch(BRANCH, ticket), attempt: 1, tries: 1 };
+      startTicket(dispatch, named.title);
       await clearTicketBranch(ticket);
-      const result = await runImplementer(ticket, branch).catch(async (e: unknown) => {
-        await parkStopped(ticket, branch, e, 1, 1);
-        throw e;
-      });
-      const failure = implementerPostcondition(ticket, result, branch);
+      let result: Awaited<ReturnType<typeof runImplementer>>;
+      let failure: string | undefined;
+      try {
+        result = await runImplementer(ticket, dispatch.branch).catch(async (e: unknown) => {
+          await parkStopped(dispatch, e);
+          throw e;
+        });
+        failure = implementerPostcondition(ticket, result, dispatch.branch) ?? (await landTicket(dispatch));
+        if (failure) STATUS.say(await parkTicket(dispatch, failure), undefined, { reason: true });
+      } finally {
+        await retryPr();
+      }
       if (failure) {
-        await parkTicket(ticket, branch, failure, 1, 1, true);
+        if (result.output.result === "bailed") {
+          skipped.set(ticket, "handed back");
+          noteTickets(frontier);
+        }
         process.exit(2);
       }
-      await landTicket(ticket, branch);
+      stopIfUnclosed(ticket);
+      if (!STATUS.status.tickets.closed.includes(ticket)) {
+        throw new IncompleteError(`ticket ${ticket} was reopened after its work landed, so it stays open; relaunch to build it again`);
+      }
       console.log(JSON.stringify(result.output, null, 2));
       return;
     }
 
     case "pr": {
-      const frontier = computeFrontier();
+      const frontier = await withRetry("frontier", computeFrontier);
+      if (!hasWork()) return refuseStart(`${BRANCH} has no commits origin/${BASE} lacks, so there is no PR to open.`);
       const mode = frontier.remaining.length === 0 ? "complete" : "partial";
       ensureSharedBranch();
-      // Before the composer: open-pr pushes too, and knows nothing of labels.
+      await bringLevel();
+      // Every PR this phase leaves is stalled: the review alone marks one ready.
       await publish();
       await runPrComposer(
         mode,
         mode === "partial" ? "run by hand" : "",
         frontier,
-        publishStuck(),
+        await publishStuck(),
       );
       const failure = lc.adopt(ASSIGNEE);
+      STATUS.settle(PR_KEY); // set now, or the reason says what is missing
       if (failure) fail(failure);
       return;
     }
@@ -1916,6 +2237,7 @@ async function main(): Promise<void> {
     case "review": {
       const pr = lc.pr;
       if (pr === undefined) return fail(`No open pull request for ${BRANCH}.`);
+      await withRetry("frontier", computeFrontier);
       storeBase();
       const assignee = ASSIGNEE;
       const missing = await reviewAndHandOver(pr, assignee, keywords.since);
@@ -1923,6 +2245,24 @@ async function main(): Promise<void> {
       finishHandOver(pr, assignee);
       return;
     }
+  }
+}
+
+/** `implement` was asked for this one ticket, so its failed close is the reason, not attention. */
+function stopIfUnclosed(ticket: number): void {
+  const failed = landed.get(ticket)?.failed;
+  if (failed === undefined) return;
+  STATUS.settle(ticketKey(ticket));
+  throw new IncompleteError(closeFailed(ticket, failed));
+}
+
+/** At the end of a phase that opens no PR: tries again to set what the launch could not. */
+async function retryPr(): Promise<void> {
+  if (!prIncomplete) return;
+  try {
+    await withRetry("complete the PR", completePr);
+  } catch {
+    // The launch's entry stands.
   }
 }
 

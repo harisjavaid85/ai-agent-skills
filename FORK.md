@@ -144,7 +144,8 @@ upstream file:
   Upstream's `implement` and `code-review` do not, so a hand-merge keeps those calls and their
   findings groups.
 - **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
-  `base=`, `tracker=` and `spec=` arguments, on `cross-check`'s verdict line (its loop hands a PR over only on an approved one),
+  `base=`, `tracker=` and `spec=` arguments and on its skipping the push when the branch already matches
+  `origin/<branch>`, on `cross-check`'s verdict line (its loop hands a PR over only on an approved one),
   on the runtime dependencies in `package.json`, on `setup-claude-code`'s `profiles.json` and hook
   script (its phase sessions' policy), and on `scripts/collect-skills.sh`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts` and `writing-findings`.

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Lifecycle, PrMismatch, SETTLE_MS, type Attempt, type Comment, type Host, type Pr } from "./lifecycle.mts";
+import { RemoteError } from "./failures.mts";
+import { Diverged, Lifecycle, PrMismatch, SETTLE_MS, type Attempt, type Comment, type Host, type Pr } from "./lifecycle.mts";
 import type { RemoteBranch } from "./branches.mts";
 
 const cfg = {
@@ -26,6 +27,9 @@ type State = {
   remaining: number | Error;
   failing: Set<string>;
   calls: string[];
+  merged: { number: number; headRefOid: string }[];
+  /** Runs inside moveLocal, before the move: a commit made meanwhile. */
+  onMove?: () => void;
   /** Runs inside editLabels, after the write: another actor changing the PR. */
   onEdit?: () => void;
   /** How many reads after each write still show the PRs as they were before it. */
@@ -45,6 +49,7 @@ function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) 
     remote: { state: "present", tip: "c1" },
     baseTip: "b0",
     parents: { c1: "b0", c2: "c1", c3: "c2", x1: "b0" },
+    merged: [],
     remaining: 0,
     failing: new Set(),
     calls: [],
@@ -62,6 +67,11 @@ function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) 
     if (s.failing.has(op.split(" ")[0])) throw new Error(op + " failed");
   };
   const find = (n: number) => [...s.prs, ...s.closed].find((p) => p.number === n)!;
+  const line = (tip: string): string[] => {
+    const out: string[] = [];
+    for (let c: string | undefined = tip; c; c = s.parents[c]) out.push(c);
+    return out;
+  };
   const host: Host = {
     openPrs: () => {
       guard("openPrs");
@@ -94,6 +104,16 @@ function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) 
       for (let c: string | undefined = b; c; c = s.parents[c]) if (c === a) return true;
       return false;
     },
+    ahead: (to, from) => line(to).filter((c) => !from || !line(from).includes(c)).length,
+    moveLocal: (to, from) => {
+      s.onMove?.();
+      if (s.local !== from) return false;
+      s.local = to;
+      return true;
+    },
+    mergedPrs: () => (guard("mergedPrs"), s.merged),
+    mergeBases: (merged, tip) => line(tip).filter((c) => line(merged.headRefOid).includes(c)).slice(0, 1),
+    added: (tip, merged) => line(tip).filter((c) => !line(merged.headRefOid).includes(c) && !line(s.baseTip).includes(c)),
     push: () => {
       guard("push");
       lagging();
@@ -131,41 +151,112 @@ const verdict = (id: string, line: string, { mine = true, range = RANGE } = {}):
 
 const writes = (s: State) => s.calls.filter((c) => /^(editLabels|assign|ensureLabel|push)/.test(c));
 
-// Invariant 6: no run starts by publishing commits an earlier run left behind.
+// The branch is brought level with origin: one row of the table per test.
 
-test("startup accepts a local branch level with its remote", () => {
-  assert.equal(fake().lc.refusal(), undefined);
+const ORIGIN = (tip: string): RemoteBranch => ({ state: "present", tip });
+
+test("level: a branch level with origin is left alone, so a ready PR keeps its label", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+  assert.equal(lc.level().step, "none");
+  assert.deepEqual(writes(s), []);
+  assert.ok(s.prs[0]!.labels.includes(cfg.ready));
 });
 
-test("startup accepts a first launch: no local, no remote branch", () => {
-  assert.equal(fake({ local: undefined, remote: { state: "absent" } }).lc.refusal(), undefined);
+test("level: commits only the local branch has are pushed, a ready PR stalled first", () => {
+  const { lc, s } = fake({ local: "c3", remote: ORIGIN("c1"), prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+  const did = lc.level();
+  assert.deepEqual([did.step, did.commits], ["push", 2]);
+  assert.deepEqual(s.remote, ORIGIN("c3"));
+  assert.ok(writes(s).indexOf("editLabels 7 +needs-info -ready-for-human") < writes(s).indexOf("push"));
 });
 
-test("startup accepts an unpublished branch with nothing beyond the base", () => {
-  assert.equal(fake({ local: "b0", remote: { state: "absent" } }).lc.refusal(), undefined);
-});
-
-test("startup refuses a never-published branch with commits beyond the base", () => {
-  assert.match(fake({ local: "c1", remote: { state: "absent" } }).lc.refusal()!, /never published.*git push origin 'agent\/s'/s);
-});
-
-for (const [name, local, tip, pattern] of [
-  ["ahead", "c2", "c1", /commits its remote lacks.*git push origin/s],
-  ["behind", "c1", "c2", /behind its remote.*git fetch "\$\(git remote get-url --push origin\)" 'agent\/s:agent\/s'/s],
-  ["diverged", "x1", "c1", /diverged.*git log --oneline --left-right/s],
-  ["missing locally", undefined, "c1", /missing locally.*git fetch "\$\(git remote get-url --push origin\)"/s],
-] as const) {
-  test("startup refuses a local branch " + name + " of its remote", () => {
-    const { lc, s } = fake({ local, remote: { state: "present", tip } });
-    assert.match(lc.refusal()!, pattern);
+for (const local of ["c1", undefined]) {
+  test("level: commits only origin has are fetched to " + (local ? "the local branch" : "a branch missing locally"), () => {
+    const { lc, s } = fake({ local, remote: ORIGIN("c3") });
+    const did = lc.level();
+    assert.deepEqual([did.step, did.commits], ["fetch", local ? 2 : 3]);
+    assert.equal(s.local, "c3");
     assert.deepEqual(writes(s), []);
   });
 }
 
-test("startup refuses an unreadable remote, distinct from an absent one", () => {
-  const r = fake({ remote: { state: "unreadable" } }).lc.refusal()!;
-  assert.match(r, /could not read.*git ls-remote "\$\(git remote get-url --push origin\)"/s);
-  assert.doesNotMatch(r, /never published/);
+test("level: a branch origin lacks is pushed when it has work, and only then", () => {
+  const work = fake({ local: "c1", remote: { state: "absent" } });
+  assert.deepEqual([work.lc.level().step, work.s.remote], ["push", ORIGIN("c1")]);
+  for (const local of ["b0", undefined]) {
+    const none = fake({ local, remote: { state: "absent" } });
+    assert.equal(none.lc.level().step, "none");
+    assert.deepEqual(writes(none.s), []);
+  }
+});
+
+test("level: a branch whose two sides each have commits the other lacks stops, and nothing is written", () => {
+  const { lc, s } = fake({ local: "x1", remote: ORIGIN("c1") });
+  assert.throws(() => lc.level(), (e: unknown) => e instanceof Diverged && /each has commits the other lacks.*git log --oneline --left-right/s.test(e.message));
+  assert.deepEqual([writes(s), s.local, s.remote], [[], "x1", ORIGIN("c1")]);
+});
+
+test("level: an unreadable origin stops, told apart from an absent branch and without git's own text", () => {
+  const { lc, s } = fake({ remote: { state: "unreadable", why: "fatal: https://x/ returned error: 503" } });
+  assert.throws(() => lc.level(), (e: unknown) => e instanceof RemoteError && /could not read agent\/s.*git ls-remote "\$\(git remote get-url --push origin\)"/s.test(e.message) && !e.message.includes("503") && e.detail.includes("503"));
+  assert.deepEqual(writes(s), []);
+});
+
+test("level: a commit made locally between the read and the move is kept, and judged again", () => {
+  const { lc, s } = fake({ local: "c1", remote: ORIGIN("c2") });
+  s.onMove = () => {
+    s.onMove = undefined;
+    s.parents.y1 = "c1";
+    s.local = "y1";
+  };
+  assert.throws(() => lc.level(), Diverged);
+  assert.equal(s.local, "y1");
+});
+
+test("level: a ready PR that cannot be stalled blocks the push", () => {
+  const { lc, s } = fake({ local: "c2", prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+  s.failing.add("editLabels");
+  assert.throws(() => lc.level());
+  assert.ok(!s.calls.includes("push"));
+});
+
+test("standing says what level would do, and writes nothing", () => {
+  const { lc, s } = fake({ local: "c1", remote: ORIGIN("c3") });
+  const standing = lc.standing();
+  assert.deepEqual([standing.step, standing.tip, standing.commits], ["fetch", "c3", 2]);
+  assert.deepEqual([s.local, writes(s)], ["c1", []]);
+});
+
+// A branch whose PR was squash-merged: a new PR would hold the merged work again.
+
+const squashed = (over: Partial<State>) => {
+  const { lc, s } = fake({ merged: [{ number: 7, headRefOid: "c2" }], ...over });
+  const refusal = lc.squashMerged(lc.standing());
+  assert.deepEqual(writes(s), []);
+  return refusal;
+};
+const AGAIN = "PR #7 was merged, but not with the commits agent/s holds (a squash or rebase merge), so a new PR would contain them again. ";
+
+test("a squash-merged branch is refused, naming the PR and where to delete it", () => {
+  assert.equal(squashed({ local: "c2", remote: ORIGIN("c2") }), AGAIN + "Delete agent/s here and on origin, then relaunch.");
+  assert.equal(squashed({ local: "c2", remote: { state: "absent" } }), AGAIN + "Delete agent/s here, then relaunch.");
+  assert.equal(squashed({ local: undefined, remote: ORIGIN("c2") }), AGAIN + "Delete agent/s on origin, then relaunch.");
+});
+
+test("a squash-merged branch with later commits is told to keep them first, on whichever tip is newer", () => {
+  const keep = AGAIN + "First keep the 1 commit(s) added since on another branch (git branch <name> c3): c3. Then delete agent/s here and on origin, and relaunch.";
+  assert.equal(squashed({ local: "c3", remote: ORIGIN("c2") }), keep);
+  assert.equal(squashed({ local: "c2", remote: ORIGIN("c3") }), keep);
+});
+
+test("a squash-merged branch is refused though the PR's last commit is not on it", () => {
+  assert.equal(squashed({ local: "c1", remote: ORIGIN("c1") }), AGAIN + "Delete agent/s here and on origin, then relaunch.");
+});
+
+test("a branch merged with a merge commit, recut from the base, or missing is not refused", () => {
+  assert.equal(squashed({ local: "c2", remote: ORIGIN("c2"), baseTip: "c2" }), undefined);
+  assert.equal(squashed({ local: "x1", remote: ORIGIN("x1") }), undefined);
+  assert.equal(squashed({ local: undefined, remote: { state: "absent" } }), undefined);
 });
 
 // Invariant 7: the loop owns every PR metadata write.
@@ -567,6 +658,30 @@ test("nothing to review: no commit after the approved commit, and no PR comment 
   assert.equal(approvalOf([full, partial, verdict("v3", "unavailable (x)", range(B, B))], { tip: B }), nothing, "a verdict is no PR comment");
   assert.deepEqual(approvalOf([full, partial, human("h1")], { tip: B }), { commit: B, verdict: "v2" });
   assert.deepEqual(approvalOf([full, partial], { tip: C }), { commit: B, verdict: "v2" });
+});
+
+for (const [label, over, handed] of [
+  ["ready and approved at its head", {}, 7],
+  ["ready and approved, with a PR comment since", { comments: [full, human("h1")] }, 7],
+  ["pushed to since its approval", { local: B, prs: [pr({ headRefOid: B, labels: [cfg.specLabel, cfg.ready] })] }, undefined],
+  ["approved but stalled", { prs: [pr({ headRefOid: A })] }, undefined],
+  ["ready but never approved", { comments: [] }, undefined],
+  ["not there", { prs: [] }, undefined],
+] as [string, Partial<State>, number | undefined][]) {
+  test("a PR that is " + label + (handed ? " is" : " is not") + " handed over", () => {
+    const { lc, s } = fake({ local: A, prs: [pr({ headRefOid: A, labels: [cfg.specLabel, cfg.ready] })], comments: [full], parents: { [A]: FORK, [B]: A }, ...over });
+    assert.equal(lc.handedOver(FORK, s.local!), handed);
+    assert.deepEqual(writes(s), []);
+  });
+}
+
+test("the stalled label counts as confirmed only when the PR is read back with it and without ready", () => {
+  assert.equal(fake({ prs: [pr()] }).lc.stalled(7), true);
+  assert.equal(fake({ prs: [pr({ labels: [cfg.stalled, cfg.ready] })] }).lc.stalled(7), false);
+  assert.equal(fake({ prs: [pr({ labels: [] })] }).lc.stalled(7), false);
+  const { lc, s } = fake({ prs: [pr()] });
+  s.failing.add("openPrs");
+  assert.equal(lc.stalled(7), false);
 });
 
 test("finding the approved commit writes nothing", () => {

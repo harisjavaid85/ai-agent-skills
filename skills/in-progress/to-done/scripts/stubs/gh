@@ -9,11 +9,19 @@ const prFile = dir + "/pr.json";
 const pr = fs.existsSync(prFile) ? JSON.parse(fs.readFileSync(prFile, "utf8")) : null;
 // issues.json, when a case wrote one, is the GitHub queue: { number, title, body, labels, state, blockedBy }.
 // After a close, the next <lag> list reads still show the issue open, and the next <blocked-lag> reads of a
-// ticket it blocks still count it. close-fails, when it exists, refuses every close.
+// ticket it blocks still count it. An issue's `reopened` holds the times it was reopened. When they exist:
+// close-fails refuses every close, or only the one of the issue it names, close-hangs holds it, close-lost closes and then fails, label-fails refuses every issue edit,
+// pr-edit-fails every PR edit, issue-fails every read of the one issue it names, and list-fails every issue list.
+// merged.json holds the branch's merged PRs: { number, headRefOid }.
 const issueFile = dir + "/issues.json";
 const issues = fs.existsSync(issueFile) ? JSON.parse(fs.readFileSync(issueFile, "utf8")) : [];
 const saveIssues = () => fs.writeFileSync(issueFile, JSON.stringify(issues));
 const issue = (n) => issues.find((i) => i.number === Number(n));
+const has = (name) => fs.existsSync(dir + "/" + name);
+const refuse = (why) => {
+  console.error(why);
+  process.exit(1);
+};
 const count = (name) => (fs.existsSync(dir + "/" + name) ? Number(fs.readFileSync(dir + "/" + name, "utf8")) : 0);
 const comments = () => (fs.existsSync(dir + "/comments.json") ? JSON.parse(fs.readFileSync(dir + "/comments.json", "utf8")) : []);
 if (a === "--version") console.log("gh version 2.102.0");
@@ -21,16 +29,20 @@ else if (a === "auth token") console.log(process.env.GH_TOKEN);
 else if (a.startsWith("auth git-credential")) console.log("protocol=https\nhost=github.com\nusername=x-access-token\npassword=" + process.env.GH_TOKEN);
 else if (a.startsWith("api user")) console.log("me");
 else if (a.startsWith("repo view")) console.log("me/smoke");
-else if (a.startsWith("pr list")) {
+else if (a.startsWith("pr list") && a.includes("--state merged")) {
+  const merged = has("merged.json") ? JSON.parse(fs.readFileSync(dir + "/merged.json", "utf8")) : [];
+  console.log(JSON.stringify(merged.map((p) => ({ ...p, headRepository: { name: "smoke" }, headRepositoryOwner: { login: "me" } }))));
+} else if (a.startsWith("pr list")) {
   if (!pr) console.log("[]");
   else {
-    const tip = execSync("git rev-parse refs/heads/agent/demo", { encoding: "utf8" }).trim();
+    const tip = execSync("git rev-parse --verify --quiet refs/heads/agent/demo || git ls-remote origin refs/heads/agent/demo | cut -f1", { encoding: "utf8" }).trim();
     console.log(JSON.stringify([{ number: 7, baseRefName: "main", isDraft: true, headRefOid: tip,
       headRepository: { name: "smoke" }, headRepositoryOwner: { login: "me" },
       labels: pr.labels.map((name) => ({ name })), assignees: [{ login: "me" }] }]));
   }
 } else if (a.startsWith("pr view")) console.log(JSON.stringify(comments()));
 else if (a.startsWith("pr edit") && pr) {
+  if (has("pr-edit-fails")) refuse("HTTP 403: Resource not accessible by personal access token");
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--add-label" && !pr.labels.includes(args[i + 1])) pr.labels.push(args[i + 1]);
     if (args[i] === "--remove-label") pr.labels = pr.labels.filter((l) => l !== args[i + 1]);
@@ -38,7 +50,9 @@ else if (a.startsWith("pr edit") && pr) {
   fs.writeFileSync(prFile, JSON.stringify(pr));
 } else if (a.startsWith("label list")) console.log(["needs-info", "ready-for-human", "spec:demo"].join("\n"));
 else if (a.startsWith("label create")) {}
+else if (/issues\/\d+\/events/.test(a)) console.log((issue(a.match(/issues\/(\d+)\/events/)[1]).reopened ?? []).join("\n"));
 else if (a.startsWith("api --paginate")) {
+  if (has("list-fails")) refuse("HTTP 500");
   const wanted = decodeURIComponent(args[2].match(/labels=([^&]*)/)[1]).split(",");
   for (const i of issues) {
     const stale = i.state === "closed" && i.stale > 0;
@@ -51,22 +65,24 @@ else if (a.startsWith("api --paginate")) {
   if (issues.length > 0) saveIssues();
 } else if (/^api repos\/\{owner\}\/\{repo\}\/issues\/\d+/.test(a)) {
   const i = issue(args[1].split("/").at(-1));
+  if (has("issue-fails") && Number(fs.readFileSync(dir + "/issue-fails", "utf8")) === i.number) refuse("HTTP 500");
   if (a.endsWith("--jq .state")) console.log(i.state);
   else {
     const open = i.blockedBy.map(issue).filter((b) => b.state === "open" || (b.blockedStale > 0 && b.blockedStale--));
     saveIssues();
-    console.log(JSON.stringify({ body: i.body, issue_dependencies_summary: { blocked_by: open.length } }));
+    console.log(JSON.stringify({ state: i.state, labels: i.labels.map((name) => ({ name })), body: i.body, issue_dependencies_summary: { blocked_by: open.length } }));
   }
 } else if (a.startsWith("issue close")) {
-  if (fs.existsSync(dir + "/close-fails")) {
-    console.error("HTTP 403: Resource not accessible by personal access token");
-    process.exit(1);
-  }
+  if (has("close-hangs")) execSync("touch started; exec -a " + fs.readFileSync(dir + "/close-hangs", "utf8") + " sleep 60", { cwd: dir, shell: "/bin/bash" });
+  const only = has("close-fails") && fs.readFileSync(dir + "/close-fails", "utf8").trim();
+  if (only === "" || only === args[2]) refuse("HTTP 403: Resource not accessible by personal access token");
   Object.assign(issue(args[2]), { state: "closed", stale: count("lag"), staleLabels: [...issue(args[2]).labels], blockedStale: count("blocked-lag") });
   saveIssues();
   const published = execSync("git ls-remote origin refs/heads/agent/demo", { encoding: "utf8" }).split("\t")[0];
   fs.appendFileSync(dir + "/closes", args[2] + " " + published + "\n");
+  if (has("close-lost")) refuse("HTTP 500");
 } else if (a.startsWith("issue edit")) {
+  if (has("label-fails")) refuse("HTTP 403: Resource not accessible by personal access token");
   const i = issue(args[2]);
   for (let k = 0; k < args.length; k++) {
     if (args[k] === "--add-label") i.labels.push(args[k + 1]);

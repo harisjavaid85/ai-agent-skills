@@ -9,7 +9,7 @@ What each runtime needs before its first run, and what it leaves shared. Startup
 - **Your own Claude config does not apply**: not `~/.claude/settings.json`, nor `settings.local.json` or `CLAUDE.local.md`. An action the policy denies too often needs an allow rule in the repo's committed `.claude/settings.json` (that repo) or in setup-claude-code's `profiles.json` under `host` (every repo).
 - **Not isolated in either runtime**: the repo's Claude configuration above, which can switch the hook off or set environment variables or an `apiKeyHelper`, and whose SessionStart hooks run before the permission-mode check; Claude Code's managed settings.
 - **Limits of the save and check guarantees**:
-  - The pr-composer works on `agent/<slug>` itself and pushes it through `open-pr`; it writes no code, so nothing of it is saved or checked like an implementer's attempt.
+  - The pr-composer works on `agent/<slug>` itself, which the loop has already published; it writes no code, so nothing of it is saved or checked like an implementer's attempt.
   - The permission-mode check reads each invocation's init event, which Claude Code emits before the model's first turn but does not wait for. A session of several invocations can act in one and fail the check in the next; what it did stays on its own branch and is saved, not landed.
   - Sandcastle reads a failed `git status` as clean and removes that worktree with `--force`.
 

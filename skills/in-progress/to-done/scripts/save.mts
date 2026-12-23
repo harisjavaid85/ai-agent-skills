@@ -1,6 +1,7 @@
-import { git, message, quote, sh, shInput } from "./git.mts";
-import { branchExists, commitOnto, remoteTip, remoteWips, removeWorktreeFor, reviewSlot, reviewSlots, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
-import { IncompleteError } from "./failures.mts";
+import { explain, git, message, quote, sh, shInput } from "./git.mts";
+import { branchExists, commitOnto, moveBranch, remoteTip, remoteWips, removeWorktreeFor, reviewSlot, reviewSlots, tipOf, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
+import { IncompleteError, RemoteError } from "./failures.mts";
+import type { RunStatus } from "./status.mts";
 import { ticketNn, ticketNumber, ticketStatus } from "./ticket-file.mts";
 
 // ---------------------------------------------------------------------------
@@ -8,11 +9,12 @@ import { ticketNn, ticketNumber, ticketStatus } from "./ticket-file.mts";
 // review's branch or worktree, and it saves first: a work-carrying attempt
 // parks in its own local slot (never overwritten), `<shared>.wip-<N>-<k>` for
 // a ticket and `<shared>.review-<k>` for a review; at finalize each open
-// ticket's highest slot is published once to the unnumbered `<shared>.wip-<N>`,
-// and each closed ticket's copies are deleted (lifecycle invariant 10).
+// ticket's highest slot is published to the unnumbered `<shared>.wip-<N>`, and
+// each closed ticket's copies are deleted (lifecycle invariant 10).
 // A local ticket the attempt handed back is recorded on the shared branch first.
 // Callers pass the run context, so the subsystem runs against any repo a test
-// points it at.
+// points it at. A failed save throws, since the work could be lost; trouble with
+// a copy already saved is reported through ctx.status.
 // ---------------------------------------------------------------------------
 
 export type Save = {
@@ -27,10 +29,10 @@ export type Save = {
 /** Whose work it is: a ticket's attempt, or a review of a PR. */
 export type Owner = { ticket: number } | { review: number };
 
-export type SaveCtx = { shared: string; disclaimer: string } & ({ tracker: "github" } | { tracker: "local"; queue: LocalQueue });
+export type SaveCtx = { shared: string; disclaimer: string; status: Pick<RunStatus, "attend" | "settle"> } & ({ tracker: "github" } | { tracker: "local"; queue: LocalQueue });
 
-/** Where the ticket files are, this repo's needs-info label, and the push of the shared branch. */
-export type LocalQueue = { issues: string; needsInfo: string; publish: () => Promise<void> };
+/** Where the ticket files are, this repo's needs-info label, and how the shared branch is brought level with origin and pushed. */
+export type LocalQueue = { issues: string; needsInfo: string; level: () => Promise<void>; publish: () => Promise<void> };
 
 const subject = (owner: Owner): string => ("ticket" in owner ? `ticket ${owner.ticket}` : `the review of PR #${owner.review}`);
 
@@ -67,21 +69,12 @@ export function bailOutMessage(ctx: SaveCtx, owner: Owner, save: Save): string {
   return lines.join("\n");
 }
 
-const firstFree = (taken: Set<number>): number => {
-  let k = 1;
-  while (taken.has(k)) k++;
-  return k;
-};
-
-/** The first free `<shared>.wip-<ticket>-<k>` slot, k from 1. */
-export function nextWipSlot(shared: string, ticket: number): string {
-  const taken = new Set(wipSlots(shared).filter((s) => s.ticket === ticket).map((s) => s.k));
-  return wipSlot(shared, ticket, firstFree(taken));
-}
-
-/** The first free `<shared>.review-<k>` slot, k from 1. */
-export function nextReviewSlot(shared: string): string {
-  return reviewSlot(shared, firstFree(new Set(reviewSlots(shared))));
+/** The slot above every one the owner has, so the highest is always the latest. */
+function nextSlot(shared: string, owner: Owner): string {
+  const above = (taken: number[]): number => Math.max(0, ...taken) + 1;
+  if ("review" in owner) return reviewSlot(shared, above(reviewSlots(shared)));
+  const { ticket } = owner;
+  return wipSlot(shared, ticket, above(wipSlots(shared).filter((s) => s.ticket === ticket).map((s) => s.k)));
 }
 
 /**
@@ -110,8 +103,9 @@ export function snapshotBailOut(ctx: SaveCtx, branch: string, owner: Owner, save
 type TreeEntry = { mode: string; id: string; path: string };
 
 const treeEntries = (commit: string, pathspec: string): TreeEntry[] =>
-  git(`ls-tree --full-tree ${quote(commit)} -- ${quote(pathspec)}`)
-    .split("\n")
+  // -z: git quotes a name holding other than ASCII without it.
+  git(`ls-tree -z --full-tree ${quote(commit)} -- ${quote(pathspec)}`)
+    .split("\0")
     .flatMap((line) => {
       const m = line.match(/^(\d+) blob ([0-9a-f]+)\t(.+)$/);
       return m ? [{ mode: m[1]!, id: m[2]!, path: m[3]! }] : [];
@@ -120,13 +114,14 @@ const treeEntries = (commit: string, pathspec: string): TreeEntry[] =>
 /**
  * Lifecycle invariant 9, on the local tracker: when the attempt's ticket file
  * says needs-info, commits that one file to the shared branch and publishes it.
- * Only over the version the attempt started from: a later edit there stands.
+ * Only over the version the attempt started from: a later edit there stands,
+ * also one that is only on origin or arrives while this records.
  * A failure throws with the attempt still on its branch, so the next save
  * records it, even if the shared branch is reset meanwhile.
  */
 async function recordHandBack(ctx: SaveCtx, branch: string, ticket: number): Promise<void> {
   if (ctx.tracker !== "local") return;
-  const { issues, needsInfo, publish } = ctx.queue;
+  const { issues, needsInfo, level, publish } = ctx.queue;
   const attempt = `refs/heads/${branch}`;
   const shared = `refs/heads/${ctx.shared}`;
   try {
@@ -134,7 +129,7 @@ async function recordHandBack(ctx: SaveCtx, branch: string, ticket: number): Pro
     const before = treeEntries(start, `${issues}/`).find((e) => ticketNumber(e.path) === ticket);
     if (!before) return;
     const after = treeEntries(attempt, before.path)[0];
-    if (!after || after.id === before.id || treeEntries(shared, before.path)[0]?.id !== before.id) return;
+    if (!after || after.id === before.id) return;
     if (ticketStatus(git(`cat-file blob ${after.id}`)) !== needsInfo) return;
     const text = [
       `[Chore] Hand back ticket ${ticketNn(before.path)}`,
@@ -143,7 +138,12 @@ async function recordHandBack(ctx: SaveCtx, branch: string, ticket: number): Pro
       "",
       ctx.disclaimer,
     ].join("\n");
-    commitOnto(ctx.shared, text, (staged) => staged(`update-index --cacheinfo ${quote(`${after.mode},${after.id},${after.path}`)}`));
+    await level();
+    for (;;) {
+      const tip = tipOf(ctx.shared)!;
+      if (treeEntries(tip, before.path)[0]?.id !== before.id) return;
+      if (commitOnto(ctx.shared, tip, text, (staged) => staged(`update-index --cacheinfo ${quote(`${after.mode},${after.id},${after.path}`)}`))) break;
+    }
     await publish();
   } catch (e) {
     throw new IncompleteError(`could not record ticket ${ticket}'s hand-back on ${ctx.shared}: ${message(e)}; its work is left on ${branch} for recovery`);
@@ -152,7 +152,7 @@ async function recordHandBack(ctx: SaveCtx, branch: string, ticket: number): Pro
 
 /**
  * Snapshots the worktree, records a hand-back, then parks a work-carrying
- * branch in its own free slot and drops an empty one. In that order, so
+ * branch in its own new slot and drops an empty one. In that order, so
  * whatever fails leaves the attempt where the next save finds it.
  * Returns the slot it parked in, or undefined when there was nothing to keep.
  */
@@ -162,20 +162,24 @@ export async function saveBailOut(ctx: SaveCtx, branch: string, owner: Owner, sa
   // Before the drop-or-park: worktreeFor resolves by branch name, so one still
   // attached here would follow the ref to the slot.
   removeWorktreeFor(branch);
-  if (!branchExists(branch)) return undefined;
+  const tip = tipOf(branch);
+  if (!tip) return undefined;
+  const drop = (): void => {
+    if (!moveBranch(branch, undefined, tip)) throw new Error("it has moved");
+  };
 
   // No commits beyond the shared tip means an empty attempt; dropping it keeps
   // it from burying an earlier attempt's slot.
-  // Full ref names: a same-named tag must never stand in for a branch.
-  if (Number(git(`rev-list --count ${quote(`refs/heads/${ctx.shared}`)}..${quote(`refs/heads/${branch}`)}`)) === 0) {
-    git(`update-ref -d refs/heads/${branch}`);
+  if (Number(git(`rev-list --count ${quote(`refs/heads/${ctx.shared}`)}..${tip}`)) === 0) {
+    drop();
     return undefined;
   }
 
-  const slot = "ticket" in owner ? nextWipSlot(ctx.shared, owner.ticket) : nextReviewSlot(ctx.shared);
+  let slot = "a new copy";
   try {
-    // Empty old-value: update-ref refuses to overwrite, so a slot is never lost.
-    git(`update-ref refs/heads/${slot} ${git(`rev-parse ${quote(`refs/heads/${branch}`)}`)} ""`);
+    slot = nextSlot(ctx.shared, owner);
+    // Only as a new branch, so a slot is never lost.
+    if (!moveBranch(slot, tip, undefined)) throw new Error("it already exists");
   } catch (e) {
     // Thrown, not logged: a later dispatch's recut would drop the branch.
     throw new IncompleteError(
@@ -184,13 +188,17 @@ export async function saveBailOut(ctx: SaveCtx, branch: string, owner: Owner, sa
     );
   }
   try {
-    git(`update-ref -d refs/heads/${branch}`);
+    drop();
   } catch (e) {
     // Thrown: sandcastle would reuse the branch for the next attempt.
     throw new IncompleteError(`saved ${subject(owner)} as ${slot}, but could not drop ${branch}: ${message(e)}`);
   }
   return slot;
 }
+
+/** The attention entry of one saved copy, and of a ticket's copies as a whole. */
+const copyKey = (slot: string): string => `copy ${slot}`;
+const copiesKey = (ticket: number): string => `copies of ticket ${ticket}`;
 
 /** Saves whatever an earlier attempt left on a ticket's branch, then drops the branch's stray remote-tracking ref. */
 export async function clearTicket(ctx: SaveCtx, branch: string, ticket: number): Promise<void> {
@@ -207,19 +215,15 @@ export async function clearTicket(ctx: SaveCtx, branch: string, ticket: number):
   }
 }
 
-/** Saves whatever an earlier review left on the review branch. */
-export async function clearReview(ctx: SaveCtx, branch: string, pr: number, reason = "an earlier review stopped before saving its work"): Promise<void> {
+/** Saves what a review left on the review branch, and reports the copy until it is deleted. */
+export async function clearReview(ctx: SaveCtx, branch: string, pr: number, reason = "an earlier review stopped before saving its work"): Promise<string | undefined> {
   const slot = await saveBailOut(ctx, branch, { review: pr }, { reason });
-  if (slot) console.error(`   kept the review's unfinished work as ${slot}`);
+  if (slot) ctx.status.attend(`   kept the review's unfinished work as ${slot}`, copyKey(slot));
+  return slot;
 }
 
-export type StuckBranch = {
-  ticket: number;
-  /** The ticket's highest local slot. */
-  slot: string;
-  /** The unnumbered remote name it is published to. */
-  remote: string;
-};
+/** Where a ticket's latest attempt is: the branch on origin once it is published, else the local copy. `why`: what kept publishStuckBranches from publishing it. */
+export type StuckBranch = { ticket: number; branch: string; why?: string };
 
 /** Every ticket with local slots, in order, each ticket's slots lowest first. */
 function savedAttempts(shared: string): { ticket: number; slots: string[] }[] {
@@ -230,14 +234,20 @@ function savedAttempts(shared: string): { ticket: number; slots: string[] }[] {
   return [...byTicket].map(([ticket, slots]) => ({ ticket, slots }));
 }
 
-/** Each open ticket's highest slot; the loop never merges a slot. */
-export function stuckTickets(
-  shared: string,
-  isClosed: (ticket: number) => boolean,
-): StuckBranch[] {
-  return savedAttempts(shared)
-    .filter(({ ticket }) => !isClosed(ticket))
-    .map(({ ticket, slots }) => ({ ticket, slot: slots.at(-1)!, remote: wipBranch(shared, ticket) }));
+/** Where the latest attempt of each ticket that is not `done` is now. Writes nothing. */
+export function stuckTickets(shared: string, done: (ticket: number) => boolean): StuckBranch[] {
+  const open = savedAttempts(shared).filter(({ ticket }) => !done(ticket));
+  if (open.length === 0) return [];
+  let published = new Map<number, string>();
+  try {
+    published = remoteWips(shared);
+  } catch {
+    /* the local copies hold the attempts all the same */
+  }
+  return open.map(({ ticket, slots }) => {
+    const latest = slots.at(-1)!;
+    return { ticket, branch: published.get(ticket) === savedSha(latest) ? wipBranch(shared, ticket) : latest };
+  });
 }
 
 /** The sha a slot was saved at: its reflog's oldest entry, or its tip when it has no reflog. */
@@ -246,19 +256,21 @@ function savedSha(slot: string): string {
   return git(`log -g --format=%H ${ref} --`).split("\n").at(-1) || git(`rev-parse ${ref}`);
 }
 
-/** Deletes local copies, naming each one's sha so it can be restored. One that changed since it was saved stays; git refuses one that is checked out. */
-function dropCopies(slots: string[]): void {
+/** Deletes local copies, naming each one's sha so it can be restored. One that changed since it was saved, or is checked out, stays. */
+function dropCopies(ctx: SaveCtx, slots: string[]): void {
   for (const slot of slots) {
+    const keep = (why: string): void => ctx.status.attend(`   kept ${slot}: ${why}`, copyKey(slot));
     try {
-      const tip = git(`rev-parse ${quote(`refs/heads/${slot}`)}`);
-      if (tip !== savedSha(slot)) {
-        console.error(`   kept ${slot}: it has changed since the loop saved it`);
-        continue;
+      const saved = savedSha(slot);
+      const worktree = worktreeFor(slot);
+      if (tipOf(slot) === saved && worktree) keep(`could not delete it: it is checked out at ${worktree}`);
+      else if (!moveBranch(slot, undefined, saved)) keep("it has changed since the loop saved it");
+      else {
+        console.error(`   deleted ${slot} (was ${saved})`);
+        ctx.status.settle(copyKey(slot));
       }
-      git(`branch -D ${quote(slot)}`);
-      console.error(`   deleted ${slot} (was ${tip})`);
     } catch (e) {
-      console.error(`   kept ${slot}: could not delete it: ${message(e)}`);
+      keep(`could not delete it: ${message(e)}`);
     }
   }
 }
@@ -268,9 +280,9 @@ function dropCopies(slots: string[]): void {
  * while that is one of `slots` as saved, then the slots. While the remote copy is not
  * known to be gone, they all stay, and a later run tries again.
  */
-function dropTicketCopies(shared: string, ticket: number, slots: string[]): void {
-  const branch = wipBranch(shared, ticket);
-  const keep = (why: string): void => console.error(`   kept ${slots.join(", ")}: ticket ${ticket} is closed, but ${why}`);
+function dropTicketCopies(ctx: SaveCtx, ticket: number, slots: string[]): void {
+  const branch = wipBranch(ctx.shared, ticket);
+  const keep = (why: string): void => ctx.status.attend(`   kept ${slots.join(", ")}: ticket ${ticket} is closed, but ${why}`, copiesKey(ticket));
   const remote = remoteTip(branch);
   if (remote.state === "unreadable") return keep(`could not read ${branch} on origin`);
   if (remote.state === "present") {
@@ -284,45 +296,91 @@ function dropTicketCopies(shared: string, ticket: number, slots: string[]): void
     }
     console.error(`   deleted ${branch} on origin (was ${remote.tip})`);
   }
-  dropCopies(slots);
+  dropCopies(ctx, slots);
 }
 
 /** Names each closed ticket's remote copy that stays because this machine saved none of its attempts. */
-function nameForeignCopies(shared: string, saved: Set<number>, isClosed: (ticket: number) => boolean): void {
-  for (const ticket of remoteWips(shared)) {
+function nameForeignCopies(ctx: SaveCtx, saved: Set<number>, isClosed: (ticket: number) => boolean): void {
+  let wips: number[] = [];
+  try {
+    wips = [...remoteWips(ctx.shared).keys()];
+  } catch (e) {
+    ctx.status.attend(`   could not list ${ctx.shared}.wip-* on origin: ${message(e)}`, "recovery branches");
+  }
+  for (const ticket of wips) {
     if (saved.has(ticket)) continue;
     try {
       if (!isClosed(ticket)) continue;
     } catch {
       continue; // anyone can push such a name: one that is no readable ticket must not stop the run
     }
-    console.error(`   kept ${wipBranch(shared, ticket)} on origin: ticket ${ticket} is closed, but this machine saved none of its attempts`);
+    ctx.status.attend(`   kept ${wipBranch(ctx.shared, ticket)} on origin: ticket ${ticket} is closed, but this machine saved none of its attempts`, copiesKey(ticket));
   }
 }
 
 /** Lifecycle invariant 10, at hand-over: deletes what the spec's reviews saved. */
-export function dropReviewCopies(shared: string): void {
-  dropCopies(reviewSlots(shared).sort((a, b) => a - b).map((k) => reviewSlot(shared, k)));
+export function dropReviewCopies(ctx: SaveCtx): void {
+  dropCopies(ctx, reviewSlots(ctx.shared).sort((a, b) => a - b).map((k) => reviewSlot(ctx.shared, k)));
+}
+
+type Retry = <T>(label: string, fn: () => T) => Promise<T>;
+
+/**
+ * Lifecycle invariant 10, for an open ticket: publishes its latest attempt, as
+ * the loop saved it, to the unnumbered `<shared>.wip-<ticket>`, leased on what
+ * was read there. Whatever keeps it from that, the attempt is safe in its slot.
+ */
+async function publishCopy(ctx: SaveCtx, ticket: number, slots: string[], retry: Retry): Promise<StuckBranch> {
+  const latest = slots.at(-1)!;
+  const branch = wipBranch(ctx.shared, ticket);
+  let why: string | undefined;
+  try {
+    const sha = savedSha(latest);
+    why = await retry(`push ${branch}`, () => {
+      const remote = remoteTip(branch);
+      if (remote.state === "unreadable") throw new RemoteError(`could not read ${branch} on origin`, remote.why);
+      const held = remote.state === "present" ? remote.tip : "";
+      if (held === sha) return undefined;
+      if (held && !slots.some((slot) => savedSha(slot) === held)) return `${branch} on origin holds other work (${held})`;
+      git(`push ${quote(`--force-with-lease=refs/heads/${branch}:${held}`)} origin ${quote(`${sha}:refs/heads/${branch}`)}`);
+      return undefined;
+    });
+  } catch (e) {
+    why = e instanceof RemoteError ? e.message : `could not push it to ${branch}: ${explain(e)}`;
+  }
+  if (!why) return { ticket, branch };
+  ctx.status.attend(`   kept ${latest} local: ${why}`, copiesKey(ticket));
+  return { ticket, branch: latest, why };
 }
 
 /**
- * Force-pushes each stuck ticket's highest slot to the unnumbered
- * `<shared>.wip-<ticket>` (safe: the numbered slots stay local), then deletes
- * the copies of every closed ticket. Returns what it published. A failed push
- * throws, so the PR never lists fewer stuck tickets than there are; rerunning
- * is safe.
+ * Publishes each open ticket's latest attempt and deletes the copies of every
+ * closed ticket. Returns where each open ticket's attempt is. The copies of a
+ * ticket `landed` but not closed yet stay: its work is on the shared branch.
+ * Trouble with a copy never stops the run: it stays where it is, and is reported.
  */
-export function publishStuckBranches(
-  shared: string,
+export async function publishStuckBranches(
+  ctx: SaveCtx,
   isClosed: (ticket: number) => boolean,
-): StuckBranch[] {
-  const saved = savedAttempts(shared);
-  const closed = saved.filter(({ ticket }) => isClosed(ticket));
-  const stuck = stuckTickets(shared, (ticket) => closed.some((c) => c.ticket === ticket));
-  for (const { slot, remote } of stuck) {
-    git(`push --force origin refs/heads/${slot}:refs/heads/${remote}`);
+  landed: (ticket: number) => boolean,
+  retry: Retry,
+): Promise<StuckBranch[]> {
+  const saved = savedAttempts(ctx.shared);
+  const stuck: StuckBranch[] = [];
+  for (const { ticket, slots } of saved) {
+    if (landed(ticket)) continue;
+    let closed: boolean;
+    try {
+      closed = await retry(`read ticket ${ticket}`, () => isClosed(ticket));
+    } catch (e) {
+      const why = `could not read whether ticket ${ticket} is closed: ${explain(e)}`;
+      ctx.status.attend(`   kept ${slots.join(", ")}: ${why}`, copiesKey(ticket));
+      stuck.push({ ...stuckTickets(ctx.shared, (t) => t !== ticket)[0]!, why });
+      continue;
+    }
+    if (closed) dropTicketCopies(ctx, ticket, slots);
+    else stuck.push(await publishCopy(ctx, ticket, slots, retry));
   }
-  for (const { ticket, slots } of closed) dropTicketCopies(shared, ticket, slots);
-  nameForeignCopies(shared, new Set(saved.map((s) => s.ticket)), isClosed);
+  nameForeignCopies(ctx, new Set(saved.map((s) => s.ticket)), isClosed);
   return stuck;
 }

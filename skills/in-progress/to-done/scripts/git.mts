@@ -40,6 +40,9 @@ export const quote = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 /** One shell word for a command a human reads: quoted only when it needs to be. */
 export const word = (s: string): string => (/^[A-Za-z0-9_./=:,@%+-]+$/.test(s) ? s : quote(s));
 
+/** What a failure reported, without the text of any command that failed: a command can name anything, a ticket numbered 401 included. "" when it reported nothing. */
+export const said = (e: unknown): string => message(e).replace(/Command failed: .*(\n|$)/g, "").trim();
+
 /**
  * Everything the error says. `execSync` sets `message` to "Command failed: <cmd>"
  * and puts the real reason in `stderr`, so the first line alone names the command
@@ -50,3 +53,6 @@ export const message = (e: unknown): string => {
   const stderr = (e as { stderr?: unknown }).stderr?.toString().trim();
   return (stderr ? `${e.message.split("\n")[0]}\n${stderr}` : e.message).trim();
 };
+
+/** Why a failure happened, for a line that already names what was tried. */
+export const explain = (e: unknown): string => said(e) || message(e);

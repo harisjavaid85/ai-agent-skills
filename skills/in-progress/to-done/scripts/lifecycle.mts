@@ -17,9 +17,14 @@
 //    confirms it. An attempt stalls an open PR before the check. A failure
 //    leaves it stalled, and once the ready label is set, so does anything else
 //    that keeps the PR from being confirmed.
-// 5. Every push goes through publish, which checks the expected PR, stalls it
-//    if ready, then pushes.
-// 6. No run starts by publishing commits an earlier run left behind.
+// 5. Every push of the shared branch goes through publish, which checks the
+//    expected PR, stalls it if ready, then pushes. No phase session pushes it.
+// 6. The loop stops only when work could be lost, when going on would build on
+//    something wrong, or when it cannot go on: something every next step needs
+//    is missing or broken, a run limit is reached, or nothing is left to do.
+//    Anything else is reported, and the run goes on. So a branch only one side
+//    has moved is brought level (level), one both sides moved stops the run,
+//    and so does one whose squash-merged work a new PR would hold again.
 // 7. The loop owns every PR label and the assignee.
 // 8. Every read of the PR shows the loop's own writes to it (the pushed tip,
 //    labels, assignee), and the read after the composer shows the PR it opened:
@@ -29,21 +34,28 @@
 //    loop closed (loop.mts).
 // 9. A ticket's status never claims more than has happened; it may lag, open
 //    though the work is there. Closed means the work is on the published
-//    branch: on GitHub the loop closes a ticket only after the push. A
-//    hand-back is recorded there before the attempt's code is put aside
-//    (save.mts), and what an earlier run left before the queue is read.
+//    branch: on GitHub the loop closes a ticket only after the push, and tries
+//    again, at the next launch too, while its own branch still says it landed
+//    (loop.mts). A hand-back is recorded there before the attempt's code is put
+//    aside (save.mts), and what an earlier run left before the queue is read.
 // 10. A saved copy lives as long as the work it holds is open, and the loop
-//    deletes only copies it saved (save.mts): a ticket's once the ticket is
-//    closed and the shared branch is published, the remote one first and only
-//    while it is one of the local ones; a review's when the PR is handed over.
+//    deletes or overwrites only copies it saved (save.mts). A ticket's remote
+//    copy is written, or deleted, only while it is absent or at one of the
+//    local ones; it goes first, once the ticket is closed and the shared branch
+//    is published. A review's copies go when the PR is handed over.
 // 11. A PR is approved up to a commit only when approved ranges join up from
 //    today's fork point to it (approval). A review since the last approval
 //    starts there; without such a commit only a full review can start. A full
 //    review that does not approve ends the approval, a partial one leaves it.
+// 12. status.json claims nothing untrue and leaves out nothing a person must
+//    act on. Each fact has one home: outcome.reason says why the run ended or
+//    kept the PR, attention what else needs a person, and tickets.stuck where
+//    unfinished work is.
 
 import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
-import { PUSH_URL, remoteTip, type RemoteBranch } from "./branches.mts";
-import { git, quote, sh } from "./git.mts";
+import { moveBranch, PUSH_URL, remoteTip, tipOf, type RemoteBranch } from "./branches.mts";
+import { RemoteError } from "./failures.mts";
+import { git, quote, said, sh } from "./git.mts";
 
 export type Pr = { number: number; baseRefName: string; headRefOid: string; labels: string[]; assignees: string[] };
 /** viewerDidAuthor: posted by the GitHub user the loop runs as. */
@@ -58,6 +70,18 @@ export type Attempt = { before: Set<string>; range: { start: string; end: string
 /** The commit a PR is approved up to, and the id of the verdict that set it. */
 export type Approval = { commit: string; verdict: string };
 
+export type Merged = { number: number; headRefOid: string };
+
+/**
+ * How the branch and origin stand, and the step that brings them level: from
+ * the commit `tip` a launch then works from, undefined without a branch.
+ * `commits`: how many the step moves.
+ */
+export type Standing = { local?: string; origin?: string; tip?: string } & (
+  | { step: "none" | "push" | "fetch"; commits: number }
+  | { step: "stop"; commits: 0; why: string }
+);
+
 export interface Host {
   /** Open PRs whose head is the branch in the loop's repository. */
   openPrs(): Pr[];
@@ -71,6 +95,16 @@ export interface Host {
   remoteBranch(): RemoteBranch;
   baseTip(): string;
   isAncestor(a: string, b: string): boolean;
+  /** How many commits `to` has that `from` lacks. */
+  ahead(to: string, from: string): number;
+  /** Moves the local branch, only while it is still at `from` (undefined: still missing). False when it is not. */
+  moveLocal(to: string, from: string | undefined): boolean;
+  /** The branch's PRs that were merged into the base. */
+  mergedPrs(): Merged[];
+  /** The best common ancestors of a merged PR's head and `tip`. */
+  mergeBases(pr: Merged, tip: string): string[];
+  /** What `tip` holds beyond a merged PR's head and the base, one line per commit. */
+  added(tip: string, pr: Merged): string[];
   push(): void;
   /** Blocks for ms. */
   wait(ms: number): void;
@@ -90,14 +124,14 @@ export type Config = {
 /** The PR is not the one this run works on: a human's call, never retried. Other errors are lookups that may be. */
 export class PrMismatch extends Error {}
 
+/** The branch and origin each have commits the other lacks: a human's call. */
+export class Diverged extends Error {}
+
 const missingLine = (number: number, parts: string[]) => "PR #" + number + " is missing " + parts.join(" and ");
 const stays = (number: number, parts: string[]) => missingLine(number, parts) + ", so it stays a stalled PR";
 const labelPart = (name: string) => "the `" + name + "` label";
 export const SETTLE_MS = 30_000;
 export const SETTLE_STEP_MS = 2_000;
-/** Where the skill says what to do when a ticket's work is published but the ticket is open. */
-export const STILL_OPEN = 'see "A published ticket that is still open" in the to-done skill';
-const PUSHED_BY_HAND = " A ticket whose work you push may still be open on GitHub: " + STILL_OPEN + ".";
 
 export const blockFor = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -183,41 +217,73 @@ export class Lifecycle {
     this.#wrote(number, { assignee: login });
   }
 
-  /** Invariant 6: why this run must not start, or undefined. Writes nothing. */
-  refusal(): string | undefined {
+  /** Invariant 6: how the branch and origin stand. Writes nothing; throws when origin cannot be read. */
+  standing(): Standing {
     const { branch } = this.cfg;
-    const b = quote(branch);
     const remote = this.host.remoteBranch();
     const local = this.host.localTip();
     if (remote.state === "unreadable") {
-      return "could not read " + branch + " on its push remote. Check access with git ls-remote " + PUSH_URL + " " + quote("refs/heads/" + branch) + ", then retry.";
+      throw new RemoteError("could not read " + branch + " on its push remote. Check access with git ls-remote " + PUSH_URL + " " + quote("refs/heads/" + branch) + ", then retry.", remote.why);
     }
     if (remote.state === "absent") {
-      if (local && !this.host.isAncestor(local, this.host.baseTip())) {
-        return branch + " has commits that were never published. Push it (git push origin " + b + ") or delete it (git branch -D " + b + ") first." + PUSHED_BY_HAND;
-      }
-      return undefined;
+      const work = local && !this.host.isAncestor(local, this.host.baseTip());
+      return { local, tip: local, step: work ? "push" : "none", commits: work ? this.host.ahead(local, this.host.baseTip()) : 0 };
     }
-    const fetch = "git fetch " + PUSH_URL + " " + quote(branch + ":" + branch);
+    const origin = remote.tip;
     switch (
       compareToOrigin({
         local,
-        origin: remote.tip,
-        localInOrigin: !!local && this.host.isAncestor(local, remote.tip),
-        originInLocal: !!local && this.host.isAncestor(remote.tip, local),
+        origin,
+        localInOrigin: !!local && this.host.isAncestor(local, origin),
+        originInLocal: !!local && this.host.isAncestor(origin, local),
       })
     ) {
       case "missing":
-        return branch + " exists on its remote but is missing locally. Fetch it first: " + fetch;
       case "behind":
-        return branch + " is behind its remote. Bring it level first: " + fetch;
+        return { local, origin, tip: origin, step: "fetch", commits: this.host.ahead(origin, local ?? this.host.baseTip()) };
       case "ahead":
-        return branch + " has commits its remote lacks, left by an earlier run. Push them (git push origin " + b + ") or reset the branch to its remote first." + PUSHED_BY_HAND;
+        return { local, origin, tip: local, step: "push", commits: this.host.ahead(local!, origin) };
       case "diverged":
-        return branch + " and its remote have diverged. Compare them with git fetch " + PUSH_URL + " " + quote("refs/heads/" + branch) + " && git log --oneline --left-right " + quote(branch + "...FETCH_HEAD") + ", then push or reset the branch." + PUSHED_BY_HAND;
+        return {
+          local, origin, tip: local, step: "stop", commits: 0,
+          why: branch + " and its remote have diverged: each has commits the other lacks. Compare them with git fetch " + PUSH_URL + " " + quote("refs/heads/" + branch) + " && git log --oneline --left-right " + quote(branch + "...FETCH_HEAD") + ", bring them level, then relaunch.",
+        };
       default:
-        return undefined;
+        return { local, origin, tip: local, step: "none", commits: 0 };
     }
+  }
+
+  /** Invariant 6: brings the branch level with origin, and returns the step that took. Throws, with nothing written, when neither side holds the other's commits. */
+  level(): Standing {
+    for (;;) {
+      const standing = this.standing();
+      if (standing.step === "stop") throw new Diverged(standing.why);
+      if (standing.step === "push") this.publish();
+      // A branch that moved since it was read is judged again.
+      if (standing.step === "fetch" && !this.host.moveLocal(standing.origin!, standing.local)) continue;
+      return standing;
+    }
+  }
+
+  /** Invariant 6: why a new PR would hold work a merged one already landed, or undefined. Writes nothing. */
+  squashMerged({ local, origin, tip, step }: Standing): string | undefined {
+    if (!tip) return undefined;
+    const { branch } = this.cfg;
+    const tips = step === "stop" ? [local!, origin!] : [tip];
+    for (const pr of this.host.mergedPrs()) {
+      const again = tips.filter((t) => this.host.mergeBases(pr, t).some((c) => !this.host.isAncestor(c, this.host.baseTip())));
+      if (again.length === 0) continue;
+      const copies = branch + (local && origin ? " here and on origin" : local ? " here" : " on origin");
+      const keep = again.flatMap((t) => {
+        const added = this.host.added(t, pr);
+        return added.length === 0 ? [] : ["First keep the " + added.length + " commit(s) added since on another branch (git branch <name> " + t + "): " + added.join(", ") + ". "];
+      });
+      return (
+        "PR #" + pr.number + " was merged, but not with the commits " + branch + " holds (a squash or rebase merge), so a new PR would contain them again. " +
+        (keep.length > 0 ? keep.join("") + "Then delete " + copies + ", and relaunch." : "Delete " + copies + ", then relaunch.")
+      );
+    }
+    return undefined;
   }
 
   /** Invariant 7, at startup: completes a PR's metadata. Returns what is still missing. */
@@ -260,6 +326,23 @@ export class Lifecycle {
       this.#know(pr.number);
     }
     return pr;
+  }
+
+  /** Whether a read of the PR confirms it at the stalled label. */
+  stalled(number: number): boolean {
+    try {
+      const pr = this.find();
+      return pr?.number === number && pr.labels.includes(this.cfg.stalled) && !pr.labels.includes(this.cfg.ready);
+    } catch {
+      return false;
+    }
+  }
+
+  /** The open PR when it is ready and approved at its head, `tip`: nothing is left for a run to hand over. Writes nothing. */
+  handedOver(forkPoint: string, tip: string): number | undefined {
+    const pr = this.find();
+    if (!pr || pr.headRefOid !== tip || !pr.labels.includes(this.cfg.ready) || pr.labels.includes(this.cfg.stalled)) return undefined;
+    return this.#approved(this.host.comments(pr.number), forkPoint)?.commit === tip ? pr.number : undefined;
   }
 
   /** Invariant 5: the one push of the branch. */
@@ -425,6 +508,16 @@ export class Lifecycle {
   approval(number: number, forkPoint: string, tip: string): Approval | string {
     const comments = this.host.comments(number);
     const verdicts = this.#verdictIds(comments);
+    const approved = this.#approved(comments, forkPoint);
+    if (!approved || !this.host.isAncestor(approved.commit, tip)) return "PR #" + number + " has no approved commit to review from";
+    const since = comments.slice(comments.findIndex((c) => c.id === approved.verdict) + 1);
+    if (approved.commit === tip && since.every((c) => verdicts.has(c.id))) return "nothing new since the approval at " + tip;
+    return approved;
+  }
+
+  /** Where approved verdicts lead, joined end to start from the fork point. */
+  #approved(comments: Comment[], forkPoint: string): Approval | undefined {
+    const verdicts = this.#verdictIds(comments);
     let approved: Approval | undefined;
     for (const { id, body } of comments.filter((c) => verdicts.has(c.id))) {
       const { outcome, reviewed } = verdictLines(body);
@@ -434,9 +527,6 @@ export class Lifecycle {
       if (start === forkPoint) approved = approves ? { commit: end, verdict: id } : undefined;
       else if (start === approved?.commit && approves) approved = { commit: end, verdict: id };
     }
-    if (!approved || !this.host.isAncestor(approved.commit, tip)) return "PR #" + number + " has no approved commit to review from";
-    const since = comments.slice(comments.findIndex((c) => c.id === approved.verdict) + 1);
-    if (approved.commit === tip && since.every((c) => verdicts.has(c.id))) return "nothing new since the approval at " + tip;
     return approved;
   }
 
@@ -465,6 +555,8 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
     labels: { name: string }[];
     assignees: { login: string }[];
   };
+  const ours = (p: Pick<Listed, "headRepository" | "headRepositoryOwner">): boolean =>
+    (p.headRepositoryOwner?.login + "/" + p.headRepository?.name).toLowerCase() === repo;
   return {
     openPrs() {
       const listed = JSON.parse(
@@ -474,7 +566,7 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
         ) || "[]",
       ) as Listed[];
       return listed
-        .filter((p) => (p.headRepositoryOwner?.login + "/" + p.headRepository?.name).toLowerCase() === repo)
+        .filter(ours)
         .map((p) => ({
           number: p.number,
           baseRefName: p.baseRefName,
@@ -496,20 +588,14 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
       sh("gh pr edit " + pr + " " + args.join(" "));
     },
     assign: (pr, login) => void sh("gh pr edit " + pr + " --add-assignee " + quote(login)),
-    localTip() {
-      try {
-        return git("rev-parse --verify --quiet " + branchRef) || undefined;
-      } catch {
-        return undefined;
-      }
-    },
+    localTip: () => tipOf(cfg.branch),
     remoteBranch() {
       const remote = remoteTip(cfg.branch);
       if (remote.state !== "present") return remote;
       try {
         git("fetch --quiet --no-tags " + PUSH_URL + " " + branchRef);
-      } catch {
-        return { state: "unreadable" };
+      } catch (e) {
+        return { state: "unreadable", why: said(e) };
       }
       return remote;
     },
@@ -522,7 +608,33 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
         return false;
       }
     },
-    push: () => void git("push origin " + quote(cfg.branch)),
+    ahead: (to, from) => Number(git("rev-list --count " + quote(from) + ".." + quote(to))),
+    moveLocal: (to, from) => moveBranch(cfg.branch, to, from),
+    mergedPrs() {
+      const listed = JSON.parse(
+        sh(
+          "gh pr list --head " + quote(cfg.branch) + " --base " + quote(cfg.base) + " --state merged" +
+            " --json number,headRefOid,headRepository,headRepositoryOwner --limit 100",
+        ) || "[]",
+      ) as Listed[];
+      return listed.filter(ours).map(({ number, headRefOid }) => ({ number, headRefOid }));
+    },
+    mergeBases(pr, tip) {
+      try {
+        git("cat-file -e " + quote(pr.headRefOid + "^{commit}"));
+      } catch {
+        git("fetch --quiet --no-tags origin " + quote("refs/pull/" + pr.number + "/head"));
+      }
+      try {
+        return git("merge-base --all " + quote(pr.headRefOid) + " " + quote(tip)).split("\n");
+      } catch (e) {
+        if ((e as { status?: number }).status === 1) return [];
+        throw e;
+      }
+    },
+    added: (tip, pr) => git("log --format='%h %s' " + quote(tip) + " --not " + quote(pr.headRefOid) + " " + quote("refs/remotes/origin/" + cfg.base)).split("\n").filter(Boolean),
+    // Both refs in full: a repository's own push settings can send a short name elsewhere.
+    push: () => void git("push origin " + quote("refs/heads/" + cfg.branch + ":refs/heads/" + cfg.branch)),
     wait: blockFor,
     remaining,
   };

@@ -72,3 +72,37 @@ test("the outcome: refused before any phase, stopped after one, finished on exit
     assert.deepEqual(read(dir).outcome, { result, exitCode: code, reason: "Incomplete: why" });
   }
 });
+
+test("attention starts empty, and one call prints a line and records it without its indent", (t) => {
+  const { dir, status } = run();
+  status.attach(dir, { slug: "demo", command: "auto" });
+  assert.deepEqual(read(dir).attention, []);
+  const printed = t.mock.method(console, "error", () => {});
+  status.attend("   kept agent/demo.wip-3-1: why\n   - more");
+  assert.deepEqual(read(dir).attention, ["kept agent/demo.wip-3-1: why\n   - more"]);
+  assert.deepEqual(printed.mock.calls.map((c) => c.arguments), [["   kept agent/demo.wip-3-1: why\n   - more"]]);
+});
+
+test("an entry has one line, is not repeated, and goes once it is settled", (t) => {
+  const { dir, status } = run();
+  status.attach(dir, { slug: "demo", command: "auto" });
+  const printed = t.mock.method(console, "error", () => {});
+  status.attend("skipping ticket 1: a", "ticket 1");
+  status.attend("skipping ticket 1: a", "ticket 1");
+  status.attend("Warning: w");
+  assert.equal(printed.mock.callCount(), 2, "the same line is said once");
+  status.attend("skipping ticket 1: b", "ticket 1");
+  assert.deepEqual(read(dir).attention, ["skipping ticket 1: b", "Warning: w"]);
+  status.settle("ticket 1");
+  assert.deepEqual(read(dir).attention, ["Warning: w"]);
+});
+
+test("a line said while the run exits still reaches the file", (t) => {
+  const { dir, status } = run();
+  status.attach(dir, { slug: "demo", command: "auto" });
+  t.mock.method(console, "error", () => {});
+  status.end(0);
+  status.attend("Warning: late");
+  assert.deepEqual(read(dir).attention, ["Warning: late"]);
+  assert.equal(read(dir).outcome?.result, "finished");
+});
