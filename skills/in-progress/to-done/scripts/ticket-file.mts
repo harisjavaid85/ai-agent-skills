@@ -17,25 +17,32 @@ export const ticketsIn = (files: string[]): string[] => files.map((f) => f.trim(
 export const ticketStatus = (body: string): string =>
   (body.match(/^\**Status:\**\s*(.+)$/im)?.[1] ?? "").replace(/[`*]/g, "").trim();
 
+/** The label at the start of a line, whatever Markdown is around it. */
+const BLOCKED_BY = /^([ \t#*_+-]*)Blocked by(?![a-z])[ \t:*_]*(.*)$/im;
+
 /**
- * The blockers a body declares, inline (`**Blocked by:** …`) or under a
- * `## Blocked by` heading: [] for none, undefined when they cannot be read.
+ * The blockers a body declares: [] for none, undefined when they cannot be read.
+ * The first line that opens with `Blocked by` declares them, on that line or, when
+ * it says no more, below it, up to the next heading or field written like it.
  * A blocker is its number; what follows, up to the next separator, is its title.
  */
 export function blockedByRefs(body: string): number[] | undefined {
-  const inline = body.match(/^\**Blocked by:?\**[ \t]*(.*)$/im)?.[1];
-  const afterHeading = body.split(/^#{1,6}[ \t]*Blocked by[ \t]*$/im)[1];
-  const declaration = (inline || afterHeading?.split(/^#{1,6}[ \t]/m)[0] || "").trim();
-  if (!declaration) return [];
+  const label = body.match(BLOCKED_BY);
+  if (!label) return [];
+  const [line, lead, rest] = label;
+  const nextField = new RegExp(`^(?:#{1,6}[ \\t]|${lead.replace(/[*+]/g, "\\$&")}[a-z][^:\\n]*:)`, "im");
+  const declaration = rest.trim() || body.slice(label.index! + line.length).split(nextField)[0];
 
   const refs: number[] = [];
   for (const line of declaration.split("\n")) {
     const segments = separated(line);
     if (!segments) return undefined;
+    let none = false; // then what names no number outside parentheses only remarks on it
     for (const segment of segments) {
-      const named = segment.replace(/^[-*\s]+/, "").trim();
+      const named = segment.replace(/^[-+*_\s]+/, "").trim();
       if (!named) continue;
-      if (/^(none|n\/a|nothing)\b/i.test(named)) continue;
+      none ||= /^(none|n\/a|nothing)(?![a-z])/i.test(named);
+      if (none && !/\d/.test(named.replace(/\(.*\)/, ""))) continue;
       const ref = named.match(/^#?(\d+)\b/)?.[1];
       if (!ref) return undefined;
       refs.push(Number(ref));
