@@ -280,3 +280,6 @@ export const ghFirst = (f: { stub: string }, code: string): void => {
   const gh = path.join(f.stub, "bin/gh");
   writeFileSync(gh, readFileSync(gh, "utf8").replace('if (a === "--version")', () => code + '\nif (a === "--version")'));
 };
+/** Refuses the first gh call that `when` holds for, once `first` has run. */
+export const ghBlips = (f: { stub: string }, when: string, { first = "", says = "HTTP 502" } = {}): void =>
+  ghFirst(f, "if (" + when + ' && !has("blipped")) {\n  fs.writeFileSync(dir + "/blipped", "");\n  ' + first + "\n  refuse(" + JSON.stringify(says) + ");\n}");

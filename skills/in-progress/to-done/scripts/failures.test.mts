@@ -96,6 +96,8 @@ test("classify: a service that fails or does not answer is transient, a number t
   for (const said of [
     "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com",
     "fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443 after 2 ms: Could not connect to server",
+    "fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443 after 2 ms: Couldn't connect to server",
+    "dial tcp 192.0.2.1:443: connect: network is unreachable",
     "ssh: connect to host github.com port 22: Connection refused",
     "Connection reset by peer",
     "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",

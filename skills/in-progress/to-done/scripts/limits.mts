@@ -3,7 +3,7 @@
 export const LIMITS = {
   attempts: 50, // every dispatch, a try that a service's fault stopped included
   wallTimeMs: 6 * 60 * 60 * 1000,
-  ticketTries: 3, // the third dispatch forces a bail-out
+  ticketTries: 3, // the third failed try is the ticket's last
   consecutiveFailures: 4, // circuit breaker; any closed ticket resets it
   transientRetries: 3, // waits for a fault to pass, before it stops the run
   retryBaseMs: 30_000, // doubles each attempt

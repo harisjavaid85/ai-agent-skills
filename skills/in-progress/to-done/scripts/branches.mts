@@ -20,8 +20,8 @@ export const specBranchPattern = (slug: string): RegExp =>
  * A spec's names continue its slug with `.`, which no slug holds, so no spec's
  * names reach into another's. `.<N>` is the ticket branch, recut locally and
  * never pushed; `.wip-<N>-<k>` and `.wip-<N>` are the local slots and the one
- * remote branch a bail-out saves, `.review` and `.review-<k>` the review's
- * branch and slots. They stay disjoint because `<N>` is digits.
+ * remote branch a bail-out saves, `.review` and `.review-<k>` the branch and
+ * slots of the sessions about the whole branch. They stay disjoint because `<N>` is digits.
  */
 export const ticketBranch = (shared: string, ticket: number): string => `${shared}.${ticket}`;
 export const wipBranch = (shared: string, ticket: number): string => `${shared}.wip-${ticket}`;

@@ -489,8 +489,8 @@ EOF
 chmod +x "$TMP_ROOT/bin/node"
 launch 0 - "node ABI $((host_abi + 1))"
 holds "Warning: this host builds native modules for Node ABI $host_abi; the host runtime runs ABI $((host_abi + 1)).
-  node_modules is copied from here into every worktree, so any dependency with an
-  ABI-bound binary will fail to load in phase sessions. N-API packages are unaffected.
+  node_modules is copied from here for the implementer and the reviewer, so any dependency
+  with an ABI-bound binary will fail to load in their sessions. N-API packages are unaffected.
   Rebuild the ones that are not, from TO_DONE_SETUP: \`pnpm rebuild <pkg>\`."
 rm "$TMP_ROOT/bin/node"
 pass "a runtime node with another ABI warns and the run starts"

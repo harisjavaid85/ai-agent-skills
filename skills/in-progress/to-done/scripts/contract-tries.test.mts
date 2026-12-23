@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   allowPushes,
@@ -13,6 +13,7 @@ import {
   driver,
   driverFixture,
   G,
+  ghBlips,
   github,
   implementers,
   issue,
@@ -144,8 +145,7 @@ test("a finished ticket git cannot compare with agent/demo is saved, and the rea
 
 /** Refuses gh's next listing of the PR with a 502 once a session has touched $STUB_DIR/blip. */
 const blips = (f: ReturnType<typeof driverFixture>): void => {
-  const gh = path.join(f.stub, "bin/gh");
-  writeFileSync(gh, readFileSync(gh, "utf8").replace('else if (a.startsWith("pr list")) {', 'else if (a.startsWith("pr list")) {\n  if (has("blip")) { fs.rmSync(dir + "/blip"); refuse("HTTP 502: Bad gateway"); }'));
+  ghBlips(f, 'a.startsWith("pr list") && !a.includes("--state merged") && has("blip")', { says: "HTTP 502: Bad gateway" });
   script(f, "composer", OPENS_PR.replace("done_", 'touch "$STUB_DIR/blip"; done_'));
 };
 for (const command of ["auto", "pr"]) {

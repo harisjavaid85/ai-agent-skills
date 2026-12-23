@@ -40,7 +40,7 @@ export type FailureClass = "transient" | "local" | "systemic";
 const statusPattern = (codes: string): string =>
   `(?:http(?:/[\\d.]+)?|status|code|error|with|returned|received)["'\\s:=(]{1,4}(?:${codes})\\b|\\((?:${codes})\\)|^\\s*(?:remote:\\s*)?(?:${codes})\\b`;
 const TRANSIENT = new RegExp(
-  `${statusPattern("429|50[0234]|52\\d")}|rate.?limit|overloaded|too many requests|bad gateway|could not (?:resolve host|connect)|connection (?:refused|reset)|error connecting|no such host|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|socket hang up|timed? ?out`,
+  `${statusPattern("429|50[0234]|52\\d")}|rate.?limit|overloaded|too many requests|bad gateway|could not resolve host|could(?: not|n't) connect|network is unreachable|connection (?:refused|reset)|error connecting|no such host|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|socket hang up|timed? ?out`,
   "im",
 );
 const SYSTEMIC = new RegExp(

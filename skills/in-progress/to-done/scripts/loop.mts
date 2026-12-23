@@ -1092,9 +1092,9 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
   } else if (frontier.remaining.length > 0) {
     if (closes.length === 0) would(`stop: ${noneWorkableReason(frontier)}`);
   } else {
-    const nothing = nothingToDo(launchAt);
+    const nothing = await withRetry("read the PR", () => nothingToDo(launchAt));
     if (nothing) refuse(nothing);
-    else if (awaitsHandOver(launchAt)) would(`hand over PR #${lc.pr}: its approval is current, and no review work is left over`);
+    else if (await withRetry("read the PR", () => awaitsHandOver(launchAt))) would(`hand over PR #${lc.pr}: its approval is current, and no review work is left over`);
     else would("open or refresh the PR and review it: no ticket is left");
   }
   return { frontier, warnings };
@@ -1920,17 +1920,18 @@ function preflight(): void {
 }
 
 /**
- * The host `node_modules` is copied into every worktree, so a native addon built
- * against the host's Node ABI loads under the runtime's and surfaces as the
- * repo's own suite throwing from a package no ticket touched.
+ * The host `node_modules` is copied into the implementer's and the reviewer's
+ * worktrees, so a native addon built against the host's Node ABI loads under the
+ * runtime's and surfaces as the repo's own suite throwing from a package no
+ * ticket touched.
  */
 function warnIfAbiDiffers(abi: string, environment: ProbeEnvironment): void {
   if (!existsSync(path.resolve("node_modules")) || abi === process.versions.modules) return;
   STATUS.attend(
     `Warning: this host builds native modules for Node ABI ${process.versions.modules}; ` +
       `${environment.label} runs ABI ${abi}.\n` +
-      `  node_modules is copied from here into every worktree, so any dependency with an\n` +
-      `  ABI-bound binary will fail to load in phase sessions. N-API packages are unaffected.\n` +
+      `  node_modules is copied from here for the implementer and the reviewer, so any dependency\n` +
+      `  with an ABI-bound binary will fail to load in their sessions. N-API packages are unaffected.\n` +
       `  Rebuild the ones that are not, from TO_DONE_SETUP: \`pnpm rebuild <pkg>\`.`,
   );
 }

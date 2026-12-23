@@ -11,6 +11,7 @@ import {
   dispatches,
   driver,
   flag,
+  ghBlips,
   ghFirst,
   github,
   issue,
@@ -79,7 +80,7 @@ test("a connection lost while TO_DONE_SETUP runs, before any agent did, is waite
 
 test("one HTTP 500 on a queue read is waited out", () => {
   const f = github({ number: 1 }, { number: 2 });
-  ghFirst(f, 'if (a.startsWith("api --paginate") && has("blip")) { fs.rmSync(dir + "/blip"); refuse("gh: Internal Server Error (HTTP 500)"); }');
+  ghBlips(f, 'a.startsWith("api --paginate") && has("blip")', { says: "gh: Internal Server Error (HTTP 500)" });
   script(f, "implementer", NTH({ 1: 'touch "$STUB_DIR/blip"' }));
   const r = driver(f, "auto");
   assert.deepEqual([r.status, dispatches(r), statusOf(r).tickets.closed, waits(f)], [0, ["1", "2"], [1, 2], [30]], r.stderr);

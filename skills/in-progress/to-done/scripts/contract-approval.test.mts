@@ -14,7 +14,7 @@ import {
   flag,
   followUp,
   G,
-  ghFirst,
+  ghBlips,
   heldDriver,
   labelsOf,
   onOrigin,
@@ -77,11 +77,20 @@ for (const command of [["auto"], ["review", "since=approved"]]) {
   });
 }
 
+test("plan waits out a passing fault while it reads the approval", () => {
+  const f = reviewFixture("");
+  posted(f, "approved", main(f), f.start);
+  ghBlips(f, 'a.startsWith("pr view")');
+  const r = driver(f, "plan");
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([JSON.parse(r.stdout).warnings, waits(f)], [["a launch would hand over PR #7: its approval is current, and no review work is left over"], [30]]);
+});
+
 test("an approved PR whose label a passing fault kept off at the launch gets it before it is handed over", () => {
   const f = reviewFixture("");
   posted(f, "approved", main(f), f.start);
   flag(f, "pr.json", JSON.stringify({ labels: ["needs-info"] }));
-  ghFirst(f, 'if (a.startsWith("pr edit") && !has("blipped")) {\n  fs.writeFileSync(dir + "/blipped", "");\n  refuse("HTTP 502");\n}');
+  ghBlips(f, 'a.startsWith("pr edit")');
   const r = driver(f, "auto");
   handedOver(f, r, 0);
   assert.deepEqual([calls(f.stub), statusOf(r).attention], [[], []]);
@@ -140,7 +149,7 @@ test("a comment that arrives after the verdict keeps the PR stalled and is named
 
 test("a comment that arrives between two tries of a hand-over keeps the PR stalled", () => {
   const f = reviewFixture(APPROVES);
-  ghFirst(f, 'if (a.includes("--add-label ready-for-human") && !has("blipped")) {\n  fs.writeFileSync(dir + "/blipped", "");\n  ' + REMARK + '\n  refuse("HTTP 502");\n}');
+  ghBlips(f, 'a.includes("--add-label ready-for-human")', { first: REMARK });
   const r = driver(f, "review");
   stalled(f, r, /a review of the PR comment h1, /, 1);
   assert.deepEqual(waits(f), [30]);
@@ -167,7 +176,7 @@ for (const command of [["review"], ["auto"]]) {
 test("a plain review of an approved PR runs one, also when it could not begin at the first try", () => {
   const f = reviewFixture(APPROVES);
   posted(f, "approved", main(f), f.start);
-  ghFirst(f, 'if (a.startsWith("pr view") && !has("blipped")) {\n  fs.writeFileSync(dir + "/blipped", "");\n  refuse("HTTP 502");\n}');
+  ghBlips(f, 'a.startsWith("pr view")');
   const r = driver(f, "review");
   handedOver(f, r, 1);
   assert.deepEqual(waits(f), [30]);
