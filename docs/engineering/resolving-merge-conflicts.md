@@ -22,7 +22,7 @@ The skill exists to prevent resolving by flag: `--ours`, `--theirs`, or hand-del
 
 You cannot preserve an intent you have not read. So the work starts in the history (commits, PRs, [tickets](https://www.aihero.dev/ai-coding-dictionary/ticket)) and only then moves to the diff. Another step in the loop exists for the same reason: the skill finds the repo's own [automated checks](https://www.aihero.dev/ai-coding-dictionary/automated-check) and runs them on the finished result, fixing what broke in a commit on top, because a merge is the easiest place in git to produce code that satisfies both branches and passes neither's tests.
 
-An issue counts as its body amended by its comments and by its PR's human comments, in order, with a later human comment winning: the design change you post on a ticket after testing outranks the ticket's original body. PR descriptions, commit messages, and comments an agent posted to report on its own work are read as context and never decide anything.
+An issue counts as its body amended by its comments and by its PR's human comments, in order, with a later human comment winning: the design change you post on a ticket after testing outranks the ticket's original body. PR descriptions, commit messages, and comments an agent posted to report on its own work are read as context and never decide anything. A comment that records what you decided counts as yours, even when an agent wrote it.
 
 ## The resolution report
 

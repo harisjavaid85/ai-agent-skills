@@ -100,7 +100,9 @@ upstream's edits to the parts it does not touch.
   work item, executed autonomously, leaving the reviewed changes uncommitted where upstream commits.
   It is **model-invoked** where upstream is user-invoked, because a user-invoked skill is unreachable
   from any orchestrating skill. Upstream's later commit-before-review (`fe3b143`) is left out:
-  `to-done` relies on the uncommitted handoff to `/commit`. Also carries the Records work below.
+  `to-done` relies on the uncommitted handoff to `/commit`. Its step 1 is the one home of how comments
+  amend an issue or spec, a recorded user decision included; `resolving-merge-conflicts`
+  points to it. Also carries the Records work below.
 - **`code-review`** *(function)*. Reviews the complete working tree since a fixed point, where
   upstream reviews the diff; a spec source the caller supplies wins over discovery. Reports each
   finding as a `writing-findings` item, numbered across both axes. Also carries the
@@ -112,7 +114,8 @@ upstream's edits to the parts it does not touch.
   Records work below.
 - **`resolving-merge-conflicts`** *(function)*. Upstream deleted it (`daa01d8`); the fork keeps the
   skill, its live docs page, and its README, `plugin.json`, and `ask-author` entries. `merge` depends
-  on it. It reports in `writing-findings`' format.
+  on it. It reports in `writing-findings`' format, and takes its comment rules from `implement`'s
+  step 1.
 - **`handoff`** *(function)*. Writes to `.handoffs/` in the repo, where upstream writes to the OS temp
   directory, so a handoff survives a reboot.
 

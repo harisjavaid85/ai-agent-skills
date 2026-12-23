@@ -39,13 +39,7 @@ What one side meant its change to do. Read it from that side's **sources**, for 
 
 Without a GitHub remote or an authenticated `gh`, skip the GitHub reads (2 and 3), still read what the documented tracker holds, and say so in the report.
 
-An issue or spec is its body plus its comments, read in order:
-
-- A human comment amends the body. Where a later human comment conflicts with the body or an earlier comment, the later one wins.
-- An **agent report**, text an agent posted to report on the work, is context, not a requirement. Use it to learn what was tried, ruled out, or already landed, so dead ends are not repeated; it never adds to or changes what to build.
-- An **agent brief**, text written as the specification for an agent to work from, is the specification itself: the body and earlier discussion are context to it, and a later human comment still amends it.
-
-An AI disclaimer, in any wording, marks text an agent wrote; whether that text is a report or a brief is its role: an account of work done, or a specification to work from. Where text carries no disclaimer, tell its author by its content.
+An issue or spec is its body plus its comments. Before weighing any, call the Skill tool with "implement" to read its step 1: it says how comments amend a source, and defines the **human comment**, **agent report** and **agent brief** named below. Take only those rules, and run none of its workflow here.
 
 A PR body and commit messages are the change's account of itself, whoever wrote them: context, like an agent report. A PR's human comments and reviews amend the issue it closes, as later comments on it.
 
