@@ -251,3 +251,26 @@ export const localQueue = (): ReturnType<typeof driverFixture> & { before: strin
   G(f.target, "fetch", "-q", "origin", "agent/demo:agent/demo");
   return { ...f, before: G(f.target, "rev-parse", "agent/demo") };
 };
+
+/** A drained queue on a published agent/demo, an open stalled PR #7, and a reviewer script. */
+export function reviewFixture(reviewer: string | ((tag: string) => string), opts?: Parameters<typeof driverFixture>[0]) {
+  const f = driverFixture(opts);
+  const wt = path.join(f.root, "seed");
+  G(f.target, "worktree", "add", "-q", wt, "-b", "agent/demo", "main");
+  for (const t of ["01-a", "02-b"]) put(wt, ".scratch/demo/issues/" + t + ".md", "# x\n\nStatus: closed\n");
+  G(wt, "add", "-A");
+  G(wt, "commit", "-q", "-m", "queue");
+  G(f.target, "worktree", "remove", "--force", wt);
+  G(f.target, "push", "-q", "origin", "agent/demo");
+  writeFileSync(path.join(f.stub, "pr.json"), JSON.stringify({ labels: ["spec:demo", "needs-info"] }));
+  script(f, "reviewer", typeof reviewer === "string" ? reviewer : reviewer(f.tag));
+  return { ...f, start: G(f.target, "rev-parse", "agent/demo") };
+}
+export const fix = (n: number) => "echo " + n + " > fix" + n + ".txt; git add -A; git commit -q -m fix" + n + "; ";
+/** VERDICT, for the commits after `start`. */
+export const verdictFrom = (start: string) => VERDICT.replace("$(git merge-base origin/main HEAD)", start);
+/** Puts JavaScript in front of what the stub gh does with a call, `a`. */
+export const ghFirst = (f: { stub: string }, code: string): void => {
+  const gh = path.join(f.stub, "bin/gh");
+  writeFileSync(gh, readFileSync(gh, "utf8").replace('if (a === "--version")', () => code + '\nif (a === "--version")'));
+};

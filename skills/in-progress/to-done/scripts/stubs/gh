@@ -13,6 +13,7 @@ const pr = fs.existsSync(prFile) ? JSON.parse(fs.readFileSync(prFile, "utf8")) :
 // close-fails refuses every close, or only the one of the issue it names, close-hangs holds it, close-lost closes and then fails, label-fails refuses every issue edit,
 // pr-edit-fails every PR edit, issue-fails every read of the one issue it names, and list-fails every issue list, or only
 // those whose request holds the text it names.
+// comments.json holds the PR's comments; one without a createdAt was posted a second after the one before it.
 // merged.json holds the branch's merged PRs: { number, headRefOid }.
 const issueFile = dir + "/issues.json";
 const issues = fs.existsSync(issueFile) ? JSON.parse(fs.readFileSync(issueFile, "utf8")) : [];
@@ -41,7 +42,7 @@ else if (a.startsWith("pr list") && a.includes("--state merged")) {
       headRepository: { name: "smoke" }, headRepositoryOwner: { login: "me" },
       labels: pr.labels.map((name) => ({ name })), assignees: [{ login: "me" }] }]));
   }
-} else if (a.startsWith("pr view")) console.log(JSON.stringify(comments()));
+} else if (a.startsWith("pr view")) console.log(JSON.stringify(comments().map((c, i) => ({ createdAt: "2026-01-01T00:00:" + String(i).padStart(2, "0") + "Z", ...c }))));
 else if (a.startsWith("pr edit") && pr) {
   if (has("pr-edit-fails")) refuse("HTTP 403: Resource not accessible by personal access token");
   for (let i = 0; i < args.length; i++) {

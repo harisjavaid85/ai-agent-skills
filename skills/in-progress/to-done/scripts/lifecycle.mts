@@ -4,19 +4,19 @@
 //
 // Invariants (the reasons behind each function):
 // 1. Only handOver marks a PR ready.
-// 2. Ready needs the PR to pass the check (4), the review attempt finished, and
-//    a new approved verdict from it that names exactly the attempt's range.
+// 2. Ready needs three things: the PR passes the check (4), its approval is
+//    current (11), and no review work is left over (10).
 // 3. A verdict speaks for the commits it names, and no others. It is a comment
 //    by the loop's own user whose first line is the marker, whose second,
 //    `Cross-check: <outcome>`, is its outcome, and whose third,
 //    `Reviewed: <start>..<end>`, is git's range in full ids.
 // 4. The loop checks the PR's state every time it relies on it, with one check
 //    (#lacks), against the one commit it is working on: the review's start
-//    before every reviewer attempt, retries included, and the end of the
-//    attempt's range before the ready label is set and in the read that
-//    confirms it. An attempt stalls an open PR before the check. A failure
-//    leaves it stalled, and once the ready label is set, so does anything else
-//    that keeps the PR from being confirmed.
+//    before every reviewer attempt, retries included, and the commit to be
+//    handed over before the ready label is set and in the read that confirms
+//    it. An attempt stalls an open PR before the check. A failure leaves it
+//    stalled, and once the ready label is set, so does anything else that keeps
+//    the PR from being confirmed.
 // 5. Every push of the shared branch goes through publish, which checks the
 //    expected PR, stalls it if ready, then pushes. No session works on the
 //    shared branch, so none can move or publish it.
@@ -52,15 +52,16 @@
 //    deletes or overwrites only copies it saved (save.mts). A ticket's remote
 //    copy is written, or deleted, only while it is absent or at one of the
 //    local ones; it goes first, once the ticket is closed and the shared branch
-//    is published. A review's copies go when the PR is handed over. What a
-//    planner or composer session left is kept the same way.
+//    is published. A review's copies go when a later review leaves nothing over
+//    and its approval is current. What a planner or composer session left is
+//    kept the same way.
 // 11. A PR is approved up to a commit only when approved ranges join up from
-//    today's fork point to it (approval). A review since the last approval
-//    starts there; without such a commit only a full review can start. A full
-//    review that does not approve ends the approval, a partial one leaves it.
-//    The approval is current while that commit is the PR's head and no PR
-//    comment other than a verdict was posted after it: only then is there
-//    nothing to review (#current).
+//    today's fork point to it (#approved). A full review that ends
+//    `not approved`, or a verdict that cannot be read, ends the approval; a
+//    partial or an `unavailable` one leaves it as the place a partial review
+//    can start. The approval is current while its commit is the PR's head, its
+//    verdict is the PR's last comment, and it was posted after the latest review
+//    began (#unapproved).
 // 12. status.json claims nothing untrue and leaves out nothing a person must
 //    act on. Each fact has one home: outcome.reason says why the run ended or
 //    kept the PR, attention what else needs a person, and tickets.stuck where
@@ -75,16 +76,11 @@ import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
 import { isAncestor, moveBranch, PUSH_URL, remoteTip, tipOf, type RemoteBranch } from "./branches.mts";
 import { RemoteError } from "./failures.mts";
 import { git, quote, said, sh } from "./git.mts";
+import { unfinishedReviews } from "./save.mts";
 
 export type Pr = { number: number; baseRefName: string; headRefOid: string; labels: string[]; assignees: string[] };
-/** viewerDidAuthor: posted by the GitHub user the loop runs as. */
-export type Comment = { id: string; body: string; viewerDidAuthor: boolean };
-/**
- * One reviewer attempt: the verdicts that predate it, the commits it reviewed
- * (after start, up to end, the commit it kept; full ids), and why it did not
- * finish, when it did not.
- */
-export type Attempt = { before: Set<string>; range: { start: string; end: string }; unfinished?: string };
+/** viewerDidAuthor: posted by the GitHub user the loop runs as. createdAt: GitHub's own time, in one format, so two compare as text. */
+export type Comment = { id: string; body: string; createdAt: string; viewerDidAuthor: boolean };
 
 /** The commit a PR is approved up to, and the id of the verdict that set it. */
 export type Approval = { commit: string; verdict: string };
@@ -104,7 +100,13 @@ export type Standing = { local?: string; origin?: string; tip?: string } & (
 export interface Host {
   /** Open PRs whose head is the branch in the loop's repository. */
   openPrs(): Pr[];
+  /** Oldest first. */
   comments(pr: number): Comment[];
+  /** When the latest review here began: the time of the PR's last comment then, "" for none. */
+  reviewBegan(): string;
+  setReviewBegan(at: string): void;
+  /** The review work left over here while the shared branch is at `tip` (invariant 10), by branch. */
+  unfinishedReviews(tip: string): string[];
   /** Creates the label in the repository when it lacks it. */
   ensureLabel(name: string): void;
   editLabels(pr: number, add: string[], remove: string[]): void;
@@ -360,10 +362,20 @@ export class Lifecycle {
   /** The open PR when it is ready and its approval is current at `tip`, its head: nothing is left for a run to hand over. Writes nothing. */
   handedOver(forkPoint: string, tip: string): number | undefined {
     const pr = this.find();
-    if (!pr || pr.headRefOid !== tip || !pr.labels.includes(this.cfg.ready) || pr.labels.includes(this.cfg.stalled)) return undefined;
-    const comments = this.host.comments(pr.number);
-    const approved = this.#approved(comments, forkPoint);
-    return approved && this.#current(approved, comments, tip) ? pr.number : undefined;
+    if (!pr || !pr.labels.includes(this.cfg.ready) || pr.labels.includes(this.cfg.stalled)) return undefined;
+    return this.current(pr.number, forkPoint, tip) ? pr.number : undefined;
+  }
+
+  /** Whether the PR, with `tip` published, needs no review and is only still to be handed over. Writes nothing. */
+  awaitsHandOver(number: number, forkPoint: string, tip: string): boolean {
+    if (this.handedOver(forkPoint, tip) !== undefined || this.host.unfinishedReviews(tip).length > 0) return false;
+    return this.#unapproved(this.host.comments(number), forkPoint, tip) === undefined;
+  }
+
+  /** Invariant 11: whether the approval is current at `commit`. */
+  current(number: number, forkPoint: string, commit: string): boolean {
+    const pr = this.find();
+    return pr?.number === number && pr.headRefOid === commit && this.#unapproved(this.host.comments(number), forkPoint, commit) === undefined;
   }
 
   /** Invariant 5: the one push of the branch. */
@@ -377,10 +389,11 @@ export class Lifecycle {
 
   /**
    * Invariant 4, before each reviewer attempt: stalls the PR, then checks it at
-   * `start`, the commit the review starts from. Returns the verdicts that
-   * predate the attempt, or what the PR is missing, which means no attempt.
+   * `start`, the commit the review starts from. Returns what the PR is
+   * missing, which means no attempt. Otherwise the review has begun, and no
+   * verdict posted before it counts as current (11).
    */
-  beginReview(number: number, start: string, assignee: string): Set<string> | string {
+  beginReview(number: number, start: string, assignee: string): string | undefined {
     let pr = this.find();
     if (pr?.number === number) {
       this.#know(number);
@@ -388,10 +401,11 @@ export class Lifecycle {
     }
     const missing = this.#lacks(pr, number, start, assignee);
     if (missing.length > 0) return missingLine(number, missing);
-    return this.#verdictIds(this.host.comments(number));
+    this.host.setReviewBegan(this.host.comments(number).at(-1)?.createdAt ?? "");
+    return undefined;
   }
 
-  /** Invariant 4: what `pr`, as just read, lacks of everything ready needs apart from the verdict, at `commit`. */
+  /** Invariant 4: what `pr`, as just read, lacks of everything ready needs apart from a review, at `commit`. Throws when the queue cannot be read. */
   #lacks(pr: Pr | undefined, number: number, commit: string, assignee: string): string[] {
     if (pr?.number !== number) return ["an open pull request"];
     const { base, branch, specLabel } = this.cfg;
@@ -402,37 +416,23 @@ export class Lifecycle {
     if (tip !== commit) missing.push("the local `" + branch + "` at " + commit + (tip ? " (it is at " + tip + ")" : " (it does not exist)"));
     if (!pr.labels.includes(specLabel)) missing.push(labelPart(specLabel));
     if (assignee && !pr.assignees.includes(assignee)) missing.push("an assignment to @" + assignee);
-    try {
-      const remaining = this.host.remaining();
-      if (remaining > 0) missing.push("a drained queue (" + remaining + (remaining === 1 ? " ticket remains)" : " tickets remain)"));
-    } catch {
-      missing.push("a drained queue (could not read it)");
-    }
+    const remaining = this.host.remaining();
+    if (remaining > 0) missing.push("a drained queue (" + remaining + (remaining === 1 ? " ticket remains)" : " tickets remain)"));
     return missing;
   }
 
   /**
-   * Invariants 1 to 4, after the review's fixes are published: marks the PR
-   * ready, or keeps it stalled. Returns what it lacks, or undefined.
+   * Invariants 1 to 4: marks the PR ready at `commit`, the published tip, or
+   * keeps it stalled. Returns what it lacks, or undefined.
    */
-  handOver(number: number, attempt: Attempt, assignee: string): string | undefined {
-    const { start, end } = attempt.range;
+  handOver(number: number, forkPoint: string, commit: string, assignee: string): string | undefined {
     const pr = this.find();
-    const missing = this.#lacks(pr, number, end, assignee);
+    const missing = this.#lacks(pr, number, commit, assignee);
     if (pr?.number !== number) return stays(number, missing);
-    if (attempt.unfinished) missing.push("a finished review attempt (" + attempt.unfinished + ")");
-
-    const comments = this.host.comments(number);
-    const fresh = this.#verdictIds(comments);
-    const verdict = comments.findLast((c) => fresh.has(c.id) && !attempt.before.has(c.id));
-    if (!verdict) missing.push("a verdict comment");
-    else {
-      const { outcome, reviewed } = verdictLines(verdict.body);
-      if (!outcome) missing.push("a `Cross-check:` line under the verdict's marker");
-      else if (outcome !== "approved") missing.push("an independent cross-check: " + outcome);
-      const expected = "Reviewed: " + start + ".." + end;
-      if (reviewed !== expected) missing.push("a `" + expected + "` line under the verdict's `Cross-check:` line");
-    }
+    const left = this.host.unfinishedReviews(commit);
+    const unapproved = this.#unapproved(this.host.comments(number), forkPoint, commit);
+    if (unapproved) missing.push(unapproved);
+    if (left.length > 0) missing.push("a review that settles the unfinished work in " + left.join(", "));
 
     if (missing.length > 0) {
       this.#stall(number, false);
@@ -445,7 +445,7 @@ export class Lifecycle {
     try {
       this.#editLabels(number, [ready], [stalled]);
       after = this.find();
-      unmet = this.#lacks(after, number, end, assignee);
+      unmet = this.#lacks(after, number, commit, assignee);
       if (after?.number === number) {
         if (!after.labels.includes(ready)) unmet.push(labelPart(ready));
         if (after.labels.includes(stalled)) unmet.push("removal of " + labelPart(stalled));
@@ -524,40 +524,50 @@ export class Lifecycle {
 
   /**
    * Invariant 11: the approval a review of `tip` can start from, or why there
-   * is none to start. Read from the verdicts in order. Writes nothing.
+   * is none to start: no approval, or no commit or PR comment since for it to
+   * review. Read from the verdicts in order. Writes nothing.
    */
   approval(number: number, forkPoint: string, tip: string): Approval | string {
     const comments = this.host.comments(number);
     const approved = this.#approved(comments, forkPoint);
     if (!approved || !this.host.isAncestor(approved.commit, tip)) return "PR #" + number + " has no approved commit to review from";
-    if (this.#current(approved, comments, tip)) return "nothing new since the approval at " + tip;
+    const since = comments.slice(comments.findIndex((c) => c.id === approved.verdict) + 1);
+    if (approved.commit === tip && since.every((c) => this.#isVerdict(c))) return "nothing new since the approval at " + tip;
     return approved;
   }
 
-  /** Invariant 11: whether the approval is current at `tip`. */
-  #current(approved: Approval, comments: Comment[], tip: string): boolean {
-    const verdicts = this.#verdictIds(comments);
-    const since = comments.slice(comments.findIndex((c) => c.id === approved.verdict) + 1);
-    return approved.commit === tip && since.every((c) => verdicts.has(c.id));
+  /** Invariant 11: what keeps the approval from being current once `commit` is the PR's head, or undefined. */
+  #unapproved(comments: Comment[], forkPoint: string, commit: string): string | undefined {
+    const began = this.host.reviewBegan();
+    const verdict = comments.findLast((c) => this.#isVerdict(c) && c.createdAt > began);
+    if (!verdict) return "a verdict comment";
+    const { outcome, reviewed } = verdictLines(verdict.body);
+    if (!outcome) return "a `Cross-check:` line under the verdict's marker";
+    if (outcome !== "approved") return "an independent cross-check: " + outcome;
+    const approved = this.#approved(comments, forkPoint);
+    if (approved?.verdict !== verdict.id || approved.commit !== commit) {
+      return "an approval of " + forkPoint + ".." + commit + " (the last verdict names " + (reviewed ? "`" + reviewed + "`" : "no range") + ")";
+    }
+    const last = comments.at(-1)!;
+    return last.id === verdict.id ? undefined : "a review of the PR comment " + last.id + ", posted at " + last.createdAt + " after the approval";
   }
 
   /** Where approved verdicts lead, joined end to start from the fork point. */
   #approved(comments: Comment[], forkPoint: string): Approval | undefined {
-    const verdicts = this.#verdictIds(comments);
     let approved: Approval | undefined;
-    for (const { id, body } of comments.filter((c) => verdicts.has(c.id))) {
+    for (const { id, body } of comments.filter((c) => this.#isVerdict(c))) {
       const { outcome, reviewed } = verdictLines(body);
+      if (outcome?.startsWith("unavailable")) continue;
       const [, start, end] = reviewed?.match(/^Reviewed: ([0-9a-f]{40})\.\.([0-9a-f]{40})$/) ?? [];
-      if (!outcome || !start || !end || outcome.startsWith("unavailable")) continue;
-      const approves = outcome === "approved";
-      if (start === forkPoint) approved = approves ? { commit: end, verdict: id } : undefined;
-      else if (start === approved?.commit && approves) approved = { commit: end, verdict: id };
+      const approval = outcome === "approved" && end ? { commit: end, verdict: id } : undefined;
+      if (!outcome || !end || start === forkPoint) approved = approval;
+      else if (approval && start === approved?.commit) approved = approval;
     }
     return approved;
   }
 
-  #verdictIds(comments: Comment[]): Set<string> {
-    return new Set(comments.filter((c) => c.viewerDidAuthor && lines(c.body)[0] === this.cfg.marker).map((c) => c.id));
+  #isVerdict(c: Comment): boolean {
+    return c.viewerDidAuthor && lines(c.body)[0] === this.cfg.marker;
   }
 }
 
@@ -572,6 +582,7 @@ function verdictLines(body: string): { outcome?: string; reviewed?: string } {
 /** The real Host: gh and git on this machine. `repo` is the loop's one repository (owner/name, lowercased), resolved once at startup. */
 export function shellHost(cfg: Config, remaining: () => number, repo: string): Host {
   const branchRef = quote("refs/heads/" + cfg.branch);
+  const reviewKey = quote("branch." + cfg.branch + ".toDoneReview");
   type Listed = {
     number: number;
     baseRefName: string;
@@ -603,8 +614,11 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
     },
     comments: (pr) =>
       (JSON.parse(sh("gh pr view " + pr + " --json comments --jq .comments") || "[]") as Comment[]).map(
-        ({ id, body, viewerDidAuthor }) => ({ id, body, viewerDidAuthor }),
+        ({ id, body, createdAt, viewerDidAuthor }) => ({ id, body, createdAt, viewerDidAuthor }),
       ),
+    reviewBegan: () => git("config --default '' --get " + reviewKey),
+    setReviewBegan: (at) => void git("config " + reviewKey + " " + quote(at)),
+    unfinishedReviews: (tip) => unfinishedReviews(cfg.branch, tip),
     ensureLabel(name) {
       const names = sh("gh label list --search " + quote(name) + " --limit 100 --json name --jq '.[].name'").split("\n");
       if (!names.includes(name)) sh("gh label create " + quote(name));

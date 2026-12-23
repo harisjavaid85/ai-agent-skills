@@ -1,5 +1,5 @@
 import { explain, git, message, quote, sh, shInput } from "./git.mts";
-import { branchExists, commitOnto, moveBranch, remoteTip, remoteWips, removeWorktreeFor, reviewSlot, reviewSlots, tipOf, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
+import { branchExists, commitOnto, isAncestor, moveBranch, remoteTip, remoteWips, removeWorktreeFor, reviewBranch, reviewSlot, reviewSlots, tipOf, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
 import { IncompleteError, RemoteError } from "./failures.mts";
 import type { RunStatus } from "./status.mts";
 import { ticketNn, ticketNumber, ticketStatus } from "./ticket-file.mts";
@@ -257,15 +257,23 @@ function savedSha(slot: string): string {
   return git(`log -g --format=%H ${ref} --`).split("\n").at(-1) || git(`rev-parse ${ref}`);
 }
 
-/** Deletes local copies, naming each one's sha so it can be restored. One that changed since it was saved, or is checked out, stays. */
+const CHANGED = "it has changed since the loop saved it";
+/** What makes a copy a person's by now: they changed it since it was `saved`, or have it checked out. Undefined while it is as the loop saved it. */
+function takenOver(slot: string, saved = savedSha(slot)): string | undefined {
+  if (tipOf(slot) !== saved) return CHANGED;
+  const worktree = worktreeFor(slot);
+  return worktree && `could not delete it: it is checked out at ${worktree}`;
+}
+
+/** Deletes local copies, naming each one's sha so it can be restored. One a person took over stays. */
 function dropCopies(ctx: SaveCtx, slots: string[]): void {
   for (const slot of slots) {
     const keep = (why: string): void => ctx.status.attend(`   kept ${slot}: ${why}`, copyKey(slot));
     try {
       const saved = savedSha(slot);
-      const worktree = worktreeFor(slot);
-      if (tipOf(slot) === saved && worktree) keep(`could not delete it: it is checked out at ${worktree}`);
-      else if (!moveBranch(slot, undefined, saved)) keep("it has changed since the loop saved it");
+      const taken = takenOver(slot, saved);
+      if (taken) keep(taken);
+      else if (!moveBranch(slot, undefined, saved)) keep(CHANGED);
       else {
         console.error(`   deleted ${slot} (was ${saved})`);
         ctx.status.settle(copyKey(slot));
@@ -319,9 +327,28 @@ function nameForeignCopies(ctx: SaveCtx, saved: Set<number>, isClosed: (ticket: 
   }
 }
 
-/** Lifecycle invariant 10, at hand-over: deletes what was saved of the sessions about the whole branch. */
+const reviewCopies = (shared: string): string[] => reviewSlots(shared).sort((a, b) => a - b).map((k) => reviewSlot(shared, k));
+
+/** Lifecycle invariant 10, once a review settled them: deletes what was saved of the sessions about the whole branch. */
 export function dropReviewCopies(ctx: SaveCtx): void {
-  dropCopies(ctx, reviewSlots(ctx.shared).sort((a, b) => a - b).map((k) => reviewSlot(ctx.shared, k)));
+  dropCopies(ctx, reviewCopies(ctx.shared));
+}
+
+/** Whether a session's branch holds work a save would keep: commits `tip` lacks, or uncommitted changes. */
+export function holdsWork(branch: string, tip: string): boolean {
+  if (!isAncestor(`refs/heads/${branch}`, tip)) return true;
+  const worktree = worktreeFor(branch);
+  return worktree !== undefined && git(`-C ${quote(worktree)} status --porcelain`) !== "";
+}
+
+/**
+ * Lifecycle invariant 10: the work of the sessions about the whole branch that
+ * no review settled yet, by branch, while the shared one is at `tip`. A copy a
+ * person took over is theirs to settle.
+ */
+export function unfinishedReviews(shared: string, tip: string): string[] {
+  const branch = reviewBranch(shared);
+  return [...(branchExists(branch) && holdsWork(branch, tip) ? [branch] : []), ...reviewCopies(shared).filter((slot) => !takenOver(slot))];
 }
 
 type Retry = <T>(label: string, fn: () => T) => Promise<T>;

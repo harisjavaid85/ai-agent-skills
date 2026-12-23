@@ -11,6 +11,7 @@ import {
   dispatches,
   driver,
   flag,
+  ghFirst,
   github,
   issue,
   NTH,
@@ -26,11 +27,6 @@ import {
 const LIMIT = "You've hit your 5-hour limit · resets 3:15am";
 /** What an agent says, as Claude Code streams it. */
 const SAYS = (text: string): string => "printf '%s\\n' '" + JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }) + "'; ";
-/** Puts JavaScript in front of what the stub gh does with a call, `a`. */
-const ghFirst = (f: { stub: string }, code: string): void => {
-  const gh = path.join(f.stub, "bin/gh");
-  writeFileSync(gh, readFileSync(gh, "utf8").replace('if (a === "--version")', () => code + '\nif (a === "--version")'));
-};
 
 test("a usage limit stops the run with the provider's words and blames no ticket; the relaunch builds them all", () => {
   const f = github({ number: 1 }, { number: 2 });

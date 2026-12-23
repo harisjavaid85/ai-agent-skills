@@ -14,10 +14,10 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { commitOf, explain, git, message, quote, sh, word } from "./git.mts";
 import { causes, classify, ContractError, IncompleteError, isServiceFault, Refusal, RemoteError, SessionError } from "./failures.mts";
-import { branchExists, commitOnto, isAncestor, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf, worktreeFor } from "./branches.mts";
-import { clearReview, clearTicket, dropReviewCopies, holder, INTERRUPTED, publishStuckBranches, saveBailOut, stuckTickets, type BranchSession, type SaveCtx, type StuckBranch } from "./save.mts";
+import { branchExists, commitOnto, isAncestor, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf } from "./branches.mts";
+import { clearReview, clearTicket, dropReviewCopies, holder, holdsWork, INTERRUPTED, publishStuckBranches, saveBailOut, stuckTickets, type BranchSession, type SaveCtx, type StuckBranch } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
-import { blockFor, Diverged, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, type Attempt, type Config as LifecycleConfig, type Standing } from "./lifecycle.mts";
+import { blockFor, Diverged, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, type Config as LifecycleConfig, type Standing } from "./lifecycle.mts";
 import { RunStatus } from "./status.mts";
 import { ticketNumber, ticketsIn, ticketStatus } from "./ticket-file.mts";
 import {
@@ -1060,13 +1060,19 @@ async function doubledQueue(): Promise<string | undefined> {
 const hasWork = (at = branchExists(BRANCH) ? SHARED_REF : undefined): boolean =>
   at !== undefined && !isAncestor(at, `refs/remotes/origin/${BASE}`);
 
+/** Where the shared branch, at `tip`, left the base. */
+const forkOf = (tip: string): string => git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(tip)}`);
+
+/** Lifecycle invariant 2: whether the open PR needs no review at `tip` and is only still to be handed over. */
+const awaitsHandOver = (tip = tipOf(BRANCH)!): boolean => lc.pr !== undefined && lc.awaitsHandOver(lc.pr, forkOf(tip), tip);
+
 /** Why a run with no open ticket has nothing to do, or undefined when its work is still to be handed over. */
 function nothingToDo(at: string | undefined): string | undefined {
   if (!at || !hasWork(at)) {
     return `the ${slug} queue has no open ticket, and ${BRANCH} has no commits origin/${BASE} lacks: wrong slug, or nothing to do`;
   }
   const tip = git(`rev-parse ${quote(at)}`);
-  const pr = lc.handedOver(git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${tip}`), tip);
+  const pr = lc.handedOver(forkOf(tip), tip);
   if (pr === undefined) return undefined;
   return `the ${slug} queue has no open ticket, and PR #${pr} is already handed over, approved at ${tip}. To review it again, run ${rerun("review")}`;
 }
@@ -1090,11 +1096,13 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
   }
   await chooseQueue(refuse);
 
+  /** What a launch would measure leftovers against. */
+  const from = launchAt ?? `refs/remotes/origin/${BASE}`;
   const closes: number[] = [];
   for (const ticket of ticketBranches(BRANCH)) {
     const at = TRACKER === "github" && launchAt ? landedAt(ticket, launchAt) : undefined;
     if (at === undefined) {
-      if (hasLeftover(ticketBranch(BRANCH, ticket))) would(`save what an earlier run left of ticket ${ticket}, which can hand the ticket back`);
+      if (holdsWork(ticketBranch(BRANCH, ticket), from)) would(`save what an earlier run left of ticket ${ticket}, which can hand the ticket back`);
       continue;
     }
     try {
@@ -1107,7 +1115,7 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
     }
   }
 
-  if (branchExists(REVIEW_BRANCH) && hasLeftover(REVIEW_BRANCH)) would(`save what ${holder(INTERRUPTED)} left`);
+  if (branchExists(REVIEW_BRANCH) && holdsWork(REVIEW_BRANCH, from)) would(`save what ${holder(INTERRUPTED)} left`);
 
   const read = await withRetry("frontier", computeFrontier);
   const stays = ({ number }: { number: number }): boolean => !closes.includes(number);
@@ -1119,16 +1127,10 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
   } else {
     const nothing = nothingToDo(launchAt);
     if (nothing) refuse(nothing);
+    else if (awaitsHandOver(launchAt)) would(`hand over PR #${lc.pr}: its approval is current, and no review work is left over`);
     else would("open or refresh the PR and review it: no ticket is left");
   }
   return { frontier, warnings };
-}
-
-/** Whether a session's branch holds work a launch would save: commits the shared branch lacks, or uncommitted changes. */
-function hasLeftover(branch: string): boolean {
-  if (!isAncestor(`refs/heads/${branch}`, launchAt ?? `refs/remotes/origin/${BASE}`)) return true;
-  const worktree = worktreeFor(branch);
-  return worktree !== undefined && git(`-C ${quote(worktree)} status --porcelain`) !== "";
 }
 
 /** `at` is the revision a local ticket is read at: its own branch until it lands, then the shared one. */
@@ -1199,10 +1201,10 @@ function ticketFilePath(ticket: number): string | undefined {
 
 /**
  * Lifecycle invariant 13: one session about the whole branch, on the review
- * branch cut new at `start`. `session` runs it and lands what may land; the rest is saved
- * as `owner`'s, `why` saying what kept it. Returns the copy, if there is one.
+ * branch cut new at `start`. `session` runs it and lands what may land; the
+ * rest is saved as `owner`'s. Returns the copy, if there is one.
  */
-async function onReviewBranch<T>(owner: BranchSession, start: string, session: () => Promise<T>, why: () => string): Promise<{ result: T; slot?: string }> {
+async function onReviewBranch<T>(owner: BranchSession, start: string, session: () => Promise<T>): Promise<{ result: T; slot?: string }> {
   await clearReview(saveCtx, REVIEW_BRANCH);
   cutBranch(REVIEW_BRANCH, start);
   let result: T;
@@ -1216,9 +1218,8 @@ async function onReviewBranch<T>(owner: BranchSession, start: string, session: (
     }
     throw e;
   }
-  return { result, slot: await clearReview(saveCtx, REVIEW_BRANCH, owner, why()) };
+  return { result, slot: await clearReview(saveCtx, REVIEW_BRANCH, owner, "it ended with this work not landed") };
 }
-const LEFT_WORK = (): string => "it left work, and was to leave none";
 
 const rankingSchema = z.object({
   order: z.array(z.number()),
@@ -1257,7 +1258,7 @@ async function runPlanner(workable: Ticket[]): Promise<Ticket[]> {
           }),
         }),
       );
-    const { result } = await onReviewBranch({ session: "planner" }, tipOf(BRANCH)!, planner, LEFT_WORK);
+    const { result } = await onReviewBranch({ session: "planner" }, tipOf(BRANCH)!, planner);
     if (result.output.error) {
       return fallback(`${result.output.error.code}: ${result.output.error.message}`);
     }
@@ -1368,7 +1369,7 @@ async function runPrComposer(
         completionSignal: COMPLETION_SIGNAL,
       }),
     );
-  await onReviewBranch({ session: "composer" }, tipOf(BRANCH)!, composer, LEFT_WORK);
+  await onReviewBranch({ session: "composer" }, tipOf(BRANCH)!, composer);
 }
 
 const reviewOutcomeSchema = z.object({ kept: z.string() });
@@ -1385,21 +1386,22 @@ function reviewPostcondition(kept: unknown, reviewStart: string): string | undef
 
 /**
  * Runs the reviewer once, on the review branch cut at reviewStart: the loop
- * lands its whole fixes up to the commit it reports and saves the rest. Only a
- * verdict this attempt posts counts, and only if it finished. Returns what the
- * PR is missing, without starting a session, when it is not ready for review.
- * `since`: the since= argument; without it the review is full.
+ * lands its whole fixes up to the commit it reports and saves the rest, whose
+ * copy it returns. Returns what the PR is missing, without starting a session,
+ * when it is not ready for review; otherwise calls `began` first. `since`: the
+ * since= argument; without it the review is full.
  */
-async function runPrReviewer(pr: number, reviewStart: string, assignee: string, since?: string): Promise<Attempt | string> {
-  const forkPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(reviewStart)}`);
+async function runPrReviewer(pr: number, reviewStart: string, began: () => void, since?: string): Promise<{ slot?: string } | string> {
+  const forkPoint = forkOf(reviewStart);
   // Every attempt: one that failed may have posted a verdict. Before the stall, so a refusal leaves the labels alone.
   const approval = since === undefined ? undefined : lc.approval(pr, forkPoint, reviewStart);
   if (typeof approval === "string") return `${approval}. Run a full review: ${rerun("review")}`;
 
   // Before anything else, so whatever stops this attempt leaves the PR stalled.
-  const before = lc.beginReview(pr, reviewStart, assignee);
+  const missing = lc.beginReview(pr, reviewStart, ASSIGNEE);
   STATUS.settle(PR_KEY); // nothing is missing now, or the reason says what is
-  if (typeof before === "string") return before;
+  if (missing) return missing;
+  began();
 
   const refusal = reviewRefusal();
   if (refusal) {
@@ -1407,10 +1409,8 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
     fail(`Cannot review PR #${pr}: ${refusal.problem}.\nFix that, then run the review on its own: ${rerun("review", since)}`);
   }
 
-  const fixedPoint = approval?.commit ?? forkPoint;
-  let kept = reviewStart;
-  let unfinished: string | undefined;
   const review = async (): Promise<void> => {
+    let kept: string | undefined;
     try {
       const result = await runPhase("pr-reviewer", () =>
         runSession("pr-reviewer", {
@@ -1424,7 +1424,7 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
             TRACKER,
             BRANCH: REVIEW_BRANCH,
             BASE,
-            FIXED_POINT: fixedPoint,
+            FIXED_POINT: approval?.commit ?? forkPoint,
             FORK_POINT: forkPoint,
             APPROVED_VERDICT: approval?.verdict ?? "none",
             PR: String(pr),
@@ -1436,25 +1436,18 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
           output: Output.object({ tag: "outcome", schema: reviewOutcomeSchema, maxRetries: 1 }),
         }),
       );
-      const checked = reviewPostcondition(result.output.kept, reviewStart);
-      if (checked) kept = checked;
-      else unfinished = "it reported no valid outcome";
+      kept = reviewPostcondition(result.output.kept, reviewStart);
     } catch (e) {
       // The review's own result only when no fault kept it from giving one.
       if (classify(e) !== "local" || !causes(e).some((c) => c instanceof StructuredOutputError)) throw e;
-      unfinished = "it reported no valid outcome";
     }
+    if (!kept) console.error("   nothing of the review lands: it reported no valid outcome");
     await bringLevel();
-    if (tipOf(BRANCH) === reviewStart && fastForwardShared(kept)) {
-      if (kept !== reviewStart) console.error(`   review kept ${git(`rev-parse --short ${kept}`)} on ${BRANCH}`);
-    } else {
-      // Not thrown: handOver then names the commits, and the PR stays stalled.
-      unfinished ??= `${BRANCH} moved during the review`;
+    if (kept && kept !== reviewStart && tipOf(BRANCH) === reviewStart && fastForwardShared(kept)) {
+      console.error(`   review kept ${git(`rev-parse --short ${kept}`)} on ${BRANCH}`);
     }
   };
-  const { slot } = await onReviewBranch({ session: "review", pr }, reviewStart, review, () => unfinished ?? "a fix was blocked");
-  if (slot) unfinished ??= "a fix was blocked";
-  return { before, range: { start: fixedPoint, end: kept }, unfinished };
+  return onReviewBranch({ session: "review", pr }, reviewStart, review);
 }
 
 /**
@@ -1499,26 +1492,48 @@ async function publish(): Promise<void> {
 }
 
 /** Reviews the PR, publishes the fixes, then hands it over or keeps it stalled. Returns what it lacks. */
-async function reviewAndHandOver(pr: number, assignee: string, since?: string): Promise<string | undefined> {
+async function reviewAndHandOver(pr: number, since?: string): Promise<string | undefined> {
   // Pinned across retries, so a branch that moves between attempts is caught.
-  const reviewStart = git(`rev-parse ${quote(`refs/heads/${BRANCH}`)}`);
-  const attempt = await withRetry("pr-reviewer", () => runPrReviewer(pr, reviewStart, assignee, since));
-  if (typeof attempt === "string") return `Not reviewing: ${attempt}`;
+  const reviewStart = tipOf(BRANCH)!;
+  let began = false;
+  // A try that failed once its review began may have approved all there is.
+  const review = await withRetry<{ slot?: string } | string>("pr-reviewer", () => (began && awaitsHandOver() ? {} : runPrReviewer(pr, reviewStart, () => (began = true), since)));
+  if (typeof review === "string") return `Not reviewing: ${review}`;
   if (since) console.error(`   To review again since the last approval: ${rerun("review", since)}`);
   await publish();
-  return withRetry("hand over", () => lc.handOver(pr, attempt, assignee));
+  return handOver(pr, review.slot === undefined);
 }
 
 /**
- * Opens or refreshes the PR, and reviews it when the queue drained. A partial
- * run uses the queue read its stop was decided on, less the tickets closed since.
+ * Hands the PR over at the shared branch's tip, or keeps it stalled. Returns
+ * what it lacks. `settled`: a review just left nothing over, so once its
+ * approval is current the earlier copies go (lifecycle invariant 10).
+ */
+async function handOver(pr: number, settled = false): Promise<string | undefined> {
+  STATUS.settle(PR_KEY); // as when a review begins
+  const missing = await withRetry("hand over", () => {
+    const tip = tipOf(BRANCH)!;
+    if (settled && lc.current(pr, forkOf(tip), tip)) dropReviewCopies(saveCtx);
+    return lc.handOver(pr, forkOf(tip), tip, ASSIGNEE);
+  });
+  if (!missing) {
+    STATUS.say(`Handed PR #${pr} to ${ASSIGNEE ? `@${ASSIGNEE}` : LABELS.readyForHuman}.`, (s) => {
+      s.handed = true;
+    });
+  }
+  return missing;
+}
+
+/**
+ * Opens or refreshes the PR, and reviews it when the queue drained, unless it
+ * is only still to be handed over. A partial run uses the queue read its stop
+ * was decided on, less the tickets closed since.
  */
 async function finalize(
   mode: "complete" | "partial",
   read: Frontier,
   reason = "",
 ): Promise<void> {
-  const assignee = ASSIGNEE;
   await bringLevel();
   const work = hasWork();
   // Before publishStuck, which deletes a closed ticket's copies: its work must be published by then.
@@ -1530,13 +1545,14 @@ async function finalize(
     else console.error(none);
     return;
   }
+  const reviewed = mode === "complete" && (await withRetry("read the PR", () => awaitsHandOver()));
   const open = ({ number }: { number: number }): boolean => !STATUS.status.tickets.closed.includes(number);
   const frontier = { ...read, remaining: read.remaining.filter(open), excluded: read.excluded.filter(open) };
-  await withRetry("pr-composer", () => runPrComposer(mode, reason, frontier, stuck));
+  if (!reviewed) await withRetry("pr-composer", () => runPrComposer(mode, reason, frontier, stuck));
 
-  // Every PR lands stalled; only a finished review promotes it, so a run that
+  // Every PR lands stalled; only a current approval promotes it, so a run that
   // dies anywhere still leaves an accurate signal.
-  const failure = await withRetry("complete the PR", () => lc.adopt(assignee));
+  const failure = await withRetry("complete the PR", () => lc.adopt(ASSIGNEE));
   const pr = lc.pr;
   if (pr === undefined && mode === "complete") return STATUS.say(`   ${failure}`, undefined, { reason: true });
   if (failure) STATUS.attend(`   ${failure}`, PR_KEY);
@@ -1548,17 +1564,9 @@ async function finalize(
     STATUS.say(`Stopped early. PR #${pr} ${left}.`);
     return;
   }
-  const missing = await reviewAndHandOver(pr, assignee);
+  const missing = await (reviewed ? handOver(pr) : reviewAndHandOver(pr));
   if (missing) STATUS.say(`   ${missing}`, undefined, { reason: true });
-  else finishHandOver(pr, assignee);
 }
-
-const finishHandOver = (pr: number, assignee: string): void => {
-  STATUS.say(`Handed PR #${pr} to ${assignee ? `@${assignee}` : LABELS.readyForHuman}.`, (s) => {
-    s.handed = true;
-  });
-  dropReviewCopies(saveCtx);
-};
 
 /** Publishes each stuck ticket's latest attempt and deletes each closed ticket's copies; returns where each stuck one is, for the PR. */
 async function publishStuck(): Promise<StuckBranch[]> {
@@ -2171,7 +2179,7 @@ async function main(): Promise<void> {
       const mode = frontier.remaining.length === 0 ? "complete" : "partial";
       ensureSharedBranch();
       await bringLevel();
-      // Every PR this phase leaves is stalled: the review alone marks one ready.
+      // Every PR this phase leaves is stalled: only handOver marks one ready.
       await publish();
       const stuck = await publishStuck();
       await withRetry("pr-composer", () => runPrComposer(mode, mode === "partial" ? "run by hand" : "", frontier, stuck));
@@ -2186,10 +2194,10 @@ async function main(): Promise<void> {
       if (pr === undefined) return fail(`No open pull request for ${BRANCH}.`);
       await withRetry("frontier", computeFrontier);
       storeBase();
-      const assignee = ASSIGNEE;
-      const missing = await reviewAndHandOver(pr, assignee, keywords.since);
+      // Without since=, the user asks for a review whatever the PR has.
+      const reviewed = keywords.since !== undefined && (await withRetry("read the PR", () => awaitsHandOver()));
+      const missing = reviewed ? await handOver(pr) : await reviewAndHandOver(pr, keywords.since);
       if (missing) fail(missing);
-      finishHandOver(pr, assignee);
       return;
     }
   }

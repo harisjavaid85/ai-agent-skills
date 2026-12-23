@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  APPROVES,
   comments,
   driver,
-  driverFixture,
+  fix,
   followUp,
   G,
   heldDriver,
@@ -18,27 +19,13 @@ import {
   put,
   reap,
   reviewers,
+  reviewFixture,
   script,
   statusOf,
   VERDICT,
+  verdictFrom,
   waits,
 } from "./contract-fixture.mts";
-
-/** A drained queue on a published agent/demo, an open stalled PR #7, and a reviewer script. */
-function reviewFixture(reviewer: string | ((tag: string) => string), opts?: Parameters<typeof driverFixture>[0]) {
-  const f = driverFixture(opts);
-  const wt = path.join(f.root, "seed");
-  G(f.target, "worktree", "add", "-q", wt, "-b", "agent/demo", "main");
-  for (const t of ["01-a", "02-b"]) put(wt, ".scratch/demo/issues/" + t + ".md", "# x\n\nStatus: closed\n");
-  G(wt, "add", "-A");
-  G(wt, "commit", "-q", "-m", "queue");
-  G(f.target, "worktree", "remove", "--force", wt);
-  G(f.target, "push", "-q", "origin", "agent/demo");
-  writeFileSync(path.join(f.stub, "pr.json"), JSON.stringify({ labels: ["spec:demo", "needs-info"] }));
-  script(f, "reviewer", typeof reviewer === "string" ? reviewer : reviewer(f.tag));
-  return { ...f, start: G(f.target, "rev-parse", "agent/demo") };
-}
-const fix = (n: number) => "echo " + n + " > fix" + n + ".txt; git add -A; git commit -q -m fix" + n + "; ";
 
 test("a review lands up to its last whole fix and saves the rest; the PR stays stalled", () => {
   const f = reviewFixture("hooks; init; transcript; " + fix(1) + fix(2) + "kept=$(git rev-parse HEAD); echo 3 > fix3.txt; " + VERDICT + "; " + outcome("$kept"));
@@ -46,7 +33,7 @@ test("a review lands up to its last whole fix and saves the rest; the PR stays s
   assert.equal(r.status, 2, r.stderr);
   const status = statusOf(r);
   assert.equal(status.outcome.result, "stopped");
-  assert.match(status.outcome.reason, /PR #7 is missing a finished review attempt/);
+  assert.equal(status.outcome.reason, "PR #7 is missing a review that settles the unfinished work in agent/demo.review-1, so it stays a stalled PR");
   assert.equal(status.handed, false);
   const origin = f.root + "/origin.git";
   assert.equal(G(origin, "log", "-1", "--format=%s", "agent/demo"), "fix2");
@@ -54,10 +41,14 @@ test("a review lands up to its last whole fix and saves the rest; the PR stays s
   assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.review-1"), "Save unfinished review work for PR #7", "a snapshot commit");
   assert.match(r.stderr, /review kept [0-9a-f]{7,} on agent\/demo\n/);
   assert.match(r.stderr, /kept the review's unfinished work as agent\/demo\.review-1/);
-  assert.match(status.outcome.reason, /a finished review attempt \(a fix was blocked\)/);
   assert.deepEqual(status.attention, ["kept the review's unfinished work as agent/demo.review-1"]);
   const labels = JSON.parse(readFileSync(path.join(f.stub, "pr.json"), "utf8")).labels;
   assert.ok(labels.includes("needs-info") && !labels.includes("ready-for-human"), "the PR stays stalled: " + labels);
+
+  script(f, "reviewer", APPROVES);
+  const again = driver(f, "auto");
+  assert.deepEqual([again.status, statusOf(again).handed, reviewers(f)], [0, true, 2], again.stderr);
+  assert.equal(G(f.target, "branch", "--list", "agent/demo.review*"), "", "a review came first, and settled the copy");
 });
 
 test("a partial commit beyond kept and dirty files: both saved, agent/<slug> at kept", () => {
@@ -124,7 +115,7 @@ test("an outcome the retry corrects, with no completion signal, lands and hands 
   assert.deepEqual([status.outcome.result, status.handed, status.pr, status.phase], ["finished", true, 7, "pr-reviewer"]);
 });
 
-test("a verdict posted before the review's last fix keeps the PR stalled, naming the range it should carry", () => {
+test("a verdict posted before the review's last fix keeps the PR stalled, naming the range it lacks", () => {
   const f = reviewFixture("hooks; init; transcript; " + VERDICT + "; " + fix(1) + outcome("$(git rev-parse HEAD)"));
   const r = driver(f, "review");
   assert.equal(r.status, 2, r.stderr);
@@ -132,7 +123,7 @@ test("a verdict posted before the review's last fix keeps the PR stalled, naming
   assert.equal(G(f.target, "log", "-1", "--format=%s", end), "fix1");
   assert.equal(
     statusOf(r).outcome.reason,
-    "PR #7 is missing a `Reviewed: " + start + ".." + end + "` line under the verdict's `Cross-check:` line, so it stays a stalled PR",
+    "PR #7 is missing an approval of " + start + ".." + end + " (the last verdict names `Reviewed: " + start + ".." + f.start + "`), so it stays a stalled PR",
   );
 });
 
@@ -144,8 +135,6 @@ test("a clean review with no fixes lands nothing and hands over", () => {
   assert.match(r.stderr, /Handed PR #7 to @me\./);
 });
 const RERUN = (since: string) => new RegExp("node \\S*loop\\.mts demo review " + since + "skills=worktree");
-/** VERDICT, for the commits after `start`. */
-const verdictFrom = (start: string) => VERDICT.replace("$(git merge-base origin/main HEAD)", start);
 
 test("since=approved reviews from the approved commit, its own fixes included, and hands over", () => {
   const f = reviewFixture("");
@@ -235,16 +224,14 @@ test("since=approved is refused once the base is merged in", () => {
   assert.equal(reviewers(f), 0);
 });
 
-test("a partial review that fails after posting its approval is not started again from the commit that approval passed", () => {
+test("a partial review that fails after posting its approval hands over, and is not started again from the commit that approval passed", () => {
   const f = reviewFixture("");
   posted(f, "approved", G(f.target, "rev-parse", "main"), f.start);
-  const tip = followUp(f, "follow-up");
+  followUp(f, "follow-up");
   script(f, "reviewer", "hooks; init; transcript; " + verdictFrom(f.start) + '; result "API Error: 529 overloaded"; exit 1');
   const r = driver(f, "review", "since=approved");
-  assert.equal(r.status, 2, r.stderr);
-  assert.ok(statusOf(r).outcome.reason.startsWith("Not reviewing: nothing new since the approval at " + tip + ". "), statusOf(r).outcome.reason);
-  assert.equal(reviewers(f), 1);
-  assert.ok(labelsOf(f).includes("needs-info"));
+  assert.deepEqual([r.status, statusOf(r).handed, reviewers(f)], [0, true, 1], r.stderr);
+  assert.ok(labelsOf(f).includes("ready-for-human"));
 });
 
 test("a plain review stays full after an approval", () => {
@@ -314,8 +301,8 @@ test("a branch that moves during a finished review: nothing lands, its fixes are
   assert.equal(G(f.target, "log", "-1", "--format=%s", kept), "fix1");
   assert.equal(
     statusOf(r).outcome.reason,
-    "PR #7 is missing its head at " + kept + " (it is at " + moved + ") and the local `agent/demo` at " + kept + " (it is at " + moved + ")" +
-      " and a finished review attempt (agent/demo moved during the review), so it stays a stalled PR",
+    "PR #7 is missing an approval of " + G(f.target, "rev-parse", "main") + ".." + moved + " (the last verdict names `Reviewed: " + G(f.target, "rev-parse", "main") + ".." + kept + "`)" +
+      " and a review that settles the unfinished work in agent/demo.review-1, so it stays a stalled PR",
   );
   const labels = JSON.parse(readFileSync(path.join(f.stub, "pr.json"), "utf8")).labels;
   assert.ok(labels.includes("needs-info") && !labels.includes("ready-for-human"), "the PR stays stalled: " + labels);

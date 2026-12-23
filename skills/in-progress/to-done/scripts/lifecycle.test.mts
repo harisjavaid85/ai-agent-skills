@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RemoteError } from "./failures.mts";
-import { Diverged, Lifecycle, PrMismatch, SETTLE_MS, type Attempt, type Comment, type Host, type Pr } from "./lifecycle.mts";
+import { Diverged, Lifecycle, PrMismatch, SETTLE_MS, type Comment, type Host, type Pr } from "./lifecycle.mts";
 import type { RemoteBranch } from "./branches.mts";
 
 const cfg = {
@@ -13,11 +13,21 @@ const cfg = {
   marker: "<!-- to-done:reviewed -->",
 };
 
+/** Full ids, as a verdict must name them. */
+const [b0, c1, c2, c3, x1] = ["b0", "c1", "c2", "c3", "x1"].map((id) => id.replace("x", "e").padEnd(40, "0")) as [string, string, string, string, string];
+/** Without a createdAt, a comment was posted a second after the one before it. */
+type Posted = Omit<Comment, "createdAt"> & { createdAt?: string };
+const second = (i: number): string => "2026-01-01T00:00:" + String(i).padStart(2, "0") + "Z";
+
 type State = {
   prs: Pr[];
   /** Not listed as open, but a write still reaches them. */
   closed: Pr[];
-  comments: Comment[];
+  comments: Posted[];
+  /** When the latest review began (Host.reviewBegan). */
+  began: string;
+  /** The review work left over. */
+  left: string[];
   repoLabels: Set<string>;
   local?: string;
   remote: RemoteBranch;
@@ -44,11 +54,13 @@ function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) 
     prs: [],
     closed: [],
     comments: [],
+    began: "",
+    left: [],
     repoLabels: new Set([cfg.stalled, cfg.ready, cfg.specLabel]),
-    local: "c1",
-    remote: { state: "present", tip: "c1" },
-    baseTip: "b0",
-    parents: { c1: "b0", c2: "c1", c3: "c2", x1: "b0" },
+    local: c1,
+    remote: { state: "present", tip: c1 },
+    baseTip: b0,
+    parents: { [c1]: b0, [c2]: c1, [c3]: c2, [x1]: b0 },
     merged: [],
     remaining: 0,
     failing: new Set(),
@@ -79,7 +91,12 @@ function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) 
       s.stale = undefined;
       return copy(s.prs);
     },
-    comments: () => (guard("comments"), s.comments),
+    comments: () => (guard("comments"), s.comments.map((c, i) => ({ createdAt: second(i), ...c }))),
+    reviewBegan: () => s.began,
+    setReviewBegan: (at) => {
+      s.began = at;
+    },
+    unfinishedReviews: () => s.left,
     ensureLabel: (name) => {
       guard("ensureLabel " + name);
       s.repoLabels.add(name);
@@ -135,15 +152,15 @@ function fake(over: Partial<State> = {}, launchPr?: number, onPr?: (pr: number) 
 const pr = (over: Partial<Pr> = {}): Pr => ({
   number: 7,
   baseRefName: "dev",
-  headRefOid: "c1",
+  headRefOid: c1,
   labels: [cfg.specLabel, cfg.stalled],
   assignees: ["owner"],
   ...over,
 });
 
-const RANGE = { start: "b0", end: "c1" };
+const RANGE = { start: b0, end: c1 };
 
-const verdict = (id: string, line: string, { mine = true, range = RANGE, header = "" } = {}): Comment => ({
+const verdict = (id: string, line: string, { mine = true, range = RANGE, header = "" } = {}): Posted => ({
   id,
   body: cfg.marker + "\nCross-check: " + line + "\nReviewed: " + range.start + ".." + range.end + header + "\n\nbody",
   viewerDidAuthor: mine,
@@ -166,27 +183,27 @@ test("level: a branch level with origin is left alone, so a ready PR keeps its l
 });
 
 test("level: commits only the local branch has are pushed, a ready PR stalled first", () => {
-  const { lc, s } = fake({ local: "c3", remote: ORIGIN("c1"), prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+  const { lc, s } = fake({ local: c3, remote: ORIGIN(c1), prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
   const did = lc.level();
   assert.deepEqual([did.step, did.commits], ["push", 2]);
-  assert.deepEqual(s.remote, ORIGIN("c3"));
+  assert.deepEqual(s.remote, ORIGIN(c3));
   assert.ok(writes(s).indexOf("editLabels 7 +needs-info -ready-for-human") < writes(s).indexOf("push"));
 });
 
-for (const local of ["c1", undefined]) {
+for (const local of [c1, undefined]) {
   test("level: commits only origin has are fetched to " + (local ? "the local branch" : "a branch missing locally"), () => {
-    const { lc, s } = fake({ local, remote: ORIGIN("c3") });
+    const { lc, s } = fake({ local, remote: ORIGIN(c3) });
     const did = lc.level();
     assert.deepEqual([did.step, did.commits], ["fetch", local ? 2 : 3]);
-    assert.equal(s.local, "c3");
+    assert.equal(s.local, c3);
     assert.deepEqual(writes(s), []);
   });
 }
 
 test("level: a branch origin lacks is pushed when it has work, and only then", () => {
-  const work = fake({ local: "c1", remote: { state: "absent" } });
-  assert.deepEqual([work.lc.level().step, work.s.remote], ["push", ORIGIN("c1")]);
-  for (const local of ["b0", undefined]) {
+  const work = fake({ local: c1, remote: { state: "absent" } });
+  assert.deepEqual([work.lc.level().step, work.s.remote], ["push", ORIGIN(c1)]);
+  for (const local of [b0, undefined]) {
     const none = fake({ local, remote: { state: "absent" } });
     assert.equal(none.lc.level().step, "none");
     assert.deepEqual(writes(none.s), []);
@@ -194,9 +211,9 @@ test("level: a branch origin lacks is pushed when it has work, and only then", (
 });
 
 test("level: a branch whose two sides each have commits the other lacks stops, and nothing is written", () => {
-  const { lc, s } = fake({ local: "x1", remote: ORIGIN("c1") });
+  const { lc, s } = fake({ local: x1, remote: ORIGIN(c1) });
   assert.throws(() => lc.level(), (e: unknown) => e instanceof Diverged && /each has commits the other lacks.*git log --oneline --left-right/s.test(e.message));
-  assert.deepEqual([writes(s), s.local, s.remote], [[], "x1", ORIGIN("c1")]);
+  assert.deepEqual([writes(s), s.local, s.remote], [[], x1, ORIGIN(c1)]);
 });
 
 test("level: an unreadable origin stops, told apart from an absent branch and without git's own text", () => {
@@ -206,10 +223,10 @@ test("level: an unreadable origin stops, told apart from an absent branch and wi
 });
 
 test("level: a commit made locally between the read and the move is kept, and judged again", () => {
-  const { lc, s } = fake({ local: "c1", remote: ORIGIN("c2") });
+  const { lc, s } = fake({ local: c1, remote: ORIGIN(c2) });
   s.onMove = () => {
     s.onMove = undefined;
-    s.parents.y1 = "c1";
+    s.parents.y1 = c1;
     s.local = "y1";
   };
   assert.throws(() => lc.level(), Diverged);
@@ -217,23 +234,23 @@ test("level: a commit made locally between the read and the move is kept, and ju
 });
 
 test("level: a ready PR that cannot be stalled blocks the push", () => {
-  const { lc, s } = fake({ local: "c2", prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
+  const { lc, s } = fake({ local: c2, prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
   s.failing.add("editLabels");
   assert.throws(() => lc.level());
   assert.ok(!s.calls.includes("push"));
 });
 
 test("standing says what level would do, and writes nothing", () => {
-  const { lc, s } = fake({ local: "c1", remote: ORIGIN("c3") });
+  const { lc, s } = fake({ local: c1, remote: ORIGIN(c3) });
   const standing = lc.standing();
-  assert.deepEqual([standing.step, standing.tip, standing.commits], ["fetch", "c3", 2]);
-  assert.deepEqual([s.local, writes(s)], ["c1", []]);
+  assert.deepEqual([standing.step, standing.tip, standing.commits], ["fetch", c3, 2]);
+  assert.deepEqual([s.local, writes(s)], [c1, []]);
 });
 
 // A branch whose PR was squash-merged: a new PR would hold the merged work again.
 
 const squashed = (over: Partial<State>) => {
-  const { lc, s } = fake({ merged: [{ number: 7, headRefOid: "c2" }], ...over });
+  const { lc, s } = fake({ merged: [{ number: 7, headRefOid: c2 }], ...over });
   const refusal = lc.squashMerged(lc.standing());
   assert.deepEqual(writes(s), []);
   return refusal;
@@ -241,24 +258,24 @@ const squashed = (over: Partial<State>) => {
 const AGAIN = "PR #7 was merged, but not with the commits agent/s holds (a squash or rebase merge), so a new PR would contain them again. ";
 
 test("a squash-merged branch is refused, naming the PR and where to delete it", () => {
-  assert.equal(squashed({ local: "c2", remote: ORIGIN("c2") }), AGAIN + "Delete agent/s here and on origin, then relaunch.");
-  assert.equal(squashed({ local: "c2", remote: { state: "absent" } }), AGAIN + "Delete agent/s here, then relaunch.");
-  assert.equal(squashed({ local: undefined, remote: ORIGIN("c2") }), AGAIN + "Delete agent/s on origin, then relaunch.");
+  assert.equal(squashed({ local: c2, remote: ORIGIN(c2) }), AGAIN + "Delete agent/s here and on origin, then relaunch.");
+  assert.equal(squashed({ local: c2, remote: { state: "absent" } }), AGAIN + "Delete agent/s here, then relaunch.");
+  assert.equal(squashed({ local: undefined, remote: ORIGIN(c2) }), AGAIN + "Delete agent/s on origin, then relaunch.");
 });
 
 test("a squash-merged branch with later commits is told to keep them first, on whichever tip is newer", () => {
-  const keep = AGAIN + "First keep the 1 commit(s) added since on another branch (git branch <name> c3): c3. Then delete agent/s here and on origin, and relaunch.";
-  assert.equal(squashed({ local: "c3", remote: ORIGIN("c2") }), keep);
-  assert.equal(squashed({ local: "c2", remote: ORIGIN("c3") }), keep);
+  const keep = AGAIN + "First keep the 1 commit(s) added since on another branch (git branch <name> " + c3 + "): " + c3 + ". Then delete agent/s here and on origin, and relaunch.";
+  assert.equal(squashed({ local: c3, remote: ORIGIN(c2) }), keep);
+  assert.equal(squashed({ local: c2, remote: ORIGIN(c3) }), keep);
 });
 
 test("a squash-merged branch is refused though the PR's last commit is not on it", () => {
-  assert.equal(squashed({ local: "c1", remote: ORIGIN("c1") }), AGAIN + "Delete agent/s here and on origin, then relaunch.");
+  assert.equal(squashed({ local: c1, remote: ORIGIN(c1) }), AGAIN + "Delete agent/s here and on origin, then relaunch.");
 });
 
 test("a branch merged with a merge commit, recut from the base, or missing is not refused", () => {
-  assert.equal(squashed({ local: "c2", remote: ORIGIN("c2"), baseTip: "c2" }), undefined);
-  assert.equal(squashed({ local: "x1", remote: ORIGIN("x1") }), undefined);
+  assert.equal(squashed({ local: c2, remote: ORIGIN(c2), baseTip: c2 }), undefined);
+  assert.equal(squashed({ local: x1, remote: ORIGIN(x1) }), undefined);
   assert.equal(squashed({ local: undefined, remote: { state: "absent" } }), undefined);
 });
 
@@ -361,16 +378,16 @@ test("repair writes nothing when the PR is complete or absent", () => {
 // Invariant 5: every push goes through publish.
 
 test("publish pushes without a PR while none exists, every time, and never waits for one", () => {
-  const { lc, s } = fake({ local: "c2" });
+  const { lc, s } = fake({ local: c2 });
   lc.publish();
-  s.local = "c3";
+  s.local = c3;
   lc.publish();
   assert.deepEqual(writes(s), ["push", "push"]);
   assert.equal(s.waited, 0);
 });
 
 test("publish stalls a ready PR before pushing", () => {
-  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], local: "c2" });
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], local: c2 });
   lc.repair("owner");
   s.calls.length = 0;
   lc.publish();
@@ -413,41 +430,49 @@ test("a failed stall stops publish before the push", () => {
 
 // Invariant 4: every reviewer attempt starts on a stalled PR that passes the check.
 
-test("beginReview stalls a ready PR and returns the verdicts that predate it", () => {
-  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], comments: [verdict("v1", "approved")] });
-  const before = lc.beginReview(7, "c1", "owner");
-  assert.deepEqual([...before], ["v1"]);
+test("beginReview stalls a ready PR and records the time of its last comment", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], comments: [verdict("v1", "approved"), human("h1")] });
+  assert.equal(lc.beginReview(7, c1, "owner"), undefined);
+  assert.equal(s.began, second(1));
   assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
 });
 
 const UNREADY: [string, (s: State) => void, string][] = [
   ["targets another base", (s) => (s.prs[0]!.baseRefName = "main"), "the base `dev` (it targets main)"],
-  ["has a head that moved alone", (s) => (s.prs[0]!.headRefOid = "c2"), "its head at c1 (it is at c2)"],
-  ["has a local branch that moved alone", (s) => (s.local = "c2"), "the local `agent/s` at c1 (it is at c2)"],
+  ["has a head that moved alone", (s) => (s.prs[0]!.headRefOid = c2), `its head at ${c1} (it is at ${c2})`],
+  ["has a local branch that moved alone", (s) => (s.local = c2), "the local `agent/s` at " + c1 + " (it is at " + c2 + ")"],
   [
     "has a head and a local branch that moved together",
-    (s) => (s.local = s.prs[0]!.headRefOid = "c2"),
-    "its head at c1 (it is at c2) and the local `agent/s` at c1 (it is at c2)",
+    (s) => (s.local = s.prs[0]!.headRefOid = c2),
+    "its head at " + c1 + " (it is at " + c2 + ") and the local `agent/s` at " + c1 + " (it is at " + c2 + ")",
   ],
   ["lacks the spec label", (s) => (s.prs[0]!.labels = s.prs[0]!.labels.filter((l) => l !== cfg.specLabel)), "the `spec:s` label"],
   ["lacks the assignee", (s) => (s.prs[0]!.assignees = []), "an assignment to @owner"],
   ["has an open ticket", (s) => (s.remaining = 1), "a drained queue (1 ticket remains)"],
-  ["has an unreadable queue", (s) => (s.remaining = new Error("rate limited")), "a drained queue (could not read it)"],
 ];
+const unreadable = (s: State): void => void (s.remaining = new Error("rate limited"));
 
 for (const [label, change, missing] of UNREADY) {
   test("beginReview refuses a PR that " + label + ", and stalls it", () => {
     const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
     change(s);
-    assert.equal(lc.beginReview(7, "c1", "owner"), "PR #7 is missing " + missing);
+    assert.equal(lc.beginReview(7, c1, "owner"), "PR #7 is missing " + missing);
     assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && !s.prs[0]!.labels.includes(cfg.ready));
   });
 }
 
+test("beginReview throws when the queue cannot be read, with the PR stalled and no review begun", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], comments: [human("h1")] });
+  unreadable(s);
+  assert.throws(() => lc.beginReview(7, c1, "owner"), /^Error: rate limited$/);
+  assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && !s.prs[0]!.labels.includes(cfg.ready));
+  assert.equal(s.began, "");
+});
+
 test("beginReview refuses a closed or replaced PR without writing", () => {
   for (const prs of [[], [pr({ number: 8 })]]) {
     const { lc, s } = fake({ prs });
-    assert.equal(lc.beginReview(7, "c1", "owner"), "PR #7 is missing an open pull request");
+    assert.equal(lc.beginReview(7, c1, "owner"), "PR #7 is missing an open pull request");
     assert.deepEqual(writes(s), []);
   }
 });
@@ -456,7 +481,7 @@ test("a retarget during the stall stops the review and the push", () => {
   const retarget = (f: ReturnType<typeof fake>) => (f.s.onEdit = () => (f.s.prs[0]!.baseRefName = "main"));
   const review = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] });
   retarget(review);
-  assert.equal(review.lc.beginReview(7, "c1", "owner"), "PR #7 is missing the base `dev` (it targets main)");
+  assert.equal(review.lc.beginReview(7, c1, "owner"), "PR #7 is missing the base `dev` (it targets main)");
   const push = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })] }, 7);
   retarget(push);
   assert.throws(() => push.lc.publish(), /could not stall/);
@@ -466,35 +491,33 @@ test("a retarget during the stall stops the review and the push", () => {
 test("beginReview stops when the stall fails", () => {
   const { lc, s } = fake({ prs: [pr({ labels: [cfg.ready] })] });
   s.failing.add("editLabels");
-  assert.throws(() => lc.beginReview(7, "c1", "owner"));
+  assert.throws(() => lc.beginReview(7, c1, "owner"));
 });
 
 // Invariants 1 to 3: only handOver marks ready, and only when everything holds.
 
 function reviewed(over: Partial<State> = {}, comments = [verdict("v2", "approved")], range = RANGE) {
   const f = fake({ prs: [pr()], comments: [verdict("v1", "approved")] });
-  const before = f.lc.beginReview(7, "c1", "owner");
-  assert.ok(typeof before !== "string", String(before));
-  const attempt: Attempt = { before, range };
+  assert.equal(f.lc.beginReview(7, c1, "owner"), undefined);
   Object.assign(f.s, over);
   f.s.comments = [...f.s.comments, ...comments];
-  return { ...f, attempt };
+  return { ...f, at: [range.start, range.end] as const };
 }
 
 test("handOver marks an approved, drained, published PR ready", () => {
-  const { lc, s, attempt } = reviewed();
-  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
+  const { lc, s, at } = reviewed();
+  assert.equal(lc.handOver(7, ...at, "owner"), undefined);
   assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.ready, cfg.specLabel].sort());
 });
 
 test("handOver marks a PR ready on a verdict that carries the cross-check's other header lines", () => {
-  const { lc, s, attempt } = reviewed({}, [verdict("v2", "approved", { header: REPORT_HEADER })]);
-  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
+  const { lc, s, at } = reviewed({}, [verdict("v2", "approved", { header: REPORT_HEADER })]);
+  assert.equal(lc.handOver(7, ...at, "owner"), undefined);
   assert.ok(s.prs[0]!.labels.includes(cfg.ready));
 });
 
 const stalledFor = (r: ReturnType<typeof reviewed>, pattern: RegExp) => {
-  const out = r.lc.handOver(7, r.attempt, "owner")!;
+  const out = r.lc.handOver(7, ...r.at, "owner")!;
   assert.match(out, /^PR #7 is missing .*, so it stays a stalled PR$/);
   assert.match(out, pattern);
   assert.ok(!r.s.prs[0] || !r.s.prs[0].labels.includes(cfg.ready));
@@ -530,10 +553,8 @@ test("handOver reads the outcome only from the line under the marker", () => {
   stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nnote\nCross-check: approved", viewerDidAuthor: true }]), /a .Cross-check:. line/);
 });
 
-test("handOver keeps an unfinished review attempt stalled", () => {
-  const { lc, s, attempt } = reviewed();
-  assert.match(lc.handOver(7, { ...attempt, unfinished: "it left uncommitted changes" }, "owner")!, /a finished review attempt \(it left uncommitted changes\)/);
-  assert.ok(s.prs[0]!.labels.includes(cfg.stalled));
+test("handOver keeps a PR with review work left over stalled", () => {
+  stalledFor(reviewed({ left: ["agent/s.review", "agent/s.review-1"] }), /missing a review that settles the unfinished work in agent\/s\.review, agent\/s\.review-1,/);
 });
 
 test("handOver needs a Cross-check line", () => {
@@ -554,24 +575,24 @@ for (const [label, line] of [
   test("handOver keeps the PR stalled when the Reviewed line " + label, () => {
     const comment = { id: "v2", body: cfg.marker + "\nCross-check: approved\n" + line + "\n\nbody", viewerDidAuthor: true };
     const r = reviewed({ prs: [pr({ headRefOid: END })], local: END }, [comment], { start: START, end: END });
-    stalledFor(r, new RegExp("a .Reviewed: " + START + "\\.\\." + END + ". line"));
+    stalledFor(r, new RegExp("an approval of " + START + "\\.\\." + END + " \\(the last verdict names " + (line.startsWith("Reviewed") ? "`" + line + "`" : "no range") + "\\)"));
   });
 }
 
 for (const [label, change, missing] of UNREADY) {
   test("handOver never marks a PR ready that " + label, () => {
-    const { lc, s, attempt } = reviewed();
+    const { lc, s, at } = reviewed();
     change(s);
     s.calls.length = 0;
-    assert.equal(lc.handOver(7, attempt, "owner"), "PR #7 is missing " + missing + ", so it stays a stalled PR");
+    assert.equal(lc.handOver(7, ...at, "owner"), "PR #7 is missing " + missing + ", so it stays a stalled PR");
     assert.ok(!s.calls.some((c) => c.includes("+" + cfg.ready)), s.calls.join("\n"));
     assert.ok(s.prs[0]!.labels.includes(cfg.stalled));
   });
 
   test("handOver stalls the PR again when, while it is marked ready, it " + label, () => {
-    const { lc, s, attempt } = reviewed();
+    const { lc, s, at } = reviewed();
     s.onEdit = () => change(s);
-    assert.equal(lc.handOver(7, attempt, "owner"), "PR #7 is missing " + missing + ", so it stays a stalled PR");
+    assert.equal(lc.handOver(7, ...at, "owner"), "PR #7 is missing " + missing + ", so it stays a stalled PR");
     assert.ok(s.calls.some((c) => c.includes("+" + cfg.ready)), "it was marked ready first");
     assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && !s.prs[0]!.labels.includes(cfg.ready));
   });
@@ -584,7 +605,7 @@ for (const [label, change, reported] of [
   ["cannot be read back", (s) => s.failing.add("openPrs"), /openPrs failed/],
 ] as [string, (s: State, p: Pr) => void, RegExp][]) {
   test("handOver takes the ready label off again when the PR, while it is marked ready, " + label, () => {
-    const { lc, s, attempt } = reviewed();
+    const { lc, s, at } = reviewed();
     const p = s.prs[0]!;
     s.onEdit = () => {
       s.onEdit = undefined;
@@ -592,7 +613,7 @@ for (const [label, change, reported] of [
     };
     let out: string | undefined;
     try {
-      out = lc.handOver(7, attempt, "owner");
+      out = lc.handOver(7, ...at, "owner");
     } catch (e) {
       out = (e as Error).message;
     }
@@ -601,15 +622,27 @@ for (const [label, change, reported] of [
   });
 }
 
+test("handOver throws when the queue cannot be read, before or while the PR is marked ready, and leaves it stalled", () => {
+  for (const during of [false, true]) {
+    const { lc, s, at } = reviewed();
+    if (during) s.onEdit = () => unreadable(s);
+    else unreadable(s);
+    s.calls.length = 0;
+    assert.throws(() => lc.handOver(7, ...at, "owner"), /^Error: rate limited$/);
+    assert.equal(s.calls.some((c) => c.includes("+" + cfg.ready)), during);
+    assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && !s.prs[0]!.labels.includes(cfg.ready));
+  }
+});
+
 test("handOver counts the tickets a queue still holds", () => {
   stalledFor(reviewed({ remaining: 2 }), /a drained queue \(2 tickets remain\)/);
 });
 
 test("handOver of a closed PR reports it and writes nothing", () => {
-  const { lc, s, attempt } = reviewed();
+  const { lc, s, at } = reviewed();
   s.prs = [];
   s.calls.length = 0;
-  assert.equal(lc.handOver(7, attempt, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
+  assert.equal(lc.handOver(7, ...at, "owner"), "PR #7 is missing an open pull request, so it stays a stalled PR");
   assert.deepEqual(writes(s), []);
 });
 
@@ -621,10 +654,10 @@ const B = "2".repeat(37) + "bbb";
 const C = "3".repeat(37) + "ccc";
 const D = "4".repeat(37) + "ddd";
 const range = (start: string, end: string) => ({ range: { start, end } });
-const human = (id: string): Comment => ({ id, body: "please rename it", viewerDidAuthor: false });
+const human = (id: string): Posted => ({ id, body: "please rename it", viewerDidAuthor: false });
 
 /** The approval for a branch FORK, A, B, C, D (or parents) at tip, after these comments. */
-const approvalOf = (comments: Comment[], { tip = D, fork = FORK, parents = { [A]: FORK, [B]: A, [C]: B, [D]: C } as Record<string, string> } = {}) =>
+const approvalOf = (comments: Posted[], { tip = D, fork = FORK, parents = { [A]: FORK, [B]: A, [C]: B, [D]: C } as Record<string, string> } = {}) =>
   fake({ prs: [pr()], comments, parents }).lc.approval(7, fork, tip);
 const NONE = "PR #7 has no approved commit to review from";
 const full = verdict("v1", "approved", range(FORK, A));
@@ -647,8 +680,13 @@ for (const [label, comments, expected] of [
   ["there is no verdict", [human("h1")], NONE],
   ["the verdict has no Reviewed line", [{ id: "v1", body: cfg.marker + "\nCross-check: approved\n\nbody", viewerDidAuthor: true }], NONE],
   ["the verdict's range is shortened", [verdict("v1", "approved", range(FORK.slice(0, 7), A.slice(0, 7)))], NONE],
+  ["a later verdict has no Cross-check line", [full, { ...verdict("v2", "x"), body: cfg.marker + "\nReviewed: " + FORK + ".." + B }], NONE],
+  ["a later verdict has no Reviewed line", [full, partial, { id: "v3", body: cfg.marker + "\nCross-check: not approved (x)", viewerDidAuthor: true }], NONE],
+  ["a full review approves after a verdict that cannot be read", [full, { id: "v2", body: cfg.marker, viewerDidAuthor: true }, verdict("v3", "approved", range(FORK, B))], { commit: B, verdict: "v3" }],
+  ["a partial review approves after a verdict that cannot be read", [full, { id: "v2", body: cfg.marker, viewerDidAuthor: true }, partial], NONE],
+  ["an unavailable verdict has no Reviewed line", [full, { id: "v2", body: cfg.marker + "\nCross-check: unavailable (no login)", viewerDidAuthor: true }], { commit: A, verdict: "v1" }],
   ["someone else posted the verdict", [verdict("v1", "approved", { mine: false, ...range(FORK, A) })], NONE],
-] as [string, Comment[], unknown][]) {
+] as [string, Posted[], unknown][]) {
   test("the approved commit when " + label, () => {
     assert.deepEqual(approvalOf(comments), expected);
   });
@@ -673,7 +711,8 @@ test("nothing to review: no commit after the approved commit, and no PR comment 
 for (const [label, over, handed] of [
   ["ready and approved at its head", {}, 7],
   ["ready and approved, with a PR comment since", { comments: [full, human("h1")] }, undefined],
-  ["ready and approved, with only a verdict since", { comments: [full, verdict("v2", "unavailable (x)", range(A, A))] }, 7],
+  ["ready and approved, with a verdict since that does not approve", { comments: [full, verdict("v2", "unavailable (x)", range(A, A))] }, undefined],
+  ["ready and approved before the latest review began", { began: second(0) }, undefined],
   ["ready and approved, with a PR comment before the approval", { comments: [human("h1"), full] }, 7],
   ["pushed to since its approval", { local: B, prs: [pr({ headRefOid: B, labels: [cfg.specLabel, cfg.ready] })] }, undefined],
   ["approved but stalled", { prs: [pr({ headRefOid: A })] }, undefined],
@@ -686,6 +725,64 @@ for (const [label, over, handed] of [
     assert.deepEqual(writes(s), []);
   });
 }
+
+// Invariants 2, 10 and 11: what a run, or the relaunch after one that stopped, makes of a stalled PR.
+
+const UNAVAILABLE = verdict("v9", "unavailable (no login)", range(FORK, A));
+for (const [situation, over, missing] of [
+  ["the review approved it and left nothing", {}, undefined],
+  ["the review ended unavailable", { comments: [UNAVAILABLE] }, "an independent cross-check: unavailable (no login)"],
+  ["the review did not approve", { comments: [verdict("v1", "not approved (x)", range(FORK, A))] }, "an independent cross-check: not approved (x)"],
+  ["the verdict is malformed", { comments: [{ id: "v1", body: cfg.marker + "\nno line", viewerDidAuthor: true }] }, "a `Cross-check:` line under the verdict's marker"],
+  ["the review left unfinished work", { left: ["agent/s.review-1"] }, "a review that settles the unfinished work in agent/s.review-1"],
+  ["a commit came since the approval", { local: B, prs: [pr({ headRefOid: B })] }, "an approval of " + FORK + ".." + B + " (the last verdict names `Reviewed: " + FORK + ".." + A + "`)"],
+  ["a comment came since the approval", { comments: [full, human("h1")] }, "a review of the PR comment h1, posted at " + second(1) + " after the approval"],
+  ["another verdict came since the approval", { comments: [full, UNAVAILABLE] }, "an independent cross-check: unavailable (no login)"],
+  ["the approved fixes did not land here", { local: FORK, prs: [pr({ headRefOid: FORK })] }, "an approval of " + FORK + ".." + FORK + " (the last verdict names `Reviewed: " + FORK + ".." + A + "`)"],
+  ["the latest review posted no verdict", { began: second(0) }, "a verdict comment"],
+  ["the verdict has the very time the review began", { comments: [human("h1"), { ...full, createdAt: second(0) }], began: second(0) }, "a verdict comment"],
+  ["the approval was joined by a partial one", { comments: [full, human("h1"), partial], local: B, prs: [pr({ headRefOid: B })] }, undefined],
+] as [string, Partial<State>, string | undefined][]) {
+  test("a stalled PR is " + (missing ? "not " : "") + "handed over when " + situation, () => {
+    const { lc, s } = fake({ local: A, prs: [pr({ headRefOid: A })], comments: [full], parents: { [A]: FORK, [B]: A }, ...over });
+    assert.equal(lc.awaitsHandOver(7, FORK, s.local!), missing === undefined);
+    assert.deepEqual(writes(s), []);
+    assert.equal(lc.handOver(7, FORK, s.local!, "owner"), missing && "PR #7 is missing " + missing + ", so it stays a stalled PR");
+    assert.equal(s.prs[0]!.labels.includes(cfg.ready), missing === undefined);
+  });
+}
+
+test("a PR already handed over does not wait for it", () => {
+  const { lc } = fake({ local: A, prs: [pr({ headRefOid: A, labels: [cfg.specLabel, cfg.ready] })], comments: [full], parents: { [A]: FORK } });
+  assert.equal(lc.awaitsHandOver(7, FORK, A), false);
+});
+
+test("an approval is current only once its commit is the PR's head; until then the PR waits for the push", () => {
+  const { lc, s } = fake({ local: A, prs: [pr({ headRefOid: FORK })], comments: [full], parents: { [A]: FORK } });
+  assert.deepEqual([lc.current(7, FORK, A), lc.awaitsHandOver(7, FORK, A)], [false, true]);
+  s.prs = [pr({ headRefOid: A })];
+  assert.equal(lc.current(7, FORK, A), true);
+});
+
+test("an approval from before the latest review stays past once the comment between them is deleted", () => {
+  const { lc, s } = fake({ local: A, prs: [pr({ headRefOid: A })], comments: [full, human("h1")], parents: { [A]: FORK } });
+  assert.equal(lc.beginReview(7, A, "owner"), undefined);
+  s.comments = [full];
+  assert.equal(lc.awaitsHandOver(7, FORK, A), false);
+  assert.match(lc.handOver(7, FORK, A, "owner")!, /missing a verdict comment,/);
+});
+
+test("a comment that arrives between two tries of a hand-over keeps the PR stalled", () => {
+  const { lc, s, at } = reviewed();
+  s.onEdit = () => {
+    s.onEdit = undefined;
+    s.comments.push(human("h1"));
+    throw new Error("HTTP 502");
+  };
+  assert.throws(() => lc.handOver(7, ...at, "owner"), /HTTP 502/);
+  assert.match(lc.handOver(7, ...at, "owner")!, /a review of the PR comment h1,/);
+  assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.stalled, cfg.specLabel].sort());
+});
 
 test("the stalled label counts as confirmed only when the PR is read back with it and without ready", () => {
   assert.equal(fake({ prs: [pr()] }).lc.stalled(7), true);
@@ -704,43 +801,42 @@ test("finding the approved commit writes nothing", () => {
 
 test("handOver marks a PR ready on an approval of an empty range", () => {
   const empty = { start: A, end: A };
-  const before = new Set(["v1"]);
   const { lc, s } = fake({ prs: [pr({ headRefOid: A })], local: A, comments: [full, verdict("v2", "approved", { range: empty })] });
-  assert.equal(lc.handOver(7, { before, range: empty }, "owner"), undefined);
+  assert.equal(lc.handOver(7, FORK, A, "owner"), undefined);
   assert.ok(s.prs[0]!.labels.includes(cfg.ready));
 });
 
 // Invariant 8: every read of the PR shows the loop's own writes.
 
 test("a push GitHub shows late still hands over, after waiting for it", () => {
-  const range = { start: "b0", end: "c2" };
-  const { lc, s, attempt } = reviewed({ lag: 3 }, [verdict("v2", "approved", { range })], range);
-  s.local = "c2";
+  const range = { start: b0, end: c2 };
+  const { lc, s, at } = reviewed({ lag: 3 }, [verdict("v2", "approved", { range })], range);
+  s.local = c2;
   lc.publish();
-  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
+  assert.equal(lc.handOver(7, ...at, "owner"), undefined);
   assert.ok(s.waited > 0 && s.waited < SETTLE_MS, String(s.waited));
 });
 
 test("a push GitHub never shows keeps the PR stalled once SETTLE_MS has passed", () => {
-  const range = { start: "b0", end: "c2" };
+  const range = { start: b0, end: c2 };
   const r = reviewed({ lag: 1000 }, [verdict("v2", "approved", { range })], range);
   const { lc, s } = r;
-  s.local = "c2";
+  s.local = c2;
   lc.publish();
-  stalledFor(r, /its head at c2/);
+  stalledFor(r, new RegExp("its head at " + c2));
   assert.ok(s.waited >= SETTLE_MS, String(s.waited));
 });
 
 test("a stall GitHub shows late still stalls", () => {
   const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], lag: 2 });
-  lc.beginReview(7, "c1", "owner");
+  lc.beginReview(7, c1, "owner");
   assert.ok(s.prs[0]!.labels.includes(cfg.stalled) && s.waited > 0);
 });
 
 test("a PR GitHub lists late after the composer opens it is adopted, at the pushed tip", () => {
-  const { lc, s } = fake({ local: "c2" });
+  const { lc, s } = fake({ local: c2 });
   lc.publish();
-  s.prs = [pr({ headRefOid: "c2", labels: [], assignees: [] })];
+  s.prs = [pr({ headRefOid: c2, labels: [], assignees: [] })];
   s.stale = { prs: [], reads: 3 };
   assert.equal(lc.adopt("owner"), undefined);
   assert.ok(s.waited > 0 && s.waited < SETTLE_MS, String(s.waited));
@@ -755,9 +851,9 @@ test("adopting a PR that never shows reports none once SETTLE_MS has passed", ()
 });
 
 test("adopting a PR on another base refuses at once, without waiting for the pushed tip", () => {
-  const { lc, s } = fake({ local: "c2" });
+  const { lc, s } = fake({ local: c2 });
   lc.publish();
-  s.prs = [pr({ baseRefName: "main", headRefOid: "c1" })];
+  s.prs = [pr({ baseRefName: "main", headRefOid: c1 })];
   assert.match(lc.adopt("owner")!, /targets main, not dev/);
   assert.equal(s.waited, 0);
 });
