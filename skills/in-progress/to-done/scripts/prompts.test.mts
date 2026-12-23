@@ -20,9 +20,22 @@ test("pr-reviewer.md treats only the loop user's marker-first comments as verdic
   assert.doesNotMatch(text, /AI disclaimer/);
 });
 
-test("the verdict opens with the marker, then the approval line, the range line and the disclaimer", () => {
+test("the verdict opens with the marker, the approval line, the range line, the artifact, the copied lines and the disclaimer", () => {
   const text = read("pr-reviewer.md");
-  assert.match(text, /\{\{REVIEW_MARKER\}\}\nCross-check: <approved \| not approved \(<reason>\) \| unavailable \(<reason>\)>\nReviewed: \{\{FIXED_POINT\}\}\.\.<end>\n\n\{\{DISCLAIMER\}\}/);
+  assert.match(text, /\{\{REVIEW_MARKER\}\}\nCross-check: <verdict>\nReviewed: \{\{FIXED_POINT\}\}\.\.<end>\nArtifact: PR #\{\{PR\}\}\n<[^\n]+>\n\n\{\{DISCLAIMER\}\}/);
+});
+
+test("the verdict copies the cross-check's header, and is the reviewer's own only when none ran", () => {
+  const text = read("pr-reviewer.md");
+  assert.match(text, /Name the artifact `PR #\{\{PR\}\}`, in a partial review too/);
+  assert.match(text, /\*\*When a cross-check ran\*\*, copy its report's header lines unchanged and in their order, all but `Audit record:`/);
+  assert.match(text, /\*\*When none ran\*\*, write `Cross-check:`, `Reviewed:` and `Artifact:` yourself, and no other header line/);
+});
+
+test("a blocked fix for the PR feedback skips the cross-check and is never approved", () => {
+  const text = read("pr-reviewer.md");
+  assert.match(text, /When that fix is not kept \(blocked, or its commit left changes behind\), skip the cross-check: go straight to posting the verdict/);
+  assert.match(text, /`not approved \(a fix was blocked\)` when step 3 sent you here/);
 });
 
 test("the verdict's range ends at the commit reported as kept, and its first sentence says full or partial", () => {
@@ -44,13 +57,13 @@ test("a partial review narrows only the cross-check, and reads one earlier verdi
 test("a partial review judges the decisions its verdict left open, and an open one does not withhold approval", () => {
   const text = read("pr-reviewer.md");
   assert.match(text, /each decision item still open in it against the branch as it is now/);
-  assert.match(text, /A carried decision does not by itself make the review `not approved`/);
+  assert.match(text, /No decision item in this comment changes the verdict/);
 });
 
 test("an empty range skips the cross-check and keeps the approval; a commit already there does not", () => {
   const text = read("pr-reviewer.md");
   assert.match(text, /When HEAD is still \*\*FIXED_POINT\*\*, the range is empty/);
-  assert.match(text, /For an empty range it is `approved`, since the approval it starts from stands, unless a fix in this review was blocked: then it is `not approved \(a fix was blocked\)`/);
+  assert.match(text, /`approved` when step 4 found the range empty, since the approval it starts from stands\.\n/);
   assert.match(text, /even when you declined every comment/);
 });
 

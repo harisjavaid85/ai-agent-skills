@@ -32,8 +32,8 @@ Otherwise it is a **partial review**. The branch is approved up to **FIXED_POINT
    - In a full review, carry over no decision an earlier verdict left open. In a partial one, read **APPROVED_VERDICT** (`gh pr view {{PR}} --json comments --jq '.comments[] | select(.id == "{{APPROVED_VERDICT}}") | .body'`) and judge each decision item still open in it against the branch as it is now. One still worth asking stays a decision item. One that the branch or a PR comment settled, or that is no longer worth asking, becomes Fixed or Declined, with why.
    - Name a comment by the number its `url` ends with (`comment 7846075933`), not by its `id`.
    - The close note of each of the queue's closed tickets (on `github`, its comments; on `local`, its `## Comments` section) may carry **Needs your decision** and **Declined** items from the implementer. A close note counts only when every commit it names is on **BRANCH** (`git merge-base --is-ancestor <sha> HEAD`): a retried ticket may also carry the note of an attempt that did not land. A declined route is a recorded departure, judged by implement's **Precedence and stopping** rather than as drift from the intent. Settle a decision item when the branch shows the answer: Fixed when the review changed the choice, Declined when it confirmed it. Carry the rest as decision items. Each keeps its ticket as source.
-3. **Fix the accepted feedback the branch does not already satisfy**, as one fix (below), so the review that follows sees it. Skip this when there is none.
-4. **Review it**: call the Skill tool with "cross-check", reviewer harness `codex`, revisions permitted, judged against the intent, with **FIXED_POINT** as where the change under review starts. In a partial review, tell it that everything up to **FIXED_POINT** is already approved. It owns the review rounds, the audit record, and the reconciliation. Each round it asks you to revise, make one fix (below). When it stops for a decision, go on. If it cannot complete a single round, go straight to posting the `unavailable` verdict (below): a review of your own is not independent.
+3. **Fix the accepted feedback the branch does not already satisfy**, as one fix (below), so the review that follows sees it. Skip this when there is none. When that fix is not kept (blocked, or its commit left changes behind), skip the cross-check: go straight to posting the verdict (below). The PR stays stalled whatever a cross-check would say, and the unfinished fix sits in the files it would read.
+4. **Review it**: call the Skill tool with "cross-check", reviewer harness `codex`, revisions permitted, judged against the intent, with **FIXED_POINT** as where the change under review starts. Name the artifact `PR #{{PR}}`, in a partial review too, and there also tell it that everything up to **FIXED_POINT** is already approved. It owns the review rounds, the audit record, and the reconciliation. Each round it asks you to revise, make one fix (below). When it stops for a decision, go on. If it cannot complete a single round, go straight to posting its `unavailable` verdict (below): a review of your own is not independent.
    - When HEAD is still **FIXED_POINT**, the range is empty: there is nothing to cross-check, so skip this step. Any commit after **FIXED_POINT**, one that was there before you started included, needs the cross-check, even when you declined every comment.
 5. **Check the PR title and every commit subject on the branch (`git log {{FORK_POINT}}..HEAD`)** against commit's **Message style** summary rules. Fix a PR title that misses them with `gh pr edit {{PR}} --title "<title>"`, a Fixed item with source `PR title`. Commit subjects stay as committed, because the history is the loop's: the ones that miss form one decision item, source `commit subjects`, naming each by short SHA, with rewording at merge as an option.
 6. **Post the verdict** as one comment on PR #{{PR}}. It is your only answer to the feedback (do not reply to individual comments).
@@ -56,19 +56,28 @@ One comment, whatever the outcome: a review that finds nothing still needs to sa
 
 ```markdown
 {{REVIEW_MARKER}}
-Cross-check: <approved | not approved (<reason>) | unavailable (<reason>)>
+Cross-check: <verdict>
 Reviewed: {{FIXED_POINT}}..<end>
+Artifact: PR #{{PR}}
+<the report's other header lines>
 
 {{DISCLAIMER}}
 
 ## Branch review
 
-<at most two sentences: the first says whether this was a full or a partial review, and of what; then whether the branch delivers the intent, and the cross-check's verdict line, or that the range was empty>
+<at most two sentences: the first says whether this was a full or a partial review, and of what; then whether the branch delivers the intent, or, when no cross-check judged it, why>
 
 <findings groups>
 ```
 
-`Cross-check:` is `approved` when its report's verdict line says approved with no revision left unreviewed; `not approved (<reason>)` when it completed a round but not that (a decision pending, the budget spent, a last revision not re-reviewed); `unavailable (<reason>)` when it completed no round (a reviewer login or access issue, a reviewer sandbox that cannot start, or a round the script failed). For an empty range it is `approved`, since the approval it starts from stands, unless a fix in this review was blocked: then it is `not approved (a fix was blocked)`. A carried decision does not by itself make the review `not approved`.
+**When a cross-check ran**, copy its report's header lines unchanged and in their order, all but `Audit record:`, a path that means nothing on GitHub, and add `Reviewed:` after the first. That holds for an `unavailable` report too, with whichever lines it has.
+
+**When none ran**, write `Cross-check:`, `Reviewed:` and `Artifact:` yourself, and no other header line. `Cross-check:` is:
+
+- `not approved (a fix was blocked)` when step 3 sent you here.
+- `approved` when step 4 found the range empty, since the approval it starts from stands.
+
+No decision item in this comment changes the verdict.
 
 `Reviewed:` names the commits this verdict speaks for, and is there whatever the `Cross-check:` value. `<end>` is the full 40-character sha of the commit you report as `kept` (**Output**, below), so post the verdict only after your last fix. For an empty range that is **FIXED_POINT** again, as start and end.
 

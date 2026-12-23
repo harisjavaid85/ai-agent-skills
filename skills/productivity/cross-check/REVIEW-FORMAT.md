@@ -20,7 +20,7 @@ For a canonical file artifact, record its path and revision identifier in the re
 
 ## Review State
 
-The script writes `.review-state` from the values passed on `start` and updates it after every round. It is the record of who took part, and the source of the final report's `Requester:` and `Reviewer:` lines. Never edit it by hand.
+The script writes `.review-state` from the values passed on `start` and updates it after every round. It is the record of who took part, and the source of the final report's `Rounds:`, `Requester:` and `Reviewer:` lines. Never edit it by hand.
 
 ```text
 SESSION_ID=a8f1b309-4590-4c89-94a3-6892b5667e86
@@ -39,8 +39,9 @@ REVIEWER_MODEL_RESOLVED=gpt-6.3-astra
 - `REVIEWER_MODEL` and `REVIEWER_EFFORT` record the values passed on start. An empty model delegates selection to Codex.
 - `REVIEWER_MODEL_RESOLVED` is the model the Reviewer harness reported running. Empty means it reported none. Effort is never reported.
 
-In the report, give each participant as `<harness> / <model> / effort <effort>`:
+In the report:
 
+- Rounds: `REVIEW_COUNT`.
 - Requester: the `REQUESTER_*` values as recorded.
 - Reviewer model: `REVIEWER_MODEL_RESOLVED`, else `REVIEWER_MODEL`, else `harness default`.
 - Reviewer effort: `REVIEWER_EFFORT`.

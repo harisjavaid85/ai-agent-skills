@@ -145,9 +145,10 @@ upstream file:
   findings groups.
 - **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
   `base=`, `tracker=` and `spec=` arguments and on its skipping the push when the branch already matches
-  `origin/<branch>`, on `cross-check`'s verdict line (its loop hands a PR over only on an approved one),
-  on the runtime dependencies in `package.json`, on `setup-claude-code`'s `profiles.json` and hook
-  script (its phase sessions' policy), and on `scripts/collect-skills.sh`.
+  `origin/<branch>`, on `cross-check`'s report header (its reviewer copies it, and its loop hands a PR
+  over only on an approved verdict), on the runtime dependencies in `package.json`, on
+  `setup-claude-code`'s `profiles.json` and hook script (its phase sessions' policy), and on
+  `scripts/collect-skills.sh`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts` and `writing-findings`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
   unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.

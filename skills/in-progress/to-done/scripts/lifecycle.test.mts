@@ -143,11 +143,14 @@ const pr = (over: Partial<Pr> = {}): Pr => ({
 
 const RANGE = { start: "b0", end: "c1" };
 
-const verdict = (id: string, line: string, { mine = true, range = RANGE } = {}): Comment => ({
+const verdict = (id: string, line: string, { mine = true, range = RANGE, header = "" } = {}): Comment => ({
   id,
-  body: cfg.marker + "\nCross-check: " + line + "\nReviewed: " + range.start + ".." + range.end + "\n\nbody",
+  body: cfg.marker + "\nCross-check: " + line + "\nReviewed: " + range.start + ".." + range.end + header + "\n\nbody",
   viewerDidAuthor: mine,
 });
+
+/** The lines a verdict copies from the cross-check's report, below its range. */
+const REPORT_HEADER = "\nArtifact: PR #7\nRounds: 2\nRequester: claude / opus / effort high\nReviewer: codex / gpt / effort high\nVerification: npm test passed";
 
 const writes = (s: State) => s.calls.filter((c) => /^(editLabels|assign|ensureLabel|push)/.test(c));
 
@@ -484,6 +487,12 @@ test("handOver marks an approved, drained, published PR ready", () => {
   assert.deepEqual(s.prs[0]!.labels.sort(), [cfg.ready, cfg.specLabel].sort());
 });
 
+test("handOver marks a PR ready on a verdict that carries the cross-check's other header lines", () => {
+  const { lc, s, attempt } = reviewed({}, [verdict("v2", "approved", { header: REPORT_HEADER })]);
+  assert.equal(lc.handOver(7, attempt, "owner"), undefined);
+  assert.ok(s.prs[0]!.labels.includes(cfg.ready));
+});
+
 const stalledFor = (r: ReturnType<typeof reviewed>, pattern: RegExp) => {
   const out = r.lc.handOver(7, r.attempt, "owner")!;
   assert.match(out, /^PR #7 is missing .*, so it stays a stalled PR$/);
@@ -634,6 +643,7 @@ for (const [label, comments, expected] of [
   ["a partial review follows a full one that did not approve", [verdict("v1", "not approved (x)", range(FORK, A)), partial], NONE],
   ["a full review is unavailable", [full, verdict("v2", "unavailable (no login)", range(FORK, B))], { commit: A, verdict: "v1" }],
   ["a partial review is unavailable", [full, verdict("v2", "unavailable (no login)", range(A, B))], { commit: A, verdict: "v1" }],
+  ["a verdict carries the cross-check's other header lines, after one without them", [full, verdict("v2", "approved", { header: REPORT_HEADER, ...range(A, B) })], { commit: B, verdict: "v2" }],
   ["there is no verdict", [human("h1")], NONE],
   ["the verdict has no Reviewed line", [{ id: "v1", body: cfg.marker + "\nCross-check: approved\n\nbody", viewerDidAuthor: true }], NONE],
   ["the verdict's range is shortened", [verdict("v1", "approved", range(FORK.slice(0, 7), A.slice(0, 7)))], NONE],
