@@ -19,7 +19,7 @@ The PR arrives stalled and stays stalled unless your verdict reads `approved`, s
 
 With **APPROVED_VERDICT** `none`, this is a **full review**: of every commit after **FORK_POINT**.
 
-Otherwise it is a **partial review**. The branch is approved up to **FIXED_POINT**, and the range under review is the commits after it, your own fixes included. Only the cross-check is narrowed to that range: read the intent, the ticket notes, the PR comments, the PR title and the commit subjects for the whole branch, as in a full review. Of the earlier verdicts, read only **APPROVED_VERDICT**: the others are neither feedback nor a record of what was settled.
+Otherwise it is a **partial review**. The branch is approved up to **FIXED_POINT**, and the range under review is the commits after it, your own fixes included. Only the cross-check is narrowed to that range: read the intent, the ticket notes, the PR comments, the PR title and body and the commit subjects for the whole branch, as in a full review. Of the earlier verdicts, read only **APPROVED_VERDICT**: the others are neither feedback nor a record of what was settled.
 
 ## Procedure
 
@@ -35,8 +35,9 @@ Otherwise it is a **partial review**. The branch is approved up to **FIXED_POINT
 3. **Fix the accepted feedback the branch does not already satisfy**, as one fix (below), so the review that follows sees it. Skip this when there is none. When that fix is not kept (blocked, or its commit left changes behind), skip the cross-check: go straight to posting the verdict (below). The PR stays stalled whatever a cross-check would say, and the unfinished fix sits in the files it would read.
 4. **Review it**: call the Skill tool with "cross-check", reviewer harness `codex`, revisions permitted, judged against the intent, with **FIXED_POINT** as where the change under review starts. The independent reviewer has not read implement, so under the request's settled constraints state each amendment a comment makes to the intent, and link its source. Name the artifact `PR #{{PR}}`, in a partial review too, and there also tell it that everything up to **FIXED_POINT** is already approved. It owns the review rounds, the audit record, and the reconciliation. Each round it asks you to revise, make one fix (below). When it stops for a decision, go on. If it cannot complete a single round, go straight to posting its `unavailable` verdict (below): a review of your own is not independent.
    - When HEAD is still **FIXED_POINT**, the range is empty: there is nothing to cross-check, so skip this step. Any commit after **FIXED_POINT**, one that was there before you started included, needs the cross-check, even when you declined every comment.
-5. **Check the PR title and every commit subject on the branch (`git log {{FORK_POINT}}..HEAD`)** against commit's **Message style** summary rules. Fix a PR title that misses them with `gh pr edit {{PR}} --title "<title>"`, a Fixed item with source `PR title`. Commit subjects stay as committed, because the history is the loop's: the ones that miss form one decision item, source `commit subjects`, naming each by short SHA, with rewording at merge as an option.
-6. **Post the verdict** as one comment on PR #{{PR}}. It is your only answer to the feedback (do not reply to individual comments).
+5. **Check the PR body** (`gh pr view {{PR}} --json body -q .body`), written before this review, against the branch with your fixes and the intent. Correct each statement the branch no longer bears out, and remove each deviation from the spec that the intent settles; every other line stays as it is. Write the corrected body to a file outside the repository and set it with `gh pr edit {{PR}} --body-file <file>`: one Fixed item, source `PR body`, naming what was wrong.
+6. **Check the PR title and every commit subject on the branch (`git log {{FORK_POINT}}..HEAD`)** against commit's **Message style** summary rules. Fix a PR title that misses them with `gh pr edit {{PR}} --title "<title>"`, a Fixed item with source `PR title`. Commit subjects stay as committed, because the history is the loop's: the ones that miss form one decision item, source `commit subjects`, naming each by short SHA, with rewording at merge as an option.
+7. **Post the verdict** as one comment on PR #{{PR}}. It is your only answer to the feedback (do not reply to individual comments).
 
 Leave the PR's labels and assignee to the loop. The PR stays a draft.
 
@@ -81,7 +82,7 @@ No decision item in this comment changes the verdict.
 
 `Reviewed:` names the commits this verdict speaks for, and is there whatever the `Cross-check:` value. `<end>` is the full 40-character sha of the commit you report as `kept` (**Output**, below), so post the verdict only after your last fix. For an empty range that is **FIXED_POINT** again, as start and end.
 
-Call the Skill tool with "writing-findings", and merge into the groups every item this review produced: the cross-check report's items, every kept implement run's items, every human comment (fixed, declined with why, or left for a decision; the ones settled earlier too, because a later partial review reads only this verdict), the decision items carried from **APPROVED_VERDICT**, the tickets' carried items, and the title and subject checks. Decisions are the items worth a human's attention, so do not pad them to look thorough.
+Call the Skill tool with "writing-findings", and merge into the groups every item this review produced: the cross-check report's items, every kept implement run's items, every human comment (fixed, declined with why, or left for a decision; the ones settled earlier too, because a later partial review reads only this verdict), the decision items carried from **APPROVED_VERDICT**, the tickets' carried items, and the body, title and subject checks. Decisions are the items worth a human's attention, so do not pad them to look thorough.
 
 ## Output
 

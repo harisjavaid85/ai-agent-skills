@@ -92,6 +92,14 @@ test("pr-reviewer.md judges against the spec or the tickets as their comments am
   assert.match(text, /under the request's settled constraints state each amendment a comment makes to the intent, and link its source/);
 });
 
+test("pr-reviewer.md corrects the PR body after its last fix and before the verdict, and only where it is wrong", () => {
+  const text = read("pr-reviewer.md");
+  const at = (step: string) => text.search(new RegExp("^\\d\\. \\*\\*" + step, "m"));
+  assert.ok(at("Review it") < at("Check the PR body") && at("Check the PR body") < at("Post the verdict"));
+  assert.match(text, /remove each deviation from the spec that the intent settles; every other line stays as it is/);
+  assert.match(text, /gh pr edit \{\{PR\}\} --body-file/);
+});
+
 test("pr-composer.md leaves every push to the loop, and tells open-pr so", () => {
   const text = read("pr-composer.md");
   assert.match(text, /already published/);
