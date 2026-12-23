@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { classify, ContractError, RemoteError } from "./failures.mts";
+import { classify, ContractError, RemoteError, SessionError } from "./failures.mts";
 
 // Case 7: classify() verdicts, including the new session-limit systemic match.
 test("classify: session limit is systemic", () => {
@@ -27,7 +27,7 @@ test("classify: a ContractError is systemic whatever its text, also as a cause",
   });
   assert.equal(classify(wrapped), "systemic");
   assert.equal(classify(new Error("API Error: 401 x")), "systemic");
-  assert.equal(classify(new Error("API Error: 500 x")), "local");
+  assert.equal(classify(new Error("API Error: 500 x")), "transient");
 });
 
 /** The error a failed command throws: `command` in its text, `said` on its stderr. */
@@ -63,4 +63,43 @@ test("classify: a RemoteError is judged by its detail, which its message leaves 
   const e = new RemoteError("could not read agent/s on origin", "fatal: unable to access 'https://x/': The requested URL returned error: 503");
   assert.equal(classify(e), "transient");
   assert.doesNotMatch(e.message, /https/);
+});
+
+// The status and the start of the text Claude Code reports; all but the older limit and the refused request as 2.1.357 gave them.
+for (const [label, status, text, expected] of [
+  ["the 5-hour limit", 429, "You've hit your 5-hour limit · resets 3:15am", "transient"],
+  ["an overload", 529, "API Error: 529 Overloaded", "transient"],
+  ["a server error", 500, "API Error: 500", "transient"],
+  ["a bad token", 401, "Failed to authenticate. API Error: 401", "systemic"],
+  ["a revoked token", 403, "Failed to authenticate: OAuth token revoked. Log in again.", "systemic"],
+  ["no credit", 400, "Credit balance is too low", "systemic"],
+  ["a refused connection", null, "API Error: Connection refused (ECONNREFUSED)", "transient"],
+  ["an older usage limit", null, "You've hit your session limit · resets 6:40pm (UTC)", "systemic"],
+  ["a refused request", 400, "API Error: 400 messages: text content blocks must be non-empty", "local"],
+] as const) {
+  test("classify: a session that ended with " + label + " is " + expected, () => {
+    const e = new SessionError("claude-code exited with code 1", { status, text });
+    assert.equal(classify(e), expected);
+    assert.equal(e.message, text, "the reason is the provider's own");
+  });
+}
+
+test("classify: a session that ended without a provider's error is local, whatever its text says", () => {
+  for (const text of ["claude-code exited with code 1:\nunauthorized, API Error: 529", "Agent idle for 1200 seconds: consider increasing the idle timeout"]) {
+    const e = new SessionError(text);
+    assert.deepEqual([classify(e), e.message], ["local", text]);
+  }
+});
+
+test("classify: a service that fails or does not answer is transient, a number that is no status is not", () => {
+  for (const code of [500, 502, 503, 504, 520, 522, 529]) assert.equal(classify(new Error("gh: Something (HTTP " + code + ")")), "transient", String(code));
+  for (const said of [
+    "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com",
+    "fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443 after 2 ms: Could not connect to server",
+    "ssh: connect to host github.com port 22: Connection refused",
+    "Connection reset by peer",
+    "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+    "dial tcp: lookup api.github.com: no such host",
+  ]) assert.equal(classify(new Error(said)), "transient", said);
+  for (const said of ["lint ended with 512 errors", "HTTP 501", "HTTP 505"]) assert.equal(classify(new Error(said)), "local", said);
 });

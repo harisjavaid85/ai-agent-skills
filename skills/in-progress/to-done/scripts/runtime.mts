@@ -16,7 +16,7 @@ import {
   type SandboxProvider,
 } from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
-import { ContractError } from "./failures.mts";
+import { ContractError, type ProviderError } from "./failures.mts";
 import { gitIn, quote } from "./git.mts";
 import type { Probe, Role } from "./tools.mts";
 
@@ -508,10 +508,26 @@ export function checkInit(line: string, declared: Pick<Declared, "session" | "pe
   return `an agent invocation of the ${declared.session} session reported a ${String(event.type)} event before its init event, so its permission mode is unverified`;
 }
 
-export type Boundary = { agent: AgentProvider; provider: SandboxProvider; violation(): string | undefined };
+/** An agent invocation, and the provider's error when it ended with one. */
+type Invocation = { error?: ProviderError };
+
+/** What a stream line says of its invocation's end: only Claude Code's result event does. */
+function endOf(line: string): Invocation | undefined {
+  try {
+    const event = JSON.parse(line) as { type?: unknown; is_error?: unknown; api_error_status?: number | null; result?: string };
+    if (event.type !== "result") return undefined;
+    return event.is_error === true ? { error: { status: event.api_error_status ?? null, text: event.result ?? "" } } : {};
+  } catch {
+    return undefined;
+  }
+}
+
+/** last: the session's last agent invocation, undefined while its worktree is still being set up. */
+export type Boundary = { agent: AgentProvider; provider: SandboxProvider; violation(): string | undefined; last(): Invocation | undefined };
 
 export function boundary(agent: AgentProvider, provider: SandboxProvider, declared: Declared): Boundary {
   let violation: string | undefined;
+  let last: Invocation | undefined;
   const invocations = new Set<string>();
   const noInit = `an agent invocation of the ${declared.session} session reported no init event, so its permission mode is unverified`;
 
@@ -543,7 +559,9 @@ export function boundary(agent: AgentProvider, provider: SandboxProvider, declar
         }
         if (before) throw violate(before);
         let init = false;
+        last = {};
         const onLine = (line: string): void => {
+          last = endOf(line) ?? last;
           if (!init && !violation) {
             const r = checkInit(line, declared);
             if (r === "init-ok") init = true;
@@ -568,9 +586,11 @@ export function boundary(agent: AgentProvider, provider: SandboxProvider, declar
   const p = provider as SandboxProvider & { create(o: { worktreePath: string; env: Record<string, string> }): Promise<BindMountSandboxHandle> };
   const wrappedProvider = {
     ...p,
-    create: async (options: { worktreePath: string; env: Record<string, string> }) =>
-      wrap(await p.create({ ...options, env: declared.env }), options.worktreePath),
+    create: async (options: { worktreePath: string; env: Record<string, string> }) => {
+      last = undefined;
+      return wrap(await p.create({ ...options, env: declared.env }), options.worktreePath);
+    },
   } as unknown as SandboxProvider;
 
-  return { agent: wrappedAgent, provider: wrappedProvider, violation: () => violation };
+  return { agent: wrappedAgent, provider: wrappedProvider, violation: () => violation, last: () => last };
 }

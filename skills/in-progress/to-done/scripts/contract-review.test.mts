@@ -13,6 +13,7 @@ import {
   heldDriver,
   labelsOf,
   outcome,
+  OVERLOADED,
   posted,
   put,
   reap,
@@ -20,6 +21,7 @@ import {
   script,
   statusOf,
   VERDICT,
+  waits,
 } from "./contract-fixture.mts";
 
 /** A drained queue on a published agent/demo, an open stalled PR #7, and a reviewer script. */
@@ -294,12 +296,12 @@ for (const [label, body, missing] of [
 }
 
 test("a fault that lasts is waited out 30, 60 and 120 seconds, and then ends the review", () => {
-  const f = reviewFixture('hooks; init; transcript; result "API Error: 529 overloaded"; exit 1');
+  const f = reviewFixture("hooks; init; transcript; " + OVERLOADED);
   const r = driver(f, "review");
-  assert.equal(r.status, 2, r.stderr);
-  assert.deepEqual(readFileSync(path.join(f.stub, "retry-waits"), "utf8").trim().split("\n"), ["30000", "60000", "120000"]);
+  assert.equal(r.status, 1, r.stderr);
+  assert.deepEqual(waits(f), [30, 60, 120]);
   assert.equal(reviewers(f), 4);
-  assert.match(statusOf(r).outcome.reason, /529 overloaded/);
+  assert.equal(statusOf(r).outcome.reason, "Incomplete: API Error: 529 overloaded");
 });
 
 test("a branch that moves during a finished review: nothing lands, its fixes are saved, and the PR stays stalled, saying so", () => {

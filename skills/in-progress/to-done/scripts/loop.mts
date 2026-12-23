@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { commitOf, explain, git, message, quote, sh, word } from "./git.mts";
-import { causes, classify, ContractError, IncompleteError, Refusal, RemoteError } from "./failures.mts";
+import { causes, classify, ContractError, IncompleteError, isServiceFault, Refusal, RemoteError, SessionError } from "./failures.mts";
 import { branchExists, commitOnto, isAncestor, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf, worktreeFor } from "./branches.mts";
 import { clearReview, clearTicket, dropReviewCopies, holder, INTERRUPTED, publishStuckBranches, saveBailOut, stuckTickets, type BranchSession, type SaveCtx, type StuckBranch } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
@@ -82,6 +82,8 @@ const refuse = (e: unknown): never => {
   if (e instanceof Refusal) return fail(`Refusing to start: ${e.message}`);
   throw e;
 };
+/** Lifecycle invariant 6: whether a failure ends the run early, whichever phase it is. */
+const endsEarly = (e: unknown): boolean => e instanceof IncompleteError || isServiceFault(e);
 /**
  * The one way a failure becomes the run's reason, said once per failure: a
  * reason recorded after it (finalizing a partial run) is not overwritten when
@@ -93,13 +95,13 @@ const report = (e: unknown): void => {
     if (reported.has(e)) return;
     reported.add(e);
   }
-  STATUS.say(e instanceof IncompleteError ? `Incomplete: ${e.message}` : message(e), undefined, { reason: true });
+  STATUS.say(endsEarly(e) ? `Incomplete: ${message(e)}` : message(e), undefined, { reason: true });
 };
 // The one failure boundary: whatever throws, at module scope or in main(),
-// exits here with its reason recorded. An incomplete run exits 1, any other 2.
+// exits here with its reason recorded. A run that ends early exits 1, any other 2.
 process.on("uncaughtException", (e) => {
   report(e);
-  if (e instanceof IncompleteError) process.exit(1);
+  if (endsEarly(e)) process.exit(1);
   if (e instanceof Error && e.stack) console.error(e.stack);
   process.exit(2);
 });
@@ -203,7 +205,7 @@ const LIMITS = {
   consecutiveFailures: 4, // circuit breaker; any closed ticket resets it
   transientRetries: 3, // waits for a fault to pass, before it stops the run
   retryBaseMs: 30_000, // doubles each attempt
-  implementerIdleSeconds: 1200,
+  idleSeconds: 1200, // a session's, before it is stopped
 };
 
 // Substituted into every prompt, so the rule and the signal have one home.
@@ -432,7 +434,8 @@ type SessionOptions = Omit<RunOptions<AgentProvider>, "sandbox" | "logging">;
 /**
  * The only caller of sandcastle's run(): wraps the agent and the provider with
  * the session boundary, and throws a recorded violation as ContractError once
- * run() settles, whatever it did.
+ * run() settles, whatever it did. Any other failure is a SessionError once an
+ * agent has run; before that no agent wrote any of it, and it is thrown as it is.
  */
 async function runSession<T>(session: string, opts: SessionOptions & { output: OutputObjectDefinition<T> }): Promise<RunResult & { output: T }>;
 async function runSession(session: string, opts: SessionOptions): Promise<RunResult>;
@@ -452,7 +455,8 @@ async function runSession(session: string, opts: SessionOptions): Promise<RunRes
   } catch (e) {
     const violation = b.violation();
     if (violation) throw new ContractError(violation, { cause: e });
-    throw e;
+    const last = b.last();
+    throw last ? new SessionError(message(e), last.error, { cause: e }) : e;
   }
   const violation = b.violation();
   if (violation) throw new ContractError(violation);
@@ -471,6 +475,7 @@ const phaseOpts = ({ branch, deps }: { branch: string; deps: boolean }) => {
       type: "branch" as const,
       branch,
     },
+    idleTimeoutSeconds: LIMITS.idleSeconds,
     copyToWorktree: deps && existsSync(path.resolve("node_modules")) ? ["node_modules"] : [],
     hooks: {
       sandbox: {
@@ -522,35 +527,21 @@ async function withRetry<T>(label: string, fn: () => Promise<T> | T): Promise<T>
 
 const PHASE_TAIL_LINES = 25;
 
-// Narrow by design: the agent's own prose says "rate limit" often enough that
-// matching the whole log would retry a phase that was never going to succeed.
-const PROVIDER_FAILURE =
-  /^.*\b(?:API Error|Failed to authenticate|Invalid API key|OAuth|credit balance)\b.*$/gim;
-
-/**
- * Sandcastle's AgentError carries the exit line, not the reason (a revoked token
- * arrives as "exited with code 1" with the 401 left in the log). Tails the log
- * and folds provider errors into the error text where classify() can see them.
- */
+/** Records the phase, and shows the end of its log when it fails. */
 async function runPhase<T>(name: string, fn: () => Promise<T>): Promise<T> {
   STATUS.update((s) => {
     s.phase = name;
   });
-  const file = path.join(LOG_DIR, `${name}.log`);
-  const logged = (): string => (existsSync(file) ? readFileSync(file, "utf8") : "");
-  const earlier = logged().length; // sandcastle appends each try's to the last
   try {
     return await fn();
   } catch (e) {
-    const log = logged().slice(earlier);
-    if (!log) throw e;
-    const tail = log.split("\n").filter(Boolean).slice(-PHASE_TAIL_LINES);
-    console.error(`   ${name} failed. Last ${tail.length} line(s) of ${name}.log:`);
-    for (const line of tail) console.error(`   | ${line}`);
-
-    const provider = [...new Set((log.match(PROVIDER_FAILURE) ?? []).map((l) => l.trim()))];
-    if (provider.length === 0) throw e;
-    throw new Error([message(e), ...provider].join("\n"), { cause: e });
+    const file = path.join(LOG_DIR, `${name}.log`);
+    if (existsSync(file)) {
+      const tail = readFileSync(file, "utf8").split("\n").filter(Boolean).slice(-PHASE_TAIL_LINES);
+      console.error(`   ${name} failed. Last ${tail.length} line(s) of ${name}.log:`);
+      for (const line of tail) console.error(`   | ${line}`);
+    }
+    throw e;
   }
 }
 
@@ -1308,7 +1299,6 @@ async function runImplementer(ticket: number, branch: string) {
         DISCIPLINE,
         DISCLAIMER,
       },
-      idleTimeoutSeconds: LIMITS.implementerIdleSeconds,
       completionSignal: COMPLETION_SIGNAL,
       output: Output.object({
         tag: "outcome",
@@ -1450,8 +1440,8 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
       if (checked) kept = checked;
       else unfinished = "it reported no valid outcome";
     } catch (e) {
-      const noOutcome = causes(e).some((c) => c instanceof StructuredOutputError) && classify(e) !== "systemic";
-      if (!noOutcome) throw e;
+      // The review's own result only when no fault kept it from giving one.
+      if (classify(e) !== "local" || !causes(e).some((c) => c instanceof StructuredOutputError)) throw e;
       unfinished = "it reported no valid outcome";
     }
     await bringLevel();
@@ -1581,7 +1571,7 @@ async function publishStuck(): Promise<StuckBranch[]> {
 // The loop
 // ---------------------------------------------------------------------------
 
-/** How a try at a ticket ended. `faulted`: a service's fault stopped its session, which says nothing of the ticket. */
+/** How a try at a ticket ended. `faulted`: what stopped its session, a service's fault or a broken contract, says nothing of the ticket. */
 type Tried = { end: "landed"; output: z.infer<typeof outcomeSchema> } | { end: "failed"; why: string; handedBack: boolean } | { end: "faulted"; fault: unknown };
 
 /**
@@ -1822,9 +1812,7 @@ async function auto(): Promise<void> {
       const tried = await tryTicket(ticket, attempt, LIMITS.ticketTries);
       if (tried.end === "faulted") {
         // Then the queue decides again: the ticket may be handed back, closed or blocked by now.
-        await waitOut(`implementer-${ticket.number}`, tried.fault, ++faults).catch((e: unknown) => {
-          throw e instanceof IncompleteError ? e : new IncompleteError(message(e));
-        });
+        await waitOut(`implementer-${ticket.number}`, tried.fault, ++faults);
         continue;
       }
       faults = 0;
@@ -1841,7 +1829,7 @@ async function auto(): Promise<void> {
       noteTickets(frontier);
       if (consecutiveFailures >= LIMITS.consecutiveFailures) {
         throw new IncompleteError(
-          `${consecutiveFailures} tickets in a row failed to close: ` +
+          `${consecutiveFailures} attempts in a row failed to close: ` +
             `the environment is likely broken, not the tickets`,
         );
       }
@@ -2230,10 +2218,9 @@ async function implement(ticket: number): Promise<boolean> {
     await bringLevel();
     const tried = await tryTicket(named, 1, 1);
     if (tried.end === "faulted") {
-      // The fault itself, not what ends a run early: this phase exits 2 for it.
-      await waitOut(`implementer-${ticket}`, tried.fault, ++faults).catch(() => {
-        throw tried.fault;
-      });
+      // A broken contract is this phase's own failure, not what ends a run early.
+      if (!isServiceFault(tried.fault)) throw tried.fault;
+      await waitOut(`implementer-${ticket}`, tried.fault, ++faults);
       continue;
     }
     if (tried.end === "failed") {

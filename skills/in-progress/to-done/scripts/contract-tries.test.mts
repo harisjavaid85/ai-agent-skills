@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   allowPushes,
@@ -20,23 +20,17 @@ import {
   LANDS,
   localQueue,
   noted,
+  NTH,
   onOrigin,
   OPENS_PR,
+  OVERLOADED,
   refusePushes,
   script,
   statusOf,
+  waits,
   withWork,
 } from "./contract-fixture.mts";
 
-/** Ends a session as Claude Code does at an overload. */
-const OVERLOADED = 'result "API Error: 529 overloaded"; exit 1';
-/** LANDS, counting the sessions in $k; before anything else, each session runs what `tries` holds for it. */
-const NTH = (tries: Record<number, string>): string =>
-  'k=$(cat "$STUB_DIR/tries" 2>/dev/null || echo 0); k=$((k+1)); echo $k > "$STUB_DIR/tries"; ' +
-  'git status --porcelain > "$STUB_DIR/dirt.$k"; git log -1 --format=%s > "$STUB_DIR/tip.$k"\ncase $k in\n' +
-  Object.entries(tries).map(([k, body]) => k + ") hooks; init; transcript; " + body + " ;;\n").join("") +
-  "esac\n" + LANDS;
-const waits = (f: { stub: string }): number[] => (existsSync(path.join(f.stub, "retry-waits")) ? noted(f, "retry-waits").split("\n").map((ms) => Number(ms) / 1000) : []);
 const wips = (f: { target: string }): string => G(f.target, "branch", "--list", "agent/demo.wip-*");
 
 for (const [label, left] of [
@@ -104,14 +98,14 @@ test("a try that crashes after an overload costs its ticket one try, and the oth
   assert.deepEqual(statusOf(r).attention, ["ticket 1 failed 3 times; leaving it in the queue for a human"]);
 });
 
-for (const [command, exit] of [["auto", 1], ["implement", 2]] as const) {
+for (const command of ["auto", "implement"]) {
   test(command + ": a fault that lasts through three waits stops the run, and no ticket is blamed", () => {
     const f = github({ number: 1 }, { number: 2 });
     script(f, "implementer", "hooks; init; transcript; echo half > half.txt; " + OVERLOADED);
     const r = driver(f, ...(command === "auto" ? ["auto"] : ["implement", "1"]));
     const s = statusOf(r);
-    assert.deepEqual([r.status, waits(f), implementers(f)], [exit, [30, 60, 120], 4], r.stderr);
-    assert.match(s.outcome.reason, /529 overloaded/);
+    assert.deepEqual([r.status, waits(f), implementers(f)], [1, [30, 60, 120], 4], r.stderr);
+    assert.equal(s.outcome.reason, "Incomplete: API Error: 529 overloaded");
     assert.deepEqual([s.outcome.result, s.attention, s.tickets.closed, s.tickets.remaining], ["stopped", [], [], [1, 2]]);
     assert.equal(G(f.target, "show", "agent/demo.wip-1-4:half.txt"), "half");
   });
@@ -128,8 +122,8 @@ test("a ticket that landed before its push failed is published and closed by the
   const f = github({ number: 1 });
   refusePushes(f, "HTTP 503: Service Unavailable");
   let r = driver(f, "auto");
-  assert.notEqual(r.status, 0, r.stderr);
-  assert.match(statusOf(r).outcome.reason, /503/);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(statusOf(r).outcome.reason, /^Incomplete: [^]*503/);
   assert.deepEqual([issue(f, 1).state, wips(f), G(f.target, "log", "-1", "--format=%s", "agent/demo.1")], ["open", "", "work 1"], "nothing of a landed try is saved as failed");
   allowPushes(f);
   r = driver(f, "auto");

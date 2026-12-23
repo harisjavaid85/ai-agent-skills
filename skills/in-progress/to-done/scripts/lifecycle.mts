@@ -26,6 +26,15 @@
 //    Anything else is reported, and the run goes on. So a branch only one side
 //    has moved is brought level (level), one both sides moved stops the run,
 //    and so does one whose squash-merged work a new PR would hold again.
+//    A fault of a service the run uses is never a ticket's failure, and like
+//    anything else it stops the run only when the run cannot go on. So a launch
+//    that cannot read what it needs does not start. After the launch, a step it
+//    needs waits out a fault that may pass and then starts again from its
+//    facts; one that lasts, or that waiting cannot cure (a bad token, no
+//    credit), stops the run there. In any other step a fault that may pass is
+//    reported and the run goes on; one that waiting cannot cure stops the run
+//    there, or at the latest at the next step it needs, which meets it too. A
+//    stop gives the service's own reason.
 // 7. The loop owns every PR label and the assignee.
 // 8. Every read of the PR shows the loop's own writes to it (the pushed tip,
 //    labels, assignee), and the read after the composer shows the PR it opened:

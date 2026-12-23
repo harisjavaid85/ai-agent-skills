@@ -302,13 +302,13 @@ test("local, implement: a handed-back ticket is recorded", () => {
   recorded(f);
 });
 
-for (const [command, status] of [[["auto"], 1], [["implement", "1"], 2]] as const) {
+for (const command of [["auto"], ["implement", "1"]]) {
   test("local, " + command[0] + " stopped by a systemic fault after the hand-back: it is recorded", () => {
     const f = localQueue();
     script(f, "implementer", ASKS('result "API Error: 401 unauthorized"; exit 1'));
     const r = driver(f, ...command);
-    assert.equal(r.status, status, r.stderr);
-    assert.match(statusOf(r).outcome.reason, /401 unauthorized/);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(statusOf(r).outcome.reason, /^Incomplete: implementer-1 hit a systemic fault: [^]*401 unauthorized/);
     recorded(f);
   });
 }

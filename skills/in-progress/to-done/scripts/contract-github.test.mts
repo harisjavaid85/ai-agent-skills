@@ -69,7 +69,7 @@ test("four attempts in a row that fail, whichever tickets they were for, stop th
   const r = driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   assert.deepEqual(dispatches(r), ["1", "1", "1", "2"]);
-  assert.match(statusOf(r).outcome.reason, /^Incomplete: 4 tickets in a row failed to close: the environment is likely broken, not the tickets$/);
+  assert.match(statusOf(r).outcome.reason, /^Incomplete: 4 attempts in a row failed to close: the environment is likely broken, not the tickets$/);
 });
 
 test("GitHub: a push refused mid-run ends it as a crash that still files the partial PR; the relaunch publishes and closes, building nothing again", () => {

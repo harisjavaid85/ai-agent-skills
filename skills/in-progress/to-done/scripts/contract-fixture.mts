@@ -41,6 +41,8 @@ export function stubs(dir: string): string {
 }
 /** What a script of a role, or a stub, wrote to $STUB_DIR/<name>, trimmed. */
 export const noted = (f: { stub: string }, name: string): string => readFileSync(path.join(f.stub, name), "utf8").trim();
+/** The waits between retries the runs asked for, in seconds. */
+export const waits = (f: { stub: string }): number[] => (existsSync(path.join(f.stub, "retry-waits")) ? noted(f, "retry-waits").split("\n").map((ms) => Number(ms) / 1000) : []);
 export const calls = (stub: string): string[] =>
   existsSync(path.join(stub, "calls")) ? readFileSync(path.join(stub, "calls"), "utf8").trim().split("\n") : [];
 
@@ -141,6 +143,15 @@ export const composed = (f: { stub: string }, reason: RegExp): void => {
   assert.match(prompt, /`partial`/);
   assert.match(prompt, reason);
 };
+
+/** Ends a session as Claude Code does at an overload. */
+export const OVERLOADED = 'result "API Error: 529 overloaded"; exit 1';
+/** LANDS, counting the sessions in $k; before anything else, each session runs what `tries` holds for it. */
+export const NTH = (tries: Record<number, string>): string =>
+  'k=$(cat "$STUB_DIR/tries" 2>/dev/null || echo 0); k=$((k+1)); echo $k > "$STUB_DIR/tries"; ' +
+  'git status --porcelain > "$STUB_DIR/dirt.$k"; git log -1 --format=%s > "$STUB_DIR/tip.$k"\ncase $k in\n' +
+  Object.entries(tries).map(([k, body]) => k + ") hooks; init; transcript; " + body + " ;;\n").join("") +
+  "esac\n" + LANDS;
 
 /** Puts one commit of a person's on agent/demo and publishes it, so the branch has work a PR can hold. */
 export const withWork = (f: ReturnType<typeof driverFixture>): string => {
