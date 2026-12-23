@@ -67,10 +67,10 @@ export class RunStatus {
     this.#write();
   }
 
-  /** A milestone: prints the line, then applies the change. A reason line is what the outcome reports, unless a later one replaces it. */
+  /** A milestone: prints the line, then applies the change. A reason line, without its indent, is what the outcome reports, unless a later one replaces it. */
   say(line: string, change?: (s: Status) => void, opts: { reason?: boolean } = {}): void {
     console.error(line);
-    if (opts.reason) this.#reason = line;
+    if (opts.reason) this.#reason = line.trimStart();
     this.update(change ?? (() => {}));
   }
 

@@ -32,8 +32,13 @@
 //    branch: on GitHub the loop closes a ticket only after the push. A
 //    hand-back is recorded there before the attempt's code is put aside
 //    (save.mts), and what an earlier run left before the queue is read.
+// 10. A saved copy lives as long as the work it holds is open, and the loop
+//    deletes only copies it saved (save.mts): a ticket's once the ticket is
+//    closed and the shared branch is published, the remote one first and only
+//    while it is one of the local ones; a review's when the PR is handed over.
 
 import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
+import { PUSH_URL, remoteTip, type RemoteBranch } from "./branches.mts";
 import { git, quote, sh } from "./git.mts";
 
 export type Pr = { number: number; baseRefName: string; headRefOid: string; labels: string[]; assignees: string[] };
@@ -45,7 +50,6 @@ export type Comment = { id: string; body: string; viewerDidAuthor: boolean };
  * finish, when it did not.
  */
 export type Attempt = { before: Set<string>; range: { start: string; end: string }; unfinished?: string };
-export type RemoteBranch = { state: "absent" } | { state: "unreadable" } | { state: "present"; tip: string };
 
 export interface Host {
   /** Open PRs whose head is the branch in the loop's repository. */
@@ -81,8 +85,6 @@ export class PrMismatch extends Error {}
 
 const missingLine = (number: number, parts: string[]) => "PR #" + number + " is missing " + parts.join(" and ");
 const stays = (number: number, parts: string[]) => missingLine(number, parts) + ", so it stays a stalled PR";
-// Shell text, not the URL: a push URL can carry a credential, and commands end up in logs.
-const PUSH_URL = '"$(git remote get-url --push origin)"';
 const labelPart = (name: string) => "the `" + name + "` label";
 export const SETTLE_MS = 30_000;
 export const SETTLE_STEP_MS = 2_000;
@@ -468,19 +470,14 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
       }
     },
     remoteBranch() {
-      const url = PUSH_URL;
-      // ls-remote exits 2 only when the ref is absent; any other failure is unknown.
-      const out = sh("git ls-remote --exit-code " + url + " " + branchRef + " 2>/dev/null; echo \"exit=$?\"");
-      const exit = out.match(/exit=(\d+)$/)?.[1];
-      if (exit === "2") return { state: "absent" };
-      const tip = out.match(/^([0-9a-f]{40,64})\s/)?.[1];
-      if (exit !== "0" || !tip) return { state: "unreadable" };
+      const remote = remoteTip(cfg.branch);
+      if (remote.state !== "present") return remote;
       try {
-        git("fetch --quiet --no-tags " + url + " " + branchRef);
+        git("fetch --quiet --no-tags " + PUSH_URL + " " + branchRef);
       } catch {
         return { state: "unreadable" };
       }
-      return { state: "present", tip };
+      return remote;
     },
     baseTip: () => git("rev-parse " + quote("refs/remotes/origin/" + cfg.base)),
     isAncestor(a, b) {

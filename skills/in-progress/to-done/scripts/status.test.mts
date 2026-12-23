@@ -44,6 +44,16 @@ test("every change is on disk at once, and a milestone line changes it in the sa
   assert.equal(read(dir).current, null);
 });
 
+test("the outcome's reason has no leading spaces; the console line keeps its indent", (t) => {
+  const { dir, status } = run();
+  status.attach(dir, { slug: "demo", command: "auto" });
+  const printed = t.mock.method(console, "error", () => {});
+  status.say("   PR #7 is missing a verdict:\n   - none posted", undefined, { reason: true });
+  status.end(1);
+  assert.equal(read(dir).outcome?.reason, "PR #7 is missing a verdict:\n   - none posted");
+  assert.deepEqual(printed.mock.calls.map((c) => c.arguments), [["   PR #7 is missing a verdict:\n   - none posted"]]);
+});
+
 test("the outcome: refused before any phase, stopped after one, finished on exit 0; written once", () => {
   for (const [phase, code, result] of [
     ["startup", 2, "refused"],

@@ -783,7 +783,11 @@ if (process.env.CONTRACT_CASE) {
       script(f, "reviewer", "hooks; init; transcript; " + VERDICT + "; " + outcome("$(git rev-parse HEAD)"));
       const r = driver(f, "review");
       assert.match(r.stderr, /kept the review's unfinished work as agent\/demo\.review-1/);
-      assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.review-1"), "fix1");
+      assert.match(r.stderr, /Handed PR #7 to @me\./);
+      const saved = r.stderr.match(/deleted agent\/demo\.review-1 \(was ([0-9a-f]{40})\)/)?.[1];
+      assert.ok(saved, "the hand-over deletes the copy and names its sha: " + r.stderr);
+      assert.equal(G(f.target, "log", "-1", "--format=%s", saved), "fix1");
+      assert.equal(G(f.target, "branch", "--list", "agent/demo.review*"), "");
       assert.equal(G(f.root + "/origin.git", "rev-parse", "agent/demo"), f.start);
       assert.match(readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8"), /leaves the comment open/);
     });
@@ -891,6 +895,44 @@ done_ '<outcome>{"result":"closed","reason":""}</outcome>'
     assert.match(r.stderr, /skipping ticket 1: this run closed it, but GitHub still lists it as open/);
   });
 
+  // --- saved copies --------------------------------------------------------------
+
+  const saved = (dir: string): string[] => G(dir, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/agent/demo.wip-*").split("\n").filter(Boolean);
+
+  test("a stuck ticket's copies stay while it is open, and are deleted on both sides once a relaunch closes it", () => {
+    const f = driverFixture({ issues: [{ number: 3 }] });
+    script(f, "implementer", LANDS.replace("done_", "echo left > left.txt; done_"));
+    script(f, "composer", OPENS_PR);
+    script(f, "reviewer", APPROVES);
+    const origin = f.root + "/origin.git";
+    let r = driver(f, "auto");
+    assert.equal(r.status, 1, r.stderr);
+    assert.deepEqual(saved(f.target), [1, 2, 3].map((k) => "agent/demo.wip-3-" + k));
+    assert.equal(G(origin, "rev-parse", "agent/demo.wip-3"), G(f.target, "rev-parse", "agent/demo.wip-3-3"));
+    assert.deepEqual(statusOf(r).tickets.stuck, [{ ticket: 3, branch: "agent/demo.wip-3" }]);
+
+    script(f, "implementer", 'if [ -f "$STUB_DIR/again" ]; then ' + LANDS + '\nelse touch "$STUB_DIR/again"; ' + LANDS.replace("done_", "echo left > left.txt; done_") + "\nfi");
+    r = driver(f, "auto");
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual([saved(f.target), saved(origin)], [[], []], r.stderr);
+    for (const name of ["wip-3 on origin", "wip-3-1", "wip-3-2", "wip-3-3", "wip-3-4"]) {
+      assert.match(r.stderr, new RegExp("deleted agent/demo\\." + name + " \\(was [0-9a-f]{40}\\)"));
+    }
+    assert.deepEqual(statusOf(r).tickets.stuck, []);
+  });
+
+  test("a local ticket closed only on an unpublished agent/demo keeps its copies", () => {
+    const f = localQueue();
+    G(f.target, "branch", "agent/demo.wip-1-1", "agent/demo");
+    script(f, "implementer", CLOSES);
+    writeFileSync(path.join(f.root, "origin.git/hooks/update"), '#!/bin/sh\n[ "$1" = refs/heads/agent/demo ] || exit 0\necho 401 unauthorized >&2\nexit 1\n', { mode: 0o755 });
+    const r = driver(f, "auto");
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /push hit a systemic fault/);
+    assert.match(G(f.target, "show", "agent/demo:" + TICKET_1), /^Status: closed$/m);
+    assert.deepEqual(saved(f.target), ["agent/demo.wip-1-1"], r.stderr);
+  });
+
   // --- a hand-back on the local tracker ------------------------------------------
 
   /** Asks a question on ticket 1, leaving half-done code beside it; then ends as told. */
@@ -935,6 +977,13 @@ sed -i 's/^Status: .*/Status: waiting/' "$f"; printf '\n## Comments\n\nWhich dat
 
     r = driver(f, "auto", "--force");
     assert.deepEqual([r.status, dispatched(r)], [1, []], r.stderr);
+    assert.doesNotMatch(r.stderr, /disagree/, "the loop's own changes to the tickets are no local edit");
+
+    const copy = readFileSync(path.join(f.target, TICKET_1), "utf8");
+    put(f.target, TICKET_1, copy + "\nUse ISO dates.\n");
+    r = driver(f, "plan");
+    assert.match(r.stderr, /Warning: your working tree and agent\/demo disagree on 01-a\.md\. /);
+    put(f.target, TICKET_1, copy);
 
     const wt = path.join(f.root, "answer");
     G(f.target, "worktree", "add", "-q", wt, "agent/demo");

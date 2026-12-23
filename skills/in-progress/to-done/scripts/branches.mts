@@ -133,6 +133,35 @@ export function commitOnto(branch: string, commitMessage: string, stage: (staged
   }
 }
 
+// Shell text, not the URL: a push URL can carry a credential, and commands end up in logs.
+export const PUSH_URL = '"$(git remote get-url --push origin)"';
+export type RemoteBranch = { state: "absent" } | { state: "unreadable" } | { state: "present"; tip: string };
+
+/** A branch as origin's push URL has it. ls-remote exits 2 only when the ref is absent; any other failure is unreadable. */
+export function remoteTip(branch: string): RemoteBranch {
+  const out = sh(`git ls-remote --exit-code ${PUSH_URL} ${quote(`refs/heads/${branch}`)} 2>/dev/null; echo "exit=$?"`);
+  const exit = out.match(/exit=(\d+)$/)?.[1];
+  if (exit === "2") return { state: "absent" };
+  const tip = out.match(/^([0-9a-f]{40,64})\s/)?.[1];
+  return exit === "0" && tip ? { state: "present", tip } : { state: "unreadable" };
+}
+
+/** The tickets that have a published recovery branch at origin's push URL, in order. A failed read is logged and reads as none. */
+export function remoteWips(shared: string): number[] {
+  const prefix = `refs/heads/${shared}.wip-`;
+  try {
+    return git(`ls-remote ${PUSH_URL} ${quote(`${prefix}*`)}`)
+      .split("\n")
+      .map((line) => line.split("\t")[1] ?? "")
+      .filter((ref) => ref.startsWith(prefix) && /^\d+$/.test(ref.slice(prefix.length)))
+      .map((ref) => Number(ref.slice(prefix.length)))
+      .sort((a, b) => a - b);
+  } catch (e) {
+    console.error(`   could not list ${shared}.wip-* on origin: ${message(e)}`);
+    return [];
+  }
+}
+
 /** Local branches matching a glob, by short name. */
 export function localBranches(glob: string): string[] {
   try {

@@ -1,5 +1,5 @@
 import { git, message, quote, sh, shInput } from "./git.mts";
-import { branchExists, commitOnto, removeWorktreeFor, reviewSlot, reviewSlots, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
+import { branchExists, commitOnto, remoteTip, remoteWips, removeWorktreeFor, reviewSlot, reviewSlots, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
 import { IncompleteError } from "./failures.mts";
 import { ticketNn, ticketNumber, ticketStatus } from "./ticket-file.mts";
 
@@ -8,7 +8,8 @@ import { ticketNn, ticketNumber, ticketStatus } from "./ticket-file.mts";
 // review's branch or worktree, and it saves first: a work-carrying attempt
 // parks in its own local slot (never overwritten), `<shared>.wip-<N>-<k>` for
 // a ticket and `<shared>.review-<k>` for a review; at finalize each open
-// ticket's highest slot is published once to the unnumbered `<shared>.wip-<N>`.
+// ticket's highest slot is published once to the unnumbered `<shared>.wip-<N>`,
+// and each closed ticket's copies are deleted (lifecycle invariant 10).
 // A local ticket the attempt handed back is recorded on the shared branch first.
 // Callers pass the run context, so the subsystem runs against any repo a test
 // points it at.
@@ -220,39 +221,108 @@ export type StuckBranch = {
   remote: string;
 };
 
-/** Each open ticket's highest slot; the loop never merges or deletes a slot. */
+/** Every ticket with local slots, in order, each ticket's slots lowest first. */
+function savedAttempts(shared: string): { ticket: number; slots: string[] }[] {
+  const byTicket = new Map<number, string[]>();
+  for (const { branch, ticket } of wipSlots(shared).sort((a, b) => a.ticket - b.ticket || a.k - b.k)) {
+    byTicket.set(ticket, [...(byTicket.get(ticket) ?? []), branch]);
+  }
+  return [...byTicket].map(([ticket, slots]) => ({ ticket, slots }));
+}
+
+/** Each open ticket's highest slot; the loop never merges a slot. */
 export function stuckTickets(
   shared: string,
   isClosed: (ticket: number) => boolean,
 ): StuckBranch[] {
-  const byTicket = new Map<number, { k: number; slot: string }[]>();
-  for (const { branch, ticket, k } of wipSlots(shared)) {
-    if (!byTicket.has(ticket)) byTicket.set(ticket, []);
-    byTicket.get(ticket)!.push({ k, slot: branch });
-  }
+  return savedAttempts(shared)
+    .filter(({ ticket }) => !isClosed(ticket))
+    .map(({ ticket, slots }) => ({ ticket, slot: slots.at(-1)!, remote: wipBranch(shared, ticket) }));
+}
 
-  const stuck: StuckBranch[] = [];
-  for (const [ticket, slots] of [...byTicket].sort((a, b) => a[0] - b[0])) {
-    if (isClosed(ticket)) continue;
-    const highest = [...slots].sort((a, b) => a.k - b.k).at(-1)!.slot;
-    stuck.push({ ticket, slot: highest, remote: wipBranch(shared, ticket) });
+/** The sha a slot was saved at: its reflog's oldest entry, or its tip when it has no reflog. */
+function savedSha(slot: string): string {
+  const ref = quote(`refs/heads/${slot}`);
+  return git(`log -g --format=%H ${ref} --`).split("\n").at(-1) || git(`rev-parse ${ref}`);
+}
+
+/** Deletes local copies, naming each one's sha so it can be restored. One that changed since it was saved stays; git refuses one that is checked out. */
+function dropCopies(slots: string[]): void {
+  for (const slot of slots) {
+    try {
+      const tip = git(`rev-parse ${quote(`refs/heads/${slot}`)}`);
+      if (tip !== savedSha(slot)) {
+        console.error(`   kept ${slot}: it has changed since the loop saved it`);
+        continue;
+      }
+      git(`branch -D ${quote(slot)}`);
+      console.error(`   deleted ${slot} (was ${tip})`);
+    } catch (e) {
+      console.error(`   kept ${slot}: could not delete it: ${message(e)}`);
+    }
   }
-  return stuck;
+}
+
+/**
+ * Lifecycle invariant 10, for a closed ticket: deletes its remote copy, only
+ * while that is one of `slots` as saved, then the slots. While the remote copy is not
+ * known to be gone, they all stay, and a later run tries again.
+ */
+function dropTicketCopies(shared: string, ticket: number, slots: string[]): void {
+  const branch = wipBranch(shared, ticket);
+  const keep = (why: string): void => console.error(`   kept ${slots.join(", ")}: ticket ${ticket} is closed, but ${why}`);
+  const remote = remoteTip(branch);
+  if (remote.state === "unreadable") return keep(`could not read ${branch} on origin`);
+  if (remote.state === "present") {
+    if (!slots.some((slot) => savedSha(slot) === remote.tip)) {
+      return keep(`${branch} on origin holds other work (${remote.tip})`);
+    }
+    try {
+      git(`push ${quote(`--force-with-lease=refs/heads/${branch}:${remote.tip}`)} origin ${quote(`:refs/heads/${branch}`)}`);
+    } catch (e) {
+      return keep(`could not delete ${branch} on origin: ${message(e)}`);
+    }
+    console.error(`   deleted ${branch} on origin (was ${remote.tip})`);
+  }
+  dropCopies(slots);
+}
+
+/** Names each closed ticket's remote copy that stays because this machine saved none of its attempts. */
+function nameForeignCopies(shared: string, saved: Set<number>, isClosed: (ticket: number) => boolean): void {
+  for (const ticket of remoteWips(shared)) {
+    if (saved.has(ticket)) continue;
+    try {
+      if (!isClosed(ticket)) continue;
+    } catch {
+      continue; // anyone can push such a name: one that is no readable ticket must not stop the run
+    }
+    console.error(`   kept ${wipBranch(shared, ticket)} on origin: ticket ${ticket} is closed, but this machine saved none of its attempts`);
+  }
+}
+
+/** Lifecycle invariant 10, at hand-over: deletes what the spec's reviews saved. */
+export function dropReviewCopies(shared: string): void {
+  dropCopies(reviewSlots(shared).sort((a, b) => a - b).map((k) => reviewSlot(shared, k)));
 }
 
 /**
  * Force-pushes each stuck ticket's highest slot to the unnumbered
- * `<shared>.wip-<ticket>` (safe: the numbered slots stay local). Returns what
- * it published. A failed push throws, so the PR never lists fewer
- * stuck tickets than there are; rerunning is safe.
+ * `<shared>.wip-<ticket>` (safe: the numbered slots stay local), then deletes
+ * the copies of every closed ticket. Returns what it published. A failed push
+ * throws, so the PR never lists fewer stuck tickets than there are; rerunning
+ * is safe.
  */
 export function publishStuckBranches(
   shared: string,
   isClosed: (ticket: number) => boolean,
 ): StuckBranch[] {
-  const stuck = stuckTickets(shared, isClosed);
+  const saved = savedAttempts(shared);
+  const closed = saved.filter(({ ticket }) => isClosed(ticket));
+  const stuck = stuckTickets(shared, (ticket) => closed.some((c) => c.ticket === ticket));
   for (const { slot, remote } of stuck) {
     git(`push --force origin refs/heads/${slot}:refs/heads/${remote}`);
   }
+  for (const { ticket, slots } of closed) dropTicketCopies(shared, ticket, slots);
+  nameForeignCopies(shared, new Set(saved.map((s) => s.ticket)), isClosed);
   return stuck;
 }

@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -41,6 +41,15 @@ function makeRepo(): string {
   G(repo, "commit -q -m seed");
   G(repo, `branch ${SHARED}`);
   return repo;
+}
+
+/** Gives repo a bare origin. */
+function addOrigin(repo: string): string {
+  const origin = mkdtempSync(path.join(tmpdir(), "to-done-origin-"));
+  trash.push(origin);
+  G(origin, "init -q --bare");
+  G(repo, `remote add origin ${origin}`);
+  return origin;
 }
 
 /** A worktree on a new ticket branch cut from the shared tip. */
@@ -191,10 +200,7 @@ test("stuckTickets picks the highest open slot and skips closed", () => {
 // Case 6 (continued): the composer gets the unnumbered remote names, not slots.
 test("publishStuckBranches publishes one unnumbered remote per open ticket", () => {
   const repo = makeRepo();
-  const origin = mkdtempSync(path.join(tmpdir(), "to-done-origin-"));
-  trash.push(origin);
-  G(origin, "init -q --bare");
-  G(repo, `remote add origin ${origin}`);
+  const origin = addOrigin(repo);
   seedSlot(repo, `${SHARED}.wip-7-1`, "a.txt");
   const seven2 = seedSlot(repo, `${SHARED}.wip-7-2`, "b.txt");
   seedSlot(repo, `${SHARED}.wip-12-1`, "c.txt");
@@ -206,6 +212,160 @@ test("publishStuckBranches publishes one unnumbered remote per open ticket", () 
   assert.equal(G(origin, `rev-parse ${SHARED}.wip-7`), seven2, "origin holds the highest slot's commit");
   assert.throws(() => G(origin, `rev-parse ${SHARED}.wip-7-2`), "the numbered slot is not pushed");
   assert.throws(() => G(origin, `rev-parse ${SHARED}.wip-12`), "the closed ticket is not pushed");
+});
+
+/** A repo whose ticket 7 has saved attempts in slots 1 to n, with a bare origin; each slot's sha, lowest first. */
+function savedTicket(n: number): { repo: string; origin: string; shas: string[] } {
+  const repo = makeRepo();
+  const origin = addOrigin(repo);
+  const shas = Array.from({ length: n }, (_, i) => seedSlot(repo, `${SHARED}.wip-7-${i + 1}`, `${i + 1}.txt`));
+  process.chdir(repo);
+  return { repo, origin, shas };
+}
+const heads = (dir: string, glob: string): string[] =>
+  G(dir, `for-each-ref --format='%(refname:lstrip=2)' 'refs/heads/${glob}'`).split("\n").filter(Boolean);
+/** What fn prints to the console. */
+function printed(t: TestContext, fn: () => void): string {
+  const spy = t.mock.method(console, "error", () => {});
+  fn();
+  const lines = spy.mock.calls.map((c) => c.arguments.join(" ")).join("\n");
+  spy.mock.restore();
+  return lines;
+}
+const SLOTS = [1, 2, 3, 4].map((k) => `${SHARED}.wip-7-${k}`);
+const REMOTE = `${SHARED}.wip-7`;
+
+for (const published of [3, 4, undefined]) {
+  test(`a closed ticket's copies are deleted, each sha named, when ${published ? `its remote is saved attempt ${published} of 4` : "it was never published"}`, (t) => {
+    const { repo, origin, shas } = savedTicket(4);
+    if (published) G(repo, `push -q origin ${SLOTS[published - 1]}:refs/heads/${REMOTE}`);
+
+    const out = printed(t, () => assert.deepEqual(publishStuckBranches(SHARED, () => true), []));
+
+    assert.deepEqual(heads(repo, `${SHARED}.wip-*`), []);
+    assert.deepEqual(heads(origin, "agent/*"), []);
+    for (const [i, slot] of SLOTS.entries()) assert.ok(out.includes(`deleted ${slot} (was ${shas[i]})`), out);
+    assert.equal(out.includes(`deleted ${REMOTE} on origin`), published !== undefined, out);
+    if (published) assert.ok(out.includes(`deleted ${REMOTE} on origin (was ${shas[published - 1]})`), out);
+  });
+}
+
+/** Puts git first on PATH as a wrapper that runs `before` ahead of every push. */
+function beforePush(t: TestContext, before: string): void {
+  const real = execSync("command -v git", { encoding: "utf8" }).trim();
+  const bin = mkdtempSync(path.join(tmpdir(), "to-done-bin-"));
+  trash.push(bin);
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\n[ "$1" = push ] && ${real} ${before}\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const PATH = process.env.PATH;
+  process.env.PATH = `${bin}:${PATH}`;
+  t.after(() => {
+    process.env.PATH = PATH;
+  });
+}
+
+for (const [label, arrange, why] of [
+  [
+    "holds other work",
+    ({ repo, origin }) => {
+      const other = seedSlot(repo, "other", "other.txt");
+      G(repo, `push -q origin other:refs/heads/${REMOTE}`);
+      return { remote: other, origin };
+    },
+    /agent\/spec\.wip-7 on origin holds other work/,
+  ],
+  [
+    "takes other work between the read and the delete",
+    ({ repo, origin, shas }, t) => {
+      const other = seedSlot(repo, "other", "other.txt");
+      G(repo, `push -q origin ${SLOTS[1]}:refs/heads/${REMOTE} other:refs/heads/other`);
+      beforePush(t, `-C ${origin} update-ref refs/heads/${REMOTE} ${other} ${shas[1]}`);
+      return { remote: other, origin };
+    },
+    /could not delete agent\/spec\.wip-7 on origin: [^]*stale info/,
+  ],
+  [
+    "refuses the delete",
+    ({ repo, origin, shas }) => {
+      G(repo, `push -q origin ${SLOTS[1]}:refs/heads/${REMOTE}`);
+      G(origin, "config receive.denyDeletes true");
+      return { remote: shas[1], origin };
+    },
+    /could not delete agent\/spec\.wip-7 on origin: [^]*deletion prohibited/,
+  ],
+  [
+    "cannot be read",
+    ({ repo }) => {
+      G(repo, `remote set-url origin ${path.join(repo, "no-such-origin")}`);
+      return {};
+    },
+    /could not read agent\/spec\.wip-7 on origin/,
+  ],
+] as [string, (s: ReturnType<typeof savedTicket>, t: TestContext) => { remote?: string; origin?: string }, RegExp][]) {
+  test(`a closed ticket's local copies all stay, and the console says why, when its remote ${label}`, (t) => {
+    const saved = savedTicket(2);
+    const { remote, origin } = arrange(saved, t);
+
+    const out = printed(t, () => publishStuckBranches(SHARED, () => true));
+
+    assert.deepEqual(SLOTS.slice(0, 2).map((s) => G(saved.repo, `rev-parse ${s}`)), saved.shas);
+    if (origin) assert.equal(G(origin, `rev-parse ${REMOTE}`), remote, "the remote copy is untouched");
+    assert.match(out, why);
+    assert.match(out, /kept agent\/spec\.wip-7-1, agent\/spec\.wip-7-2: ticket 7 is closed, but /);
+    assert.doesNotMatch(out, /deleted/);
+  });
+}
+
+test("a copy someone has committed to since it was saved stays, and the console says so; the others go", (t) => {
+  const { repo, origin, shas } = savedTicket(3);
+  const theirs = seedSlot(repo, "theirs", "theirs.txt");
+  G(repo, `update-ref refs/heads/${SLOTS[1]} ${theirs}`);
+  G(repo, `push -q origin ${shas[1]}:refs/heads/${REMOTE}`);
+
+  const out = printed(t, () => publishStuckBranches(SHARED, () => true));
+
+  assert.deepEqual(heads(repo, `${SHARED}.wip-*`), [SLOTS[1]]);
+  assert.equal(G(repo, `rev-parse ${SLOTS[1]}`), theirs);
+  assert.deepEqual(heads(origin, "agent/*"), [], "the remote still held the attempt as saved");
+  assert.match(out, /kept agent\/spec\.wip-7-2: it has changed since the loop saved it/);
+});
+
+test("a closed ticket's remote copy that this machine did not save stays, and the console names it", (t) => {
+  const { repo, origin } = savedTicket(1);
+  G(repo, `push -q origin ${SLOTS[0]}:refs/heads/${SHARED}.wip-8 ${SLOTS[0]}:refs/heads/${SHARED}.wip-9 ${SLOTS[0]}:refs/heads/${SHARED}.wip-404`);
+
+  const out = printed(t, () =>
+    publishStuckBranches(SHARED, (ticket) => {
+      if (ticket === 404) throw new Error("no such issue");
+      return ticket !== 9;
+    }),
+  );
+
+  assert.deepEqual(heads(origin, "agent/*"), [404, 8, 9].map((n) => `${SHARED}.wip-${n}`));
+  assert.match(out, /kept agent\/spec\.wip-8 on origin: ticket 8 is closed, but this machine saved none of its attempts/);
+  assert.doesNotMatch(out, /wip-(9|404)/);
+});
+
+test("a copy checked out in a worktree stays, and the console says so; the others go", (t) => {
+  const { repo, shas } = savedTicket(3);
+  const wt = path.join(mkdtempSync(path.join(tmpdir(), "to-done-wt-")), "w");
+  trash.push(path.dirname(wt));
+  G(repo, `worktree add -q ${wt} ${SLOTS[1]}`);
+
+  const out = printed(t, () => publishStuckBranches(SHARED, () => true));
+
+  assert.deepEqual(heads(repo, `${SHARED}.wip-*`), [SLOTS[1]]);
+  assert.equal(G(wt, "rev-parse HEAD"), shas[1]);
+  assert.match(out, /kept agent\/spec\.wip-7-2: could not delete it: /);
+});
+
+test("an open ticket keeps every copy, local and remote, while a closed one's go", (t) => {
+  const { repo, origin, shas } = savedTicket(2);
+  seedSlot(repo, `${SHARED}.wip-12-1`, "c.txt");
+
+  printed(t, () => publishStuckBranches(SHARED, (ticket) => ticket === 12));
+
+  assert.deepEqual(heads(repo, `${SHARED}.wip-*`), SLOTS.slice(0, 2));
+  assert.equal(G(origin, `rev-parse ${REMOTE}`), shas[1]);
 });
 
 // Case 8: a failed snapshot preserves the work rather than discarding it.

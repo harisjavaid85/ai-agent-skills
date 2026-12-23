@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Lifecycle, PrMismatch, SETTLE_MS, type Attempt, type Comment, type Host, type Pr, type RemoteBranch } from "./lifecycle.mts";
+import { Lifecycle, PrMismatch, SETTLE_MS, type Attempt, type Comment, type Host, type Pr } from "./lifecycle.mts";
+import type { RemoteBranch } from "./branches.mts";
 
 const cfg = {
   branch: "agent/s",

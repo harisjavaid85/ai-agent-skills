@@ -15,7 +15,7 @@ import { z } from "zod";
 import { commitOf, git, message, quote, sh, word } from "./git.mts";
 import { causes, classify, ContractError, IncompleteError, Refusal } from "./failures.mts";
 import { branchExists, commitOnto, isSlug, namespaceTags, reviewBranch, ticketBranch, ticketBranches } from "./branches.mts";
-import { clearReview, clearTicket, publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
+import { clearReview, clearTicket, dropReviewCopies, publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
 import { blockFor, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, STILL_OPEN, type Attempt, type Config as LifecycleConfig } from "./lifecycle.mts";
 import { RunStatus } from "./status.mts";
@@ -849,18 +849,18 @@ function requireQueue(): void {
   if (ref === null) return; // nothing to drift from yet; the seed comes later
 
   // Blob hashes, not `git diff`: the queue lives only on the branch, so a diff
-  // against the index would read every file as deleted.
+  // against the index would read every file as deleted. Every version the branch
+  // has had counts, since the loop's own changes to a ticket are no local edit.
   const drifted = new Set<string>();
   try {
-    const committed = new Map<string, string>();
-    for (const line of git(`ls-tree ${quote(`refs/heads/${ref}:${SCRATCH_ISSUES}`)}`).split("\n")) {
-      const m = line.match(/^\S+\s+blob\s+(\S+)\t(.+)$/);
-      if (m) committed.set(m[2]!, m[1]!);
+    const versions = new Set<string>();
+    // diff-merges and showRoot: a merge's and a root commit's versions are otherwise left out.
+    const log = git(`-c log.showRoot=true log --full-history --diff-merges=separate --raw -z --no-abbrev --no-renames --format= ${headRef(ref)} -- ${SCRATCH_ISSUES}/`);
+    for (const [, id, file] of log.matchAll(/:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\0([^\0]+)/g)) {
+      versions.add(`${id} ${path.posix.basename(file!)}`);
     }
     for (const f of ticketsIn(readdirSync(path.resolve(SCRATCH_ISSUES)))) {
-      if (committed.get(f) !== git(`hash-object ${quote(path.join(SCRATCH_ISSUES, f))}`)) {
-        drifted.add(f);
-      }
+      if (!versions.has(`${git(`hash-object ${quote(path.join(SCRATCH_ISSUES, f))}`)} ${f}`)) drifted.add(f);
     }
   } catch {
     /* the drift check is advisory */
@@ -1300,10 +1300,11 @@ async function finalize(
   frontier: Frontier,
   reason = "",
 ): Promise<void> {
-  const wipBranches = await withRetry("publish stuck work", publishStuck);
   const assignee = ASSIGNEE;
 
+  // First: publishStuck deletes a closed ticket's copies, so its work must be published by then.
   await publish();
+  const wipBranches = await withRetry("publish stuck work", publishStuck);
   await withRetry("pr-composer", () => runPrComposer(mode, reason, frontier, wipBranches));
 
   // Every PR lands stalled; only a finished review promotes it, so a run that
@@ -1319,15 +1320,17 @@ async function finalize(
   }
   const missing = await reviewAndHandOver(pr, assignee);
   if (missing) STATUS.say(`   ${missing}`, undefined, { reason: true });
-  else reportHandOver(pr, assignee);
+  else finishHandOver(pr, assignee);
 }
 
-const reportHandOver = (pr: number, assignee: string): void =>
+const finishHandOver = (pr: number, assignee: string): void => {
   STATUS.say(`Handed PR #${pr} to ${assignee ? `@${assignee}` : LABELS.readyForHuman}.`, (s) => {
     s.handed = true;
   });
+  dropReviewCopies(BRANCH);
+};
 
-/** Publishes each stuck ticket's latest attempt; returns the branch names the PR lists. */
+/** Publishes each stuck ticket's latest attempt and deletes each closed ticket's copies; returns the branch names the PR lists. */
 function publishStuck(): string[] {
   const stuck = publishStuckBranches(BRANCH, (ticket) => ticketIsClosed(ticket, BRANCH));
   STATUS.update((s) => {
@@ -1907,7 +1910,7 @@ async function main(): Promise<void> {
       const assignee = ASSIGNEE;
       const missing = await reviewAndHandOver(pr, assignee);
       if (missing) fail(missing);
-      reportHandOver(pr, assignee);
+      finishHandOver(pr, assignee);
       return;
     }
   }
