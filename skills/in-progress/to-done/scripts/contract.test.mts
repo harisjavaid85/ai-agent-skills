@@ -706,6 +706,137 @@ if (process.env.CONTRACT_CASE) {
     assert.match(r.stderr, /Handed PR #7 to @me\./);
   });
 
+  /** Posts a verdict on the PR before the run: `outcome` for the commits after `start` up to `end`. */
+  function posted(f: { stub: string }, outcome: string, start: string, end: string): string {
+    const id = "v" + comments(f).length;
+    const body = "<!-- to-done:reviewed -->\nCross-check: " + outcome + "\nReviewed: " + start + ".." + end;
+    writeFileSync(path.join(f.stub, "comments.json"), JSON.stringify([...comments(f), { id, body, viewerDidAuthor: true }]));
+    return id;
+  }
+  /** Commits `name` to agent/demo and publishes it. */
+  function followUp(f: { root: string; target: string }, name: string): string {
+    const wt = path.join(f.root, name);
+    G(f.target, "worktree", "add", "-q", wt, "agent/demo");
+    put(wt, name);
+    G(wt, "add", "-A");
+    G(wt, "commit", "-q", "-m", name);
+    G(f.target, "worktree", "remove", "--force", wt);
+    G(f.target, "push", "-q", "origin", "agent/demo");
+    return G(f.target, "rev-parse", "agent/demo");
+  }
+  const comments = (f: { stub: string }): { id: string; body: string }[] => {
+    const file = path.join(f.stub, "comments.json");
+    return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+  };
+  const labelsOf = (f: { stub: string }): string[] => JSON.parse(readFileSync(path.join(f.stub, "pr.json"), "utf8")).labels;
+  const RERUN = (since: string) => new RegExp("node \\S*loop\\.mts demo review " + since + "skills=worktree");
+  /** VERDICT, for the commits after `start`. */
+  const verdictFrom = (start: string) => VERDICT.replace("$(git merge-base origin/main HEAD)", start);
+
+  test("since=approved reviews from the approved commit, its own fixes included, and hands over", () => {
+    const f = reviewFixture("");
+    const fork = G(f.target, "rev-parse", "main");
+    const id = posted(f, "approved", fork, f.start);
+    followUp(f, "follow-up");
+    script(f, "reviewer", "hooks; init; transcript; " + fix(1) + verdictFrom(f.start) + "; " + outcome("$(git rev-parse HEAD)"));
+    const r = driver(f, "review", "since=approved");
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /Handed PR #7 to @me\./);
+    const prompt = readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8");
+    assert.ok(prompt.includes("**FIXED_POINT**: `" + f.start + "`"), "the range starts at the approved commit");
+    assert.ok(prompt.includes("**FORK_POINT**: `" + fork + "`"));
+    assert.ok(prompt.includes("**APPROVED_VERDICT**: `" + id + "`"));
+    assert.match(r.stderr, RERUN("since=approved "));
+  });
+
+  test("since=approved with every comment declined and nothing committed hands over on the empty range", () => {
+    const f = reviewFixture("");
+    posted(f, "approved", G(f.target, "rev-parse", "main"), f.start);
+    writeFileSync(path.join(f.stub, "comments.json"), JSON.stringify([...comments(f), { id: "h1", body: "rename it", viewerDidAuthor: false }]));
+    script(f, "reviewer", "hooks; init; transcript; " + verdictFrom(f.start) + "; " + outcome("$(git rev-parse HEAD)"));
+    const r = driver(f, "review", "since=approved");
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(comments(f).at(-1)!.body.endsWith("Reviewed: " + f.start + ".." + f.start));
+    assert.ok(labelsOf(f).includes("ready-for-human"));
+  });
+
+  test("a partial review that does not approve names the partial rerun, which starts at the same commit again", () => {
+    const f = reviewFixture("");
+    const id = posted(f, "approved", G(f.target, "rev-parse", "main"), f.start);
+    followUp(f, "follow-up");
+    script(f, "reviewer", "hooks; init; transcript; " + verdictFrom(f.start).replace("approved", "not approved (budget spent)") + "; " + outcome("$(git rev-parse HEAD)"));
+    for (let run = 0; run < 2; run++) {
+      const r = driver(f, "review", "since=approved");
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(statusOf(r).outcome.reason, /not approved \(budget spent\)/);
+      assert.match(r.stderr, RERUN("since=approved "));
+      const prompt = readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8");
+      assert.ok(prompt.includes("**FIXED_POINT**: `" + f.start + "`") && prompt.includes("**APPROVED_VERDICT**: `" + id + "`"));
+    }
+  });
+
+  test("since=approved with no approved commit, or nothing new, starts no reviewer, posts nothing, leaves the PR as it was and names the full review", () => {
+    const f = reviewFixture("");
+    writeFileSync(path.join(f.stub, "pr.json"), JSON.stringify({ labels: ["spec:demo", "ready-for-human"] }));
+    let r = driver(f, "review", "since=approved");
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(statusOf(r).outcome.reason, /^Not reviewing: PR #7 has no approved commit to review from\. Run a full review: /);
+    assert.match(statusOf(r).outcome.reason, RERUN(""));
+    posted(f, "approved", G(f.target, "rev-parse", "main"), f.start);
+    r = driver(f, "review", "since=approved");
+    assert.equal(r.status, 2, r.stderr);
+    assert.ok(statusOf(r).outcome.reason.startsWith("Not reviewing: nothing new since the approval at " + f.start + ". Run a full review: "), statusOf(r).outcome.reason);
+    assert.match(statusOf(r).outcome.reason, RERUN(""));
+    assert.equal(reviewers(f), 0);
+    assert.equal(comments(f).length, 1);
+    assert.deepEqual(labelsOf(f), ["spec:demo", "ready-for-human"]);
+  });
+
+  test("since=approved is refused once the base is merged in", () => {
+    const f = reviewFixture("");
+    posted(f, "approved", G(f.target, "rev-parse", "main"), f.start);
+    const wt = path.join(f.root, "merge");
+    G(f.target, "worktree", "add", "-q", "--detach", wt, "main");
+    put(wt, "base-change");
+    G(wt, "add", "-A");
+    G(wt, "commit", "-q", "-m", "base moves");
+    G(wt, "push", "-q", "origin", "HEAD:main");
+    const moved = G(wt, "rev-parse", "HEAD");
+    G(wt, "checkout", "-q", "agent/demo");
+    G(wt, "merge", "-q", "--no-edit", moved);
+    G(wt, "push", "-q", "origin", "agent/demo");
+    G(f.target, "worktree", "remove", "--force", wt);
+    const r = driver(f, "review", "since=approved");
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(statusOf(r).outcome.reason, /^Not reviewing: PR #7 has no approved commit to review from\. /);
+    assert.equal(reviewers(f), 0);
+  });
+
+  test("a partial review that fails after posting its approval is not started again from the commit that approval passed", () => {
+    const f = reviewFixture("");
+    posted(f, "approved", G(f.target, "rev-parse", "main"), f.start);
+    const tip = followUp(f, "follow-up");
+    script(f, "reviewer", "hooks; init; transcript; " + verdictFrom(f.start) + '; result "API Error: 529 overloaded"; exit 1');
+    const r = driver(f, "review", "since=approved");
+    assert.equal(r.status, 2, r.stderr);
+    assert.ok(statusOf(r).outcome.reason.startsWith("Not reviewing: nothing new since the approval at " + tip + ". "), statusOf(r).outcome.reason);
+    assert.equal(reviewers(f), 1);
+    assert.ok(labelsOf(f).includes("needs-info"));
+  });
+
+  test("a plain review stays full after an approval", () => {
+    const f = reviewFixture("");
+    const fork = G(f.target, "rev-parse", "main");
+    posted(f, "approved", fork, f.start);
+    followUp(f, "follow-up");
+    script(f, "reviewer", "hooks; init; transcript; " + VERDICT + "; " + outcome("$(git rev-parse HEAD)"));
+    const r = driver(f, "review");
+    assert.equal(r.status, 0, r.stderr);
+    const prompt = readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8");
+    assert.ok(prompt.includes("**FIXED_POINT**: `" + fork + "`") && prompt.includes("**APPROVED_VERDICT**: `none`"));
+    assert.doesNotMatch(r.stderr, /since=approved/);
+  });
+
   /** How many reviewer sessions the run started. */
   const reviewers = (f: { stub: string }): number =>
     existsSync(path.join(f.stub, "calls")) ? readFileSync(path.join(f.stub, "calls"), "utf8").split("\n").filter((l) => l.startsWith("reviewer ")).length : 0;

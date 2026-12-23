@@ -32,6 +32,28 @@ test("the verdict's range ends at the commit reported as kept, and its first sen
   assert.match(text, /the first says whether this was a full or a partial review/);
 });
 
+test("a partial review narrows only the cross-check, and reads one earlier verdict", () => {
+  const text = read("pr-reviewer.md");
+  assert.match(text, /\*\*APPROVED_VERDICT\*\*: `\{\{APPROVED_VERDICT\}\}`/);
+  assert.match(text, /\*\*FORK_POINT\*\*: `\{\{FORK_POINT\}\}`/);
+  assert.match(text, /Only the cross-check is narrowed/);
+  assert.match(text, /Of the earlier verdicts, read only \*\*APPROVED_VERDICT\*\*: the others are neither feedback nor a record of what was settled/);
+  assert.match(text, /every commit subject on the branch \(`git log \{\{FORK_POINT\}\}\.\.HEAD`\)/);
+});
+
+test("a partial review judges the decisions its verdict left open, and an open one does not withhold approval", () => {
+  const text = read("pr-reviewer.md");
+  assert.match(text, /each decision item still open in it against the branch as it is now/);
+  assert.match(text, /A carried decision does not by itself make the review `not approved`/);
+});
+
+test("an empty range skips the cross-check and keeps the approval; a commit already there does not", () => {
+  const text = read("pr-reviewer.md");
+  assert.match(text, /When HEAD is still \*\*FIXED_POINT\*\*, the range is empty/);
+  assert.match(text, /For an empty range it is `approved`, since the approval it starts from stands, unless a fix in this review was blocked: then it is `not approved \(a fix was blocked\)`/);
+  assert.match(text, /even when you declined every comment/);
+});
+
 test("implementer.md leaves closing on GitHub to the loop", () => {
   const text = read("implementer.md");
   assert.doesNotMatch(text, /gh issue close/);

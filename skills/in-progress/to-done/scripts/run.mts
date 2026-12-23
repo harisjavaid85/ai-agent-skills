@@ -19,7 +19,7 @@ export type Setting = { value: string; level: Level };
 /** Every TO_DONE_* setting that has a value, by name. */
 export type Settings = Map<string, Setting>;
 
-/** The keywords that are settings; `base=` and `run=` are keyword-only. */
+/** The keywords that are settings; `base=`, `since=` and `run=` are keyword-only. */
 export const SETTING_KEYWORDS = { runtime: "TO_DONE_RUNTIME", skills: "TO_DONE_SKILLS" } as const;
 export const DEFAULTS: Record<string, string> = { TO_DONE_RUNTIME: "host", TO_DONE_SKILLS: "HEAD" };
 
@@ -77,8 +77,9 @@ export function parseEnvFile(file: string, warn: (line: string) => void = consol
  * or the launching environment gave, as a keyword. A value from the config or
  * a default resolves the same way again.
  */
-export function rerunCommand(loopPath: string, slug: string, phase: string, settings: Settings, base?: string): string {
+export function rerunCommand(loopPath: string, slug: string, phase: string, settings: Settings, base?: string, since?: string): string {
   const args = ["node", loopPath, slug, phase];
+  if (since !== undefined) args.push(`since=${since}`);
   if (base !== undefined) args.push(`base=${base}`);
   for (const [keyword, name] of Object.entries(SETTING_KEYWORDS)) {
     const s = settings.get(name);

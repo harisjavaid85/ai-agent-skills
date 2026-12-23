@@ -513,6 +513,76 @@ test("handOver of a closed PR reports it and writes nothing", () => {
   assert.deepEqual(writes(s), []);
 });
 
+// Invariant 11: a review since the last approval starts at the approved commit.
+
+const FORK = "0".repeat(37) + "aaa";
+const A = "1".repeat(37) + "aaa";
+const B = "2".repeat(37) + "bbb";
+const C = "3".repeat(37) + "ccc";
+const D = "4".repeat(37) + "ddd";
+const range = (start: string, end: string) => ({ range: { start, end } });
+const human = (id: string): Comment => ({ id, body: "please rename it", viewerDidAuthor: false });
+
+/** The approval for a branch FORK, A, B, C, D (or parents) at tip, after these comments. */
+const approvalOf = (comments: Comment[], { tip = D, fork = FORK, parents = { [A]: FORK, [B]: A, [C]: B, [D]: C } as Record<string, string> } = {}) =>
+  fake({ prs: [pr()], comments, parents }).lc.approval(7, fork, tip);
+const NONE = "PR #7 has no approved commit to review from";
+const full = verdict("v1", "approved", range(FORK, A));
+const partial = verdict("v2", "approved", range(A, B));
+
+for (const [label, comments, expected] of [
+  ["a full review approves", [full], { commit: A, verdict: "v1" }],
+  ["a full review does not approve", [verdict("v1", "not approved (budget spent)", range(FORK, A))], NONE],
+  ["a later full review does not approve", [full, partial, verdict("v3", "not approved (x)", range(FORK, C))], NONE],
+  ["a later full review approves", [full, partial, verdict("v3", "approved", range(FORK, C))], { commit: C, verdict: "v3" }],
+  ["a partial review approves", [full, partial], { commit: B, verdict: "v2" }],
+  ["a partial review of an empty range approves", [full, partial, verdict("v3", "approved", range(B, B))], { commit: B, verdict: "v3" }],
+  ["a partial review does not approve", [full, partial, verdict("v3", "not approved (x)", range(B, C))], { commit: B, verdict: "v2" }],
+  ["a partial review starts elsewhere than the approved commit", [full, verdict("v2", "approved", range(B, C))], { commit: A, verdict: "v1" }],
+  ["a partial review has no approval before it", [partial], NONE],
+  ["a partial review follows a full one that did not approve", [verdict("v1", "not approved (x)", range(FORK, A)), partial], NONE],
+  ["a full review is unavailable", [full, verdict("v2", "unavailable (no login)", range(FORK, B))], { commit: A, verdict: "v1" }],
+  ["a partial review is unavailable", [full, verdict("v2", "unavailable (no login)", range(A, B))], { commit: A, verdict: "v1" }],
+  ["there is no verdict", [human("h1")], NONE],
+  ["the verdict has no Reviewed line", [{ id: "v1", body: cfg.marker + "\nCross-check: approved\n\nbody", viewerDidAuthor: true }], NONE],
+  ["the verdict's range is shortened", [verdict("v1", "approved", range(FORK.slice(0, 7), A.slice(0, 7)))], NONE],
+  ["someone else posted the verdict", [verdict("v1", "approved", { mine: false, ...range(FORK, A) })], NONE],
+] as [string, Comment[], unknown][]) {
+  test("the approved commit when " + label, () => {
+    assert.deepEqual(approvalOf(comments), expected);
+  });
+}
+
+test("the approved commit is gone once the fork point moves: the base merged in, or the PR retargeted", () => {
+  assert.equal(approvalOf([full, partial], { fork: "5".repeat(40) }), NONE);
+});
+
+test("the approved commit is gone once rewritten history leaves it off the branch", () => {
+  assert.equal(approvalOf([full, partial], { parents: { [A]: FORK, [B]: A, [D]: A } }), NONE);
+});
+
+test("nothing to review: no commit after the approved commit, and no PR comment after its verdict", () => {
+  const nothing = "nothing new since the approval at " + B;
+  assert.equal(approvalOf([human("h1"), full, partial], { tip: B }), nothing);
+  assert.equal(approvalOf([full, partial, verdict("v3", "unavailable (x)", range(B, B))], { tip: B }), nothing, "a verdict is no PR comment");
+  assert.deepEqual(approvalOf([full, partial, human("h1")], { tip: B }), { commit: B, verdict: "v2" });
+  assert.deepEqual(approvalOf([full, partial], { tip: C }), { commit: B, verdict: "v2" });
+});
+
+test("finding the approved commit writes nothing", () => {
+  const { lc, s } = fake({ prs: [pr({ labels: [cfg.specLabel, cfg.ready] })], comments: [full], parents: { [A]: FORK } });
+  lc.approval(7, FORK, A);
+  assert.deepEqual(writes(s), []);
+});
+
+test("handOver marks a PR ready on an approval of an empty range", () => {
+  const empty = { start: A, end: A };
+  const before = new Set(["v1"]);
+  const { lc, s } = fake({ prs: [pr({ headRefOid: A })], local: A, comments: [full, verdict("v2", "approved", { range: empty })] });
+  assert.equal(lc.handOver(7, { before, range: empty }, "owner"), undefined);
+  assert.ok(s.prs[0]!.labels.includes(cfg.ready));
+});
+
 // Invariant 8: every read of the PR shows the loop's own writes.
 
 test("a push GitHub shows late still hands over, after waiting for it", () => {

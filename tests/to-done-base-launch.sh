@@ -23,7 +23,8 @@ pass() {
 }
 
 # Stub gh: 'repo view' prints FAKE_GH_REPO, or FAKE_ORIGIN_REPO when given a
-# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS; the paged
+# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS and
+# 'pr view' FAKE_COMMENTS; the paged
 # issues endpoint for kind:spec prints FAKE_SPECS (one issue per line), and fails
 # when it is "-", and prints no issue otherwise; 'auth
 # token' and 'auth git-credential' present FAKE_TOKEN (default GH_TOKEN), and
@@ -44,6 +45,7 @@ case "$1 ${2:-}" in
     case "$3" in *example.invalid*) echo "push repository lookup failed: $3" >&2; exit 1 ;; *fork.git) echo "me/fork"; exit 0 ;; esac
     if [ "$3" != "--json" ]; then echo "${FAKE_ORIGIN_REPO:-me/smoke}"; else echo "${FAKE_GH_REPO:-me/smoke}"; fi ;;
   "pr list") echo "${FAKE_PRS:-[]}" ;;
+  "pr view") echo "${FAKE_COMMENTS:-[]}" ;;
   "api --paginate")
     case "$3" in *kind%3Aspec*) [ "${FAKE_SPECS:-}" = "-" ] && { echo "spec lookup failed" >&2; exit 1; }; printf '%s' "${FAKE_SPECS:-}" ;; esac ;;
   *) echo "[]" ;;
@@ -253,6 +255,19 @@ PHASE=review launch 2 - "No open pull request"
 [ "$(git -C "$target" rev-parse agent/demo)" = "$remote_tip" ] || fail "agent/demo should be at the remote tip"
 pass "a local agent branch level with its push remote starts"
 
+# since=approved goes with the review phase only, and takes no other value.
+usage="Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review [since=approved]]"
+for phase in auto plan "implement 1" pr; do
+  loop demo $phase since=approved skills=worktree
+  expect 2 "$?" "since=approved goes with the review phase only" "$usage"
+done
+loop demo since=approved skills=worktree
+expect 2 "$?" "since=approved goes with the review phase only"
+PHASE=review launch 2 since=main "since= must be approved" "$usage"
+PHASE=review launch 2 since= "since= needs a value"
+PHASE=review launch 2 since=approved "No open pull request"
+pass "since= takes only approved, with the review phase only"
+
 # A drained queue on agent/demo, so the review gets past the PR's state to its credentials.
 drained() {
   export GIT_INDEX_FILE="$TMP_ROOT/drained-index"
@@ -288,6 +303,16 @@ holds "Cannot review PR #7: $TMP_ROOT/no-login.json does not exist; run \`codex 
 Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
 cp "$TMP_ROOT/secrets.keep" "$target/.to-done/secrets"
 pass "the review refuses a Codex login that is not usable, with its rerun command"
+
+# A review since the last approval: refused without one, before the credentials are looked at; with one, its rerun command keeps since=approved.
+FAKE_PRS="$review_pr" FAKE_BROKEN=codex PHASE=review launch 2 since=approved \
+  "Not reviewing: PR #7 has no approved commit to review from. Run a full review: node $LOOP demo review skills=worktree"
+grep -qF "Cannot review" "$TMP_ROOT/output" && fail "the refusal comes before the reviewer's credentials"
+fork="$(git -C "$target" merge-base origin/main "$drained_tip")"
+approval='[{"id":"v1","viewerDidAuthor":true,"body":"<!-- to-done:reviewed -->\nCross-check: approved\nReviewed: '"$fork..$remote_tip"'"}]'
+FAKE_COMMENTS="$approval" FAKE_PRS="$review_pr" FAKE_BROKEN=codex PHASE=review launch 2 since=approved \
+  "Fix that, then run the review on its own: node $LOOP demo review since=approved skills=worktree"
+pass "a review since the last approval refuses without one, and its rerun command keeps since=approved"
 git -C "$target" update-ref refs/heads/agent/demo "$remote_tip"
 git -C "$target" push -q origin "+agent/demo"
 

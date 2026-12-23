@@ -36,6 +36,10 @@
 //    deletes only copies it saved (save.mts): a ticket's once the ticket is
 //    closed and the shared branch is published, the remote one first and only
 //    while it is one of the local ones; a review's when the PR is handed over.
+// 11. A PR is approved up to a commit only when approved ranges join up from
+//    today's fork point to it (approval). A review since the last approval
+//    starts there; without such a commit only a full review can start. A full
+//    review that does not approve ends the approval, a partial one leaves it.
 
 import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
 import { PUSH_URL, remoteTip, type RemoteBranch } from "./branches.mts";
@@ -50,6 +54,9 @@ export type Comment = { id: string; body: string; viewerDidAuthor: boolean };
  * finish, when it did not.
  */
 export type Attempt = { before: Set<string>; range: { start: string; end: string }; unfinished?: string };
+
+/** The commit a PR is approved up to, and the id of the verdict that set it. */
+export type Approval = { commit: string; verdict: string };
 
 export interface Host {
   /** Open PRs whose head is the branch in the loop's repository. */
@@ -316,12 +323,11 @@ export class Lifecycle {
     const verdict = comments.findLast((c) => fresh.has(c.id) && !attempt.before.has(c.id));
     if (!verdict) missing.push("a verdict comment");
     else {
-      const [, second, third] = lines(verdict.body);
-      const outcome = second?.match(/^Cross-check:\s*(.+)$/)?.[1]?.trim();
+      const { outcome, reviewed } = verdictLines(verdict.body);
       if (!outcome) missing.push("a `Cross-check:` line under the verdict's marker");
       else if (outcome !== "approved") missing.push("an independent cross-check: " + outcome);
-      const reviewed = "Reviewed: " + start + ".." + end;
-      if (third !== reviewed) missing.push("a `" + reviewed + "` line under the verdict's `Cross-check:` line");
+      const expected = "Reviewed: " + start + ".." + end;
+      if (reviewed !== expected) missing.push("a `" + expected + "` line under the verdict's `Cross-check:` line");
     }
 
     if (missing.length > 0) {
@@ -412,12 +418,40 @@ export class Lifecycle {
     return missing;
   }
 
+  /**
+   * Invariant 11: the approval a review of `tip` can start from, or why there
+   * is none to start. Read from the verdicts in order. Writes nothing.
+   */
+  approval(number: number, forkPoint: string, tip: string): Approval | string {
+    const comments = this.host.comments(number);
+    const verdicts = this.#verdictIds(comments);
+    let approved: Approval | undefined;
+    for (const { id, body } of comments.filter((c) => verdicts.has(c.id))) {
+      const { outcome, reviewed } = verdictLines(body);
+      const [, start, end] = reviewed?.match(/^Reviewed: ([0-9a-f]{40})\.\.([0-9a-f]{40})$/) ?? [];
+      if (!outcome || !start || !end || outcome.startsWith("unavailable")) continue;
+      const approves = outcome === "approved";
+      if (start === forkPoint) approved = approves ? { commit: end, verdict: id } : undefined;
+      else if (start === approved?.commit && approves) approved = { commit: end, verdict: id };
+    }
+    if (!approved || !this.host.isAncestor(approved.commit, tip)) return "PR #" + number + " has no approved commit to review from";
+    const since = comments.slice(comments.findIndex((c) => c.id === approved.verdict) + 1);
+    if (approved.commit === tip && since.every((c) => verdicts.has(c.id))) return "nothing new since the approval at " + tip;
+    return approved;
+  }
+
   #verdictIds(comments: Comment[]): Set<string> {
     return new Set(comments.filter((c) => c.viewerDidAuthor && lines(c.body)[0] === this.cfg.marker).map((c) => c.id));
   }
 }
 
 const lines = (body: string): string[] => body.split("\n").map((l) => l.trimEnd());
+
+/** A verdict's outcome, and the line where its range stands, unchecked (invariant 3). */
+function verdictLines(body: string): { outcome?: string; reviewed?: string } {
+  const [, second, reviewed] = lines(body);
+  return { outcome: second?.match(/^Cross-check:\s*(.+)$/)?.[1]?.trim(), reviewed };
+}
 
 /** The real Host: gh and git on this machine. `repo` is the loop's one repository (owner/name, lowercased), resolved once at startup. */
 export function shellHost(cfg: Config, remaining: () => number, repo: string): Host {

@@ -104,7 +104,7 @@ const refuseAll = (items: string[]): void => {
 };
 
 const USAGE =
-  "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review] [base=<branch>] [runtime=host|sandbox] [skills=<ref>|worktree] [--force] [run=<dir>]";
+  "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review [since=approved]] [base=<branch>] [runtime=host|sandbox] [skills=<ref>|worktree] [--force] [run=<dir>]";
 
 // The target is the repository in the working directory: variables that point
 // git at another repository or index are not honored, from the first git call on.
@@ -413,7 +413,7 @@ if (phase !== "plan") {
 }
 
 /** The rerun command for a phase, with this run's keyword and environment settings. */
-const rerun = (phase: string): string => rerunCommand(LOOP_PATH, slug, phase, SETTINGS, explicitBase);
+const rerun = (phase: string, since?: string): string => rerunCommand(LOOP_PATH, slug, phase, SETTINGS, explicitBase, since);
 
 // ---------------------------------------------------------------------------
 // Phase sessions
@@ -1168,18 +1168,23 @@ function reviewPostcondition(kept: unknown, reviewStart: string): string | undef
  * its whole fixes up to the commit it reports and saves the rest. Only a
  * verdict this attempt posts counts, and only if it finished. Returns what the
  * PR is missing, without starting a session, when it is not ready for review.
+ * `since`: the since= argument; without it the review is full.
  */
-async function runPrReviewer(pr: number, reviewStart: string, assignee: string): Promise<Attempt | string> {
-  // First, so whatever stops this attempt leaves the PR stalled.
+async function runPrReviewer(pr: number, reviewStart: string, assignee: string, since?: string): Promise<Attempt | string> {
+  const forkPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(reviewStart)}`);
+  // Every attempt: one that failed may have posted a verdict. Before the stall, so a refusal leaves the labels alone.
+  const approval = since === undefined ? undefined : lc.approval(pr, forkPoint, reviewStart);
+  if (typeof approval === "string") return `${approval}. Run a full review: ${rerun("review")}`;
+
+  // Before anything else, so whatever stops this attempt leaves the PR stalled.
   const before = lc.beginReview(pr, reviewStart, assignee);
   if (typeof before === "string") return before;
 
   const refusal = reviewRefusal();
-  if (refusal) fail(`Cannot review PR #${pr}: ${refusal}.\nFix that, then run the review on its own: ${rerun("review")}`);
+  if (refusal) fail(`Cannot review PR #${pr}: ${refusal}.\nFix that, then run the review on its own: ${rerun("review", since)}`);
 
   await clearReview(saveCtx, REVIEW_BRANCH, pr);
-  // Computed here, so the prompt carries a commit rather than a branch name to quote.
-  const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(reviewStart)}`);
+  const fixedPoint = approval?.commit ?? forkPoint;
   let kept = reviewStart;
   let unfinished: string | undefined;
   try {
@@ -1196,6 +1201,8 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string):
           BRANCH: REVIEW_BRANCH,
           BASE,
           FIXED_POINT: fixedPoint,
+          FORK_POINT: forkPoint,
+          APPROVED_VERDICT: approval?.verdict ?? "none",
           PR: String(pr),
           REVIEW_MARKER,
           DISCIPLINE,
@@ -1286,11 +1293,12 @@ async function publish(): Promise<void> {
 }
 
 /** Reviews the PR, publishes the fixes, then hands it over or keeps it stalled. Returns what it lacks. */
-async function reviewAndHandOver(pr: number, assignee: string): Promise<string | undefined> {
+async function reviewAndHandOver(pr: number, assignee: string, since?: string): Promise<string | undefined> {
   // Pinned across retries, so a branch that moves between attempts is caught.
   const reviewStart = git(`rev-parse ${quote(`refs/heads/${BRANCH}`)}`);
-  const attempt = await withRetry("pr-reviewer", () => runPrReviewer(pr, reviewStart, assignee));
+  const attempt = await withRetry("pr-reviewer", () => runPrReviewer(pr, reviewStart, assignee, since));
   if (typeof attempt === "string") return `Not reviewing: ${attempt}`;
+  if (since) console.error(`   To review again since the last approval: ${rerun("review", since)}`);
   await publish();
   return withRetry("hand over", () => lc.handOver(pr, attempt, assignee));
 }
@@ -1687,7 +1695,7 @@ function repoTag(): string {
 // ---------------------------------------------------------------------------
 
 /** The keyword arguments: `<key>=<value>` anywhere on the command line. */
-type Keyword = "base" | "runtime" | "skills" | "run";
+type Keyword = "base" | "since" | "runtime" | "skills" | "run";
 
 /**
  * Fails at once only on what locates the run directory (run= when given, else
@@ -1703,7 +1711,7 @@ function parseArgs(all: string[]): {
   usage?: string;
 } {
   // Inside: parseArgs runs at module scope, past a const's TDZ.
-  const KEYWORDS: Keyword[] = ["base", "runtime", "skills", "run"];
+  const KEYWORDS: Keyword[] = ["base", "since", "runtime", "skills", "run"];
   const keywords: Partial<Record<Keyword, string>> = {};
   const problems: string[] = [];
   const isKeyword = (a: string) => KEYWORDS.some((k) => a.startsWith(`${k}=`));
@@ -1736,6 +1744,8 @@ function parseArgs(all: string[]): {
   if (!["auto", "plan", "implement", "pr", "review"].includes(phase)) {
     problems.push(`Unknown phase: ${phase}\n${USAGE}`);
   }
+  if (keywords.since !== undefined && keywords.since !== "approved") problems.push(`since= must be approved\n${USAGE}`);
+  else if (keywords.since !== undefined && phase !== "review") problems.push(`since=approved goes with the review phase only\n${USAGE}`);
   if (phase === "implement" && !Number.isFinite(Number(phaseArg))) {
     problems.push("Usage: loop.mts <slug> implement <ticket>");
   }
@@ -1908,7 +1918,7 @@ async function main(): Promise<void> {
       if (pr === undefined) return fail(`No open pull request for ${BRANCH}.`);
       storeBase();
       const assignee = ASSIGNEE;
-      const missing = await reviewAndHandOver(pr, assignee);
+      const missing = await reviewAndHandOver(pr, assignee, keywords.since);
       if (missing) fail(missing);
       finishHandOver(pr, assignee);
       return;

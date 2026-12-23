@@ -153,6 +153,7 @@ test("rerunCommand carries keyword and environment values, not config ones, and 
   const conf = resolveSettings({}, {}, { TO_DONE_RUNTIME: "sandbox" });
   assert.equal(rerunCommand(loop, "demo", "review", conf), "node /s/loop.mts demo review");
   assert.equal(rerunCommand(loop, "demo", "plan", conf, "my base"), "node /s/loop.mts demo plan 'base=my base'");
+  assert.equal(rerunCommand(loop, "demo", "review", kw, "dev", "approved"), "node /s/loop.mts demo review since=approved base=dev runtime=sandbox");
 });
 
 test("settings follow keyword, environment, config, default", () => {
