@@ -58,6 +58,25 @@ test("a stuck ticket's copies stay while it is open, and are deleted on both sid
   assert.deepEqual(statusOf(r).tickets.stuck, []);
 });
 
+test("a ticket's leftover is saved, and the ticket built, after agent/demo was deleted to start over; plan says so", () => {
+  const f = github({ number: 1 });
+  const wt = path.join(f.root, "left");
+  G(f.target, "worktree", "add", "-q", wt, "-b", "agent/demo.1", withWork(f));
+  put(wt, "half.txt");
+  G(wt, "add", "-A");
+  G(wt, "commit", "-q", "-m", "half");
+  G(f.target, "worktree", "remove", wt);
+  G(f.target, "branch", "-D", "agent/demo");
+  G(f.target, "push", "-q", "origin", ":agent/demo");
+  const p = JSON.parse(driver(f, "plan").stdout);
+  assert.ok(p.warnings.includes("a launch would save what an earlier run left of ticket 1, which can hand the ticket back"), p.warnings.join("\n"));
+  const r = driver(f, "implement", "1");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /kept ticket 1's earlier attempt as agent\/demo\.wip-1-1/);
+  assert.deepEqual([dispatches(r), statusOf(r).tickets.closed], [["1"], [1]]);
+  assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.wip-1-1"), "half");
+});
+
 /** LANDS, but every attempt at ticket 3 leaves uncommitted changes, so it never closes. */
 const STUCK_3 = LANDS.replace("done_", '[ "$n" = 3 ] && echo left > left.txt; done_');
 /** What the composer was told of the stuck tickets. */

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { commitOf, explain, git, message, quote, sh, word } from "./git.mts";
 import { causes, classify, ContractError, IncompleteError, Refusal, RemoteError } from "./failures.mts";
-import { branchExists, commitOnto, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf, worktreeFor } from "./branches.mts";
+import { branchExists, commitOnto, isAncestor, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf, worktreeFor } from "./branches.mts";
 import { clearReview, clearTicket, dropReviewCopies, publishStuckBranches, saveBailOut, stuckTickets, type Save, type SaveCtx, type StuckBranch } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
 import { blockFor, Diverged, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, type Attempt, type Config as LifecycleConfig, type Standing } from "./lifecycle.mts";
@@ -203,10 +203,6 @@ const LIMITS = {
   consecutiveFailures: 4, // circuit breaker; any closed ticket resets it
   transientRetries: 3, // per phase, on top of the ticket-level retry
   retryBaseMs: 30_000, // doubles each attempt
-  plannerMaxIter: 1,
-  implementerMaxIter: 1,
-  prComposerMaxIter: 1,
-  reviewerMaxIter: 1,
   implementerIdleSeconds: 1200,
 };
 
@@ -1068,7 +1064,7 @@ async function doubledQueue(): Promise<string | undefined> {
 
 /** Whether the shared branch, at `at`, has commits origin/<base> lacks. */
 const hasWork = (at = branchExists(BRANCH) ? SHARED_REF : undefined): boolean =>
-  at !== undefined && !isAncestor(quote(at), quote(`refs/remotes/origin/${BASE}`));
+  at !== undefined && !isAncestor(at, `refs/remotes/origin/${BASE}`);
 
 /** Why a run with no open ticket has nothing to do, or undefined when its work is still to be handed over. */
 function nothingToDo(at: string | undefined): string | undefined {
@@ -1135,7 +1131,7 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
 /** Whether a ticket's own branch holds work a launch would save: commits the shared branch lacks, or uncommitted changes. */
 function hasLeftover(ticket: number): boolean {
   const branch = ticketBranch(BRANCH, ticket);
-  if (!isAncestor(quote(`refs/heads/${branch}`), quote(launchAt ?? `refs/remotes/origin/${BASE}`))) return true;
+  if (!isAncestor(`refs/heads/${branch}`, launchAt ?? `refs/remotes/origin/${BASE}`)) return true;
   const worktree = worktreeFor(branch);
   return worktree !== undefined && git(`-C ${quote(worktree)} status --porcelain`) !== "";
 }
@@ -1175,7 +1171,7 @@ function storeBase(): void {
  */
 function fastForwardShared(to: string): boolean {
   const at = tipOf(BRANCH)!;
-  return isAncestor(at, quote(to)) && moveBranch(BRANCH, git(`rev-parse ${quote(to)}`), at);
+  return isAncestor(at, to) && moveBranch(BRANCH, git(`rev-parse ${quote(to)}`), at);
 }
 
 /** Recuts start here: whatever an earlier attempt left is saved first (save.mts). */
@@ -1232,7 +1228,6 @@ async function runPlanner(workable: Ticket[]): Promise<Ticket[]> {
           WORKABLE: JSON.stringify(workable),
           DISCIPLINE,
         },
-        maxIterations: LIMITS.plannerMaxIter,
         completionSignal: COMPLETION_SIGNAL,
         output: Output.object({
           tag: "plan",
@@ -1282,7 +1277,6 @@ async function runImplementer(ticket: number, branch: string) {
         DISCIPLINE,
         DISCLAIMER,
       },
-      maxIterations: LIMITS.implementerMaxIter,
       idleTimeoutSeconds: LIMITS.implementerIdleSeconds,
       completionSignal: COMPLETION_SIGNAL,
       output: Output.object({
@@ -1349,7 +1343,6 @@ async function runPrComposer(
         WIP_BRANCHES: JSON.stringify(stuck),
         DISCIPLINE,
       },
-      maxIterations: LIMITS.prComposerMaxIter,
       completionSignal: COMPLETION_SIGNAL,
     }),
   );
@@ -1360,18 +1353,11 @@ const reviewOutcomeSchema = z.object({ kept: z.string() });
 /**
  * The reviewer's `kept`, checked before any git call uses it: the full id of
  * the one commit it names, between the review's start and its branch's tip.
- * Undefined otherwise.
+ * Undefined otherwise; throws when git cannot read a commit.
  */
 function reviewPostcondition(kept: unknown, reviewStart: string): string | undefined {
-  try {
-    const id = typeof kept === "string" ? commitOf(".", kept) : undefined;
-    if (!id) return undefined;
-    git(`merge-base --is-ancestor ${quote(reviewStart)} ${quote(id)}`);
-    git(`merge-base --is-ancestor ${quote(id)} ${quote(`refs/heads/${REVIEW_BRANCH}`)}`);
-    return id;
-  } catch {
-    return undefined;
-  }
+  const id = typeof kept === "string" ? commitOf(".", kept) : undefined;
+  return id && isAncestor(reviewStart, id) && isAncestor(id, `refs/heads/${REVIEW_BRANCH}`) ? id : undefined;
 }
 
 /**
@@ -1423,7 +1409,6 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
           DISCIPLINE,
           DISCLAIMER,
         },
-        maxIterations: LIMITS.reviewerMaxIter,
         completionSignal: COMPLETION_SIGNAL,
         output: Output.object({ tag: "outcome", schema: reviewOutcomeSchema, maxRetries: 1 }),
       }),
@@ -1626,7 +1611,7 @@ function landedAt(ticket: number, shared: string): number | undefined {
   const own = ticketBranch(BRANCH, ticket);
   const tip = tipOf(own)!;
   const cut = git(`log -g --format=%H ${quote(`refs/heads/${own}`)} --`).split("\n").at(-1);
-  if (!cut || cut === tip || !isAncestor(tip, quote(shared))) return undefined;
+  if (!cut || cut === tip || !isAncestor(tip, shared)) return undefined;
   const moves = git(`log -g --date=unix --format='%H %gd' ${quote(SHARED_REF)} --`).split("\n").filter((move) => move.startsWith(tip));
   const seconds = moves.at(-1)?.match(/@\{(\d+)\}$/)?.[1];
   return seconds === undefined ? undefined : Number(seconds) * 1000;
@@ -2078,15 +2063,6 @@ function gitOrUndefined(args: string): string | undefined {
     return git(args) || undefined;
   } catch {
     return undefined;
-  }
-}
-
-function isAncestor(a: string, b: string): boolean {
-  try {
-    git(`merge-base --is-ancestor ${a} ${b}`);
-    return true;
-  } catch {
-    return false;
   }
 }
 

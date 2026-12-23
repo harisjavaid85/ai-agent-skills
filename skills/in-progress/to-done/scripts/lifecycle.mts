@@ -56,7 +56,7 @@
 //    unfinished work is.
 
 import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
-import { moveBranch, PUSH_URL, remoteTip, tipOf, type RemoteBranch } from "./branches.mts";
+import { isAncestor, moveBranch, PUSH_URL, remoteTip, tipOf, type RemoteBranch } from "./branches.mts";
 import { RemoteError } from "./failures.mts";
 import { git, quote, said, sh } from "./git.mts";
 
@@ -610,14 +610,7 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
       return remote;
     },
     baseTip: () => git("rev-parse " + quote("refs/remotes/origin/" + cfg.base)),
-    isAncestor(a, b) {
-      try {
-        git("merge-base --is-ancestor " + quote(a) + " " + quote(b));
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    isAncestor,
     ahead: (to, from) => Number(git("rev-list --count " + quote(from) + ".." + quote(to))),
     moveLocal: (to, from) => moveBranch(cfg.branch, to, from),
     mergedPrs() {

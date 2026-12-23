@@ -70,13 +70,27 @@ export function namespaceTags(target: string, slug: string): string[] {
     .map((tag) => `tag ${tag} has the name of a branch of spec ${slug}, which git and sandcastle would read in its place; rename it, or delete it: git tag -d ${word(tag)}`);
 }
 
-/** Exit 1 is git's "no such ref"; any other failure throws, so it never passes for an absent ref. */
-export function refExists(ref: string): boolean {
+/** A yes-or-no question to git: exit 1 is its "no"; any other failure throws, so it never passes for one. */
+function ask(question: string): boolean {
   try {
-    git(`show-ref --verify --quiet ${ref}`);
+    git(question);
     return true;
   } catch (e) {
     if ((e as { status?: number }).status === 1) return false;
+    throw e;
+  }
+}
+
+export const refExists = (ref: string): boolean => ask(`show-ref --verify --quiet ${quote(ref)}`);
+
+/** Whether `a` is an ancestor of `b`, each a full ref or a commit id. No when either is absent; throws when git cannot read a commit it needs. */
+export function isAncestor(a: string, b: string): boolean {
+  try {
+    return ask(`merge-base --is-ancestor ${quote(a)} ${quote(b)}`);
+  } catch (e) {
+    // Git exits 128 for an absent side as for an unreadable one. Both are asked: an absent one does not excuse the other.
+    const exists = [a, b].map((rev) => (!rev.startsWith("refs/") || refExists(rev)) && ask(`rev-parse --verify --quiet ${quote(`${rev}^{commit}`)}`));
+    if (exists.includes(false)) return false;
     throw e;
   }
 }

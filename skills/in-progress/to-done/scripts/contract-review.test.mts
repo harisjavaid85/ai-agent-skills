@@ -83,6 +83,18 @@ for (const [label, kept] of [
   });
 }
 
+test("a kept commit git cannot read stops the review: nothing lands, its work is saved, and the reason is git's", () => {
+  const LOST = "kept=$(git commit-tree HEAD^{tree} -p HEAD -m lost); o=$(git rev-parse --git-common-dir)/objects/$(echo $kept | sed 's,^..,&/,'); rm -f \"$o\"; echo junk > \"$o\"; ";
+  const f = reviewFixture("hooks; init; transcript; " + fix(1) + LOST + VERDICT + "; " + outcome("$kept"));
+  const r = driver(f, "review");
+  assert.equal(r.status, 2, r.stderr);
+  assert.doesNotMatch(r.stderr, /it reported no valid outcome/);
+  assert.match(statusOf(r).outcome.reason, /unable to unpack/);
+  assert.equal(G(f.target, "rev-parse", "agent/demo"), f.start);
+  assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.review-1"), "fix1");
+  assert.ok(labelsOf(f).includes("needs-info") && !labelsOf(f).includes("ready-for-human"));
+});
+
 test("no outcome, and a correction that fails again: nothing lands", () => {
   const f = reviewFixture("hooks; init; transcript; " + fix(1) + VERDICT + "; done_");
   script(f, "reviewer-retry", "init; transcript; done_ nothing");
@@ -190,6 +202,15 @@ test("since=approved with no approved commit, or nothing new, starts no reviewer
   assert.equal(reviewers(f), 0);
   assert.equal(comments(f).length, 1);
   assert.deepEqual(labelsOf(f), ["spec:demo", "ready-for-human"]);
+});
+
+test("since=approved with an approval of a commit this clone lacks names the full review", () => {
+  const f = reviewFixture("");
+  posted(f, "approved", G(f.target, "rev-parse", "main"), "1".repeat(40));
+  const r = driver(f, "review", "since=approved");
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(statusOf(r).outcome.reason, /^Not reviewing: PR #7 has no approved commit to review from\. Run a full review: /);
+  assert.equal(reviewers(f), 0);
 });
 
 test("since=approved is refused once the base is merged in", () => {
