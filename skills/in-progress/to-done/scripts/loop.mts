@@ -19,7 +19,8 @@ import { clearReview, clearTicket, dropReviewCopies, holder, holdsWork, INTERRUP
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
 import { blockFor, Diverged, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, type Config as LifecycleConfig, type Standing } from "./lifecycle.mts";
 import { RunStatus } from "./status.mts";
-import { ticketNumber, ticketsIn, ticketStatus } from "./ticket-file.mts";
+import { LIMITS, limitReached } from "./limits.mts";
+import { blockedByRefs, ticketNumber, ticketsIn, ticketStatus } from "./ticket-file.mts";
 import {
   adoptRun,
   checkIgnored,
@@ -197,16 +198,6 @@ const COMPLETION_SIGNAL = "<promise>COMPLETE</promise>";
 
 // Lets the driver find the reviewer's verdict comment without reading it.
 const REVIEW_MARKER = "<!-- to-done:reviewed -->";
-
-const LIMITS = {
-  outerIter: 50, // tickets, not planning rounds
-  wallTimeMs: 6 * 60 * 60 * 1000,
-  ticketTries: 3, // the third dispatch forces a bail-out
-  consecutiveFailures: 4, // circuit breaker; any closed ticket resets it
-  transientRetries: 3, // waits for a fault to pass, before it stops the run
-  retryBaseMs: 30_000, // doubles each attempt
-  idleSeconds: 1200, // a session's, before it is stopped
-};
 
 // Substituted into every prompt, so the rule and the signal have one home.
 const DISCIPLINE = `The Procedure is a single multi-step transaction. From any intermediate step, continue to the next, and do not stop. The only valid termination is a step that emits ${COMPLETION_SIGNAL}.`;
@@ -732,10 +723,11 @@ function readGithubQueue(): Frontier {
 type BlockerState = { open: number } | { reason: string };
 
 /**
- * Fails closed on an unreadable tracker: a failed API call declares nothing and
- * is skipped rather than dispatched. The native `issue_dependencies_summary`
- * count is authoritative; the body is read only to catch it contradicting the
- * link, and the `refs` path survives for a tracker that omits the field.
+ * Fails closed: a tracker or a `Blocked by:` line that cannot be read skips the
+ * ticket rather than dispatching it. An open link, by the native
+ * `issue_dependencies_summary` count, gates it whatever the body says. The body
+ * catches a blocker that has no link, and is all there is on a tracker that
+ * omits the count.
  */
 function githubBlockerState(issue: GithubIssue): BlockerState {
   let full: {
@@ -750,11 +742,12 @@ function githubBlockerState(issue: GithubIssue): BlockerState {
 
   const refs = blockedByRefs(full.body ?? issue.body ?? "");
   const native = full.issue_dependencies_summary?.blocked_by;
-  if (typeof native === "number") {
-    if (native > 0) return { open: native };
+  if (native) return { open: native };
+  if (!refs) return { reason: "its `Blocked by:` line could not be parsed" };
+  if (native === 0) {
     // The link says nothing gates this but the body names a blocker; a human
     // believes the body, so the loop has not established state.
-    const contradicted = (refs ?? []).filter((ref) => !isClosedIssue(ref));
+    const contradicted = refs.filter((ref) => !isClosedIssue(ref));
     if (contradicted.length > 0) {
       return {
         reason:
@@ -764,8 +757,6 @@ function githubBlockerState(issue: GithubIssue): BlockerState {
     }
     return { open: 0 };
   }
-
-  if (!refs) return { reason: "its `Blocked by:` line could not be parsed" };
 
   let open = 0;
   for (const ref of refs) {
@@ -785,30 +776,6 @@ function isClosedIssue(ref: number): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Reads the blocker at the start of each comma-separated segment, not every
- * digit on the line (which would take the `2` from "Add OAuth2 support").
- * `undefined` means unparseable, which callers treat as unverifiable.
- * Handles both the inline `**Blocked by:** …` and the `## Blocked by` heading.
- */
-function blockedByRefs(body: string): number[] | undefined {
-  const inline = body.match(/^\**Blocked by:?\**[ \t]*(.*)$/im)?.[1];
-  const afterHeading = body.split(/^#{1,6}[ \t]*Blocked by[ \t]*$/im)[1];
-  const declaration = (inline || afterHeading?.split(/^#{1,6}[ \t]/m)[0] || "").trim();
-  if (!declaration) return [];
-
-  const refs: number[] = [];
-  for (const segment of declaration.split(/[,;\n]|\band\b/)) {
-    const named = segment.replace(/^[-*\s]+/, "").trim();
-    if (!named) continue;
-    if (/^(none|n\/a|nothing)\b/i.test(named)) continue;
-    const ref = named.match(/^#?(\d+)\b/)?.[1];
-    if (!ref) return undefined;
-    refs.push(Number(ref));
-  }
-  return refs;
 }
 
 type LocalTicket = {
@@ -1791,13 +1758,7 @@ async function auto(): Promise<void> {
   if (frontier.workable.length > 0 || hasWork()) ensureSharedBranch();
 
   try {
-    for (let i = 0; i < LIMITS.outerIter; i++) {
-      if (Date.now() - startedAt > LIMITS.wallTimeMs) {
-        throw new IncompleteError(
-          `wall-time limit of ${LIMITS.wallTimeMs / 3_600_000}h reached after ${i} ticket(s)`,
-        );
-      }
-
+    for (let i = 0; ; i++) {
       const step = await bringLevel();
       if (i > 0 || step === "fetch") {
         await closeLanded(true);
@@ -1813,6 +1774,8 @@ async function auto(): Promise<void> {
         }
         throw new IncompleteError(noneWorkableReason(frontier));
       }
+      const limit = limitReached(i, Date.now() - startedAt);
+      if (limit) throw new IncompleteError(limit);
 
       const ticket = (await runPlanner(frontier.workable))[0]!;
 
@@ -1842,8 +1805,6 @@ async function auto(): Promise<void> {
         );
       }
     }
-
-    throw new IncompleteError(`ticket limit of ${LIMITS.outerIter} reached`);
   } catch (e) {
     report(e);
     if (!finalized) {

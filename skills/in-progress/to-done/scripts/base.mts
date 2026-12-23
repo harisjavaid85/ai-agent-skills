@@ -11,10 +11,6 @@ export function resolveBase(o: {
   pr?: { number: number; base: string };
   head?: string;
 }): Resolution {
-  // Checked before precedence: a launch from a detached HEAD names its base, always.
-  if (!o.explicit && !o.head) {
-    return { refusal: "HEAD is detached, so there is no branch to work against; pass base=<branch>." };
-  }
   const fixed = o.pr
     ? { base: o.pr.base, source: `PR #${o.pr.number}`, owner: `PR #${o.pr.number} targets ${o.pr.base}` }
     : o.stored
@@ -30,7 +26,10 @@ export function resolveBase(o: {
     ? { base: fixed.base, source: fixed.source }
     : o.explicit
       ? { base: o.explicit, source: "base=" }
-      : { base: o.head!, source: "launched branch" };
+      : o.head
+        ? { base: o.head, source: "launched branch" }
+        : undefined;
+  if (!chosen) return { refusal: "HEAD is detached, so there is no branch to work against; pass base=<branch>." };
 
   if (chosen.base.startsWith("agent/")) {
     return { refusal: `${chosen.base} is a to-done branch, not a base; launch from the branch the spec should land on, or pass base=<branch>.` };

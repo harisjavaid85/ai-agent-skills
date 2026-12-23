@@ -4,7 +4,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   allowPushes,
   APPROVES,
@@ -22,6 +21,7 @@ import {
   heldDriver,
   labelsOf,
   LANDS,
+  lateOnceTouched,
   localQueue,
   onOrigin,
   OPENS_PR,
@@ -217,13 +217,11 @@ test("a run stopped early whose PR cannot be labelled says so, and does not clai
 
 test("a handed-back ticket is named when the wall-time limit ends the run", () => {
   const f = github({ number: 1 }, { number: 2 });
-  const clock = path.join(f.stub, "clock.mjs");
-  writeFileSync(clock, 'import { existsSync } from "node:fs"; const now = Date.now; if (process.argv[1]?.endsWith("loop.mts")) Date.now = () => now() + (existsSync(process.env.STUB_DIR + "/late") ? 7 * 3600_000 : 0);\n');
-  f.env.NODE_OPTIONS = "--import=" + pathToFileURL(clock).href;
+  lateOnceTouched(f);
   script(f, "implementer", "hooks; init; transcript; touch \"$STUB_DIR/late\"; done_ '<outcome>{\"result\":\"bailed\",\"reason\":\"which format?\"}</outcome>'");
   const r = driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
-  assert.match(statusOf(r).outcome.reason, /^Incomplete: wall-time limit of 6h reached after 1 ticket/);
+  assert.match(statusOf(r).outcome.reason, /^Incomplete: wall-time limit of 6h reached after 1 attempt\(s\)$/);
   assert.deepEqual(statusOf(r).attention, ["ticket 1 was handed back; leaving it for a human"]);
 });
 

@@ -41,19 +41,16 @@ test("base= that differs from the stored base refuses", () => {
   assert.match(r.refusal, /stored base main/);
 });
 
-test("a detached HEAD without base= refuses", () => {
+test("a detached HEAD with no base named refuses", () => {
   const r = resolveBase({});
   assert.ok("refusal" in r);
   assert.match(r.refusal, /detached/);
   assert.match(r.refusal, /base=<branch>/);
 });
 
-test("a detached HEAD without base= refuses even when a stored or PR base exists", () => {
-  for (const input of [{ stored: "dev" }, { pr: { number: 1, base: "dev" } }]) {
-    const r = resolveBase(input);
-    assert.ok("refusal" in r);
-    assert.match(r.refusal, /detached/);
-  }
+test("a detached HEAD without base= uses the base an open PR or an earlier run names", () => {
+  assert.deepEqual(resolveBase({ stored: "dev" }), { base: "dev", source: "stored" });
+  assert.deepEqual(resolveBase({ pr: { number: 1, base: "dev" } }), { base: "dev", source: "PR #1" });
 });
 
 test("a detached HEAD with base= resolves", () => {

@@ -269,6 +269,12 @@ export function reviewFixture(reviewer: string | ((tag: string) => string), opts
 export const fix = (n: number) => "echo " + n + " > fix" + n + ".txt; git add -A; git commit -q -m fix" + n + "; ";
 /** VERDICT, for the commits after `start`. */
 export const verdictFrom = (start: string) => VERDICT.replace("$(git merge-base origin/main HEAD)", start);
+/** Puts the driver's clock seven hours ahead once a script has touched $STUB_DIR/late. */
+export const lateOnceTouched = (f: { stub: string; env: NodeJS.ProcessEnv }): void => {
+  const clock = path.join(f.stub, "clock.mjs");
+  writeFileSync(clock, 'import { existsSync } from "node:fs"; const now = Date.now; if (process.argv[1]?.endsWith("loop.mts")) Date.now = () => now() + (existsSync(process.env.STUB_DIR + "/late") ? 7 * 3600_000 : 0);\n');
+  f.env.NODE_OPTIONS += " --import=" + pathToFileURL(clock).href;
+};
 /** Puts JavaScript in front of what the stub gh does with a call, `a`. */
 export const ghFirst = (f: { stub: string }, code: string): void => {
   const gh = path.join(f.stub, "bin/gh");
