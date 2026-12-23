@@ -14,7 +14,7 @@ const stepOf = (text: string, title: string): string => {
   return line;
 };
 
-for (const name of ["planner.md", "pr-reviewer.md", "pr-composer.md"]) {
+for (const name of ["planner.md", "pr-reviewer.md", "pr-composer.md", "implementer.md"]) {
   test(name + " uses every value the loop passes it, and no other", () => {
     const args = read("scripts/loop.mts").split('promptPath("' + name + '")')[1]?.match(/promptArgs: \{\n([^]*?)\n *\},/)?.[1] ?? "";
     const passed = new Set([...args.matchAll(/^ *([A-Z_]+)\b/gm)].map((m) => m[1]));
@@ -139,17 +139,29 @@ test("an empty range skips the cross-check and keeps the approval; a commit alre
   assert.match(text, /even when you declined every comment/);
 });
 
-test("implementer.md leaves closing on GitHub to the loop", () => {
+test("implementer.md leaves closing on GitHub to the loop, and closes a local ticket in its committed file", () => {
   const text = read("implementer.md");
   assert.doesNotMatch(text, /gh issue close/);
-  assert.match(text, /post the close note as a comment and leave the issue open/);
+  const close = stepOf(text, "Write the close note");
+  assert.match(close, /Post it as a ticket comment/);
+  assert.match(close, /On `github`, leave the issue open with its labels as they are/);
+  assert.match(close, /On `local`, also set the ticket file's `Status:` line to `closed`, then commit again/);
 });
 
 test("implementer.md hands back with the repo's own labels, on the local tracker in the ticket file", () => {
   const text = read("implementer.md");
-  assert.match(text, /\{\{NEEDS_INFO\}\}/);
-  assert.match(text, /\{\{READY_FOR_AGENT\}\}/);
-  assert.match(text, /On `local`, set the ticket file's `Status:` line to `\{\{NEEDS_INFO\}\}` and append the summary under its `## Comments` heading/);
+  assert.match(text, /\*\*A ticket comment\*\*: on `github`, a comment on the issue; on `local`, text appended under the ticket file's `## Comments` heading/);
+  const back = stepOf(text, "Hand the ticket back");
+  assert.match(back, /Post the summary as a ticket comment/);
+  assert.match(back, /mark the ticket `\{\{NEEDS_INFO\}\}`: on `github`, swap its `\{\{READY_FOR_AGENT\}\}` label for that one; on `local`, set the ticket file's `Status:` line to it/);
+});
+
+test("implementer.md reports the outcomes the loop reads, and bails out of a blocked report or a commit that keeps failing", () => {
+  const text = read("implementer.md");
+  assert.match(text, /<outcome>\n\{ "result": "closed", "reason": "" \}\n<\/outcome>/);
+  assert.match(text, /`bailed` means you took \*\*Bail out\*\*/);
+  assert.match(stepOf(text, 'Call the Skill tool with "implement"'), /`BLOCKED`, go to \*\*Bail out\*\*/);
+  assert.match(stepOf(text, 'Call the Skill tool with "commit"'), /If the commit keeps failing, go to \*\*Bail out\*\*/);
 });
 
 test("pr-reviewer.md counts a close note only when the commits it names are on the branch", () => {
