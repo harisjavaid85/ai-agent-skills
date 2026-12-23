@@ -119,9 +119,9 @@ A launch finishes what an earlier run left: it brings the branch level, complete
 - the base is ambiguous, or the branch is about to be cut while the local base has commits `origin/<base>` lacks;
 - a `.scratch/<slug>/` queue not yet on the branch sits beside open GitHub issues of the slug, or GitHub cannot be read to check;
 - the branch has more than one open PR;
-- nothing is open and there is nothing to hand over: a wrong slug, or a PR already approved at its head.
+- nothing is open and there is nothing to hand over: the branch has no work, or its PR is ready and its approval still current (§3).
 
-With no open ticket but work not yet handed over, `auto` goes straight to the PR and its review. With open tickets but none workable, it refreshes the partial PR, when the branch has work, and exits `1`. A ticket that cannot be read, or a PR label that cannot be set, is reported and the run goes on.
+With no open ticket but something left to review, `auto` goes straight to the PR and its full review: work not yet handed over, or a PR comment posted since the approval. With open tickets but none workable, it refreshes the partial PR, when the branch has work, and exits `1`. A ticket that cannot be read, or a PR label that cannot be set, is reported and the run goes on.
 
 If it refuses, report the reason and stop. Do not pass `--force` on the user's behalf: it means one thing, use the local queue though GitHub has open issues for the slug, and that is a human's call.
 
@@ -146,14 +146,14 @@ The PR's labels say which of the two it is, and the loop verifies both states ra
 
 Before every reviewer attempt, retries included, the loop checks that the PR could be handed over afterwards: open on the base, its head and the local `agent/<slug>` both at the commit the review starts from, the `spec:<slug>` label, the assignee, and a drained queue. If anything is missing it starts no reviewer session, leaves an open PR stalled, and says what: `Not reviewing: PR #119 is missing a drained queue (1 ticket remains)`. `--force` does not skip this. The same check, at the commit the review kept, runs again before the ready label is set and once it is.
 
-The third line of the review's verdict comment, `Reviewed: <start>..<end>`, names the commits it covers, after `<start>` up to `<end>`. An approval holds only while `<end>` is the PR's head: commits pushed since are unreviewed, so re-run the `review` phase, with `since=approved` when the change is small.
+The third line of the review's verdict comment, `Reviewed: <start>..<end>`, names the commits it covers, after `<start>` up to `<end>`. An approval is current only while `<end>` is the PR's head and no PR comment but a verdict was posted after it: anything since is unreviewed, so re-run the `review` phase, with `since=approved` when the change is small.
 
 **Reviewing only what is new.** `review` is a full review, and so is the one at the end of a run. `review since=approved` is a partial one: it cross-checks only the commits after the approved commit, its own fixes for PR comments included, and still reads the PR comments, the ticket notes, the title and the commit subjects for the whole branch. The approved commit is where approved verdicts lead, joined end to start from the point where the branch left its base. After a partial review the console names the command that repeats it. The loop starts no reviewer session, posts no verdict, leaves the labels as they are, and names the full `review` command when:
 
 - there is no approved commit: nothing approved yet, a later full review ended `not approved`, history was rewritten, the base was merged in, the PR was retargeted, or the verdict has no `Reviewed:` line;
 - there is nothing to do: no commit after the approved commit, and no PR comment after its verdict (`nothing new since the approval at <sha>`).
 
-To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then run `review since=approved`, or `review` for a full one. For more work than a comment holds, publish another ticket with the slug's label and relaunch: the run keeps the branch and the PR, and builds only what is open. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
+To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then run `review since=approved`, or `review` for a full one. A plain relaunch works too: it builds what is open, then runs the full review. For more work than a comment holds, publish another ticket with the slug's label and relaunch: the run keeps the branch and the PR, and builds only what is open. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
 
 It is assigned to the token owner whenever the loop can resolve that login.
 

@@ -1367,6 +1367,18 @@ done_ '<outcome>{"result":"closed","reason":""}</outcome>'
     assert.deepEqual([r.status, statusOf(r).handed, reviewers(f)], [0, true, 1], r.stderr);
   });
 
+  test("nothing open, and a PR comment since the approval: auto reviews the whole PR again", () => {
+    const f = github({ number: 1 });
+    setIssue(f, 1, { state: "closed" });
+    const tip = withWork(f);
+    posted(f, "approved", G(f.target, "rev-parse", "main"), tip);
+    flag(f, "pr.json", READY_PR);
+    flag(f, "comments.json", JSON.stringify([...comments(f), { id: "h1", body: "use x instead", viewerDidAuthor: true }]));
+    const r = driver(f, "auto");
+    assert.deepEqual([r.status, statusOf(r).handed, reviewers(f)], [0, true, 1], r.stderr);
+    assert.ok(readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8").includes("**APPROVED_VERDICT**: `none`"), "a full review");
+  });
+
   /** A commit of a person's, adding `file`, pushed to origin's agent/demo from a detached worktree, so the local branch is behind it. */
   const pushedElsewhere = (f: ReturnType<typeof driverFixture>, file = "fix.txt"): string => {
     withWork(f);

@@ -672,7 +672,9 @@ test("nothing to review: no commit after the approved commit, and no PR comment 
 
 for (const [label, over, handed] of [
   ["ready and approved at its head", {}, 7],
-  ["ready and approved, with a PR comment since", { comments: [full, human("h1")] }, 7],
+  ["ready and approved, with a PR comment since", { comments: [full, human("h1")] }, undefined],
+  ["ready and approved, with only a verdict since", { comments: [full, verdict("v2", "unavailable (x)", range(A, A))] }, 7],
+  ["ready and approved, with a PR comment before the approval", { comments: [human("h1"), full] }, 7],
   ["pushed to since its approval", { local: B, prs: [pr({ headRefOid: B, labels: [cfg.specLabel, cfg.ready] })] }, undefined],
   ["approved but stalled", { prs: [pr({ headRefOid: A })] }, undefined],
   ["ready but never approved", { comments: [] }, undefined],

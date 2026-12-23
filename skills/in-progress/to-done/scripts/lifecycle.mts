@@ -47,6 +47,9 @@
 //    today's fork point to it (approval). A review since the last approval
 //    starts there; without such a commit only a full review can start. A full
 //    review that does not approve ends the approval, a partial one leaves it.
+//    The approval is current while that commit is the PR's head and no PR
+//    comment other than a verdict was posted after it: only then is there
+//    nothing to review (#current).
 // 12. status.json claims nothing untrue and leaves out nothing a person must
 //    act on. Each fact has one home: outcome.reason says why the run ended or
 //    kept the PR, attention what else needs a person, and tickets.stuck where
@@ -338,11 +341,13 @@ export class Lifecycle {
     }
   }
 
-  /** The open PR when it is ready and approved at its head, `tip`: nothing is left for a run to hand over. Writes nothing. */
+  /** The open PR when it is ready and its approval is current at `tip`, its head: nothing is left for a run to hand over. Writes nothing. */
   handedOver(forkPoint: string, tip: string): number | undefined {
     const pr = this.find();
     if (!pr || pr.headRefOid !== tip || !pr.labels.includes(this.cfg.ready) || pr.labels.includes(this.cfg.stalled)) return undefined;
-    return this.#approved(this.host.comments(pr.number), forkPoint)?.commit === tip ? pr.number : undefined;
+    const comments = this.host.comments(pr.number);
+    const approved = this.#approved(comments, forkPoint);
+    return approved && this.#current(approved, comments, tip) ? pr.number : undefined;
   }
 
   /** Invariant 5: the one push of the branch. */
@@ -507,12 +512,17 @@ export class Lifecycle {
    */
   approval(number: number, forkPoint: string, tip: string): Approval | string {
     const comments = this.host.comments(number);
-    const verdicts = this.#verdictIds(comments);
     const approved = this.#approved(comments, forkPoint);
     if (!approved || !this.host.isAncestor(approved.commit, tip)) return "PR #" + number + " has no approved commit to review from";
-    const since = comments.slice(comments.findIndex((c) => c.id === approved.verdict) + 1);
-    if (approved.commit === tip && since.every((c) => verdicts.has(c.id))) return "nothing new since the approval at " + tip;
+    if (this.#current(approved, comments, tip)) return "nothing new since the approval at " + tip;
     return approved;
+  }
+
+  /** Invariant 11: whether the approval is current at `tip`. */
+  #current(approved: Approval, comments: Comment[], tip: string): boolean {
+    const verdicts = this.#verdictIds(comments);
+    const since = comments.slice(comments.findIndex((c) => c.id === approved.verdict) + 1);
+    return approved.commit === tip && since.every((c) => verdicts.has(c.id));
   }
 
   /** Where approved verdicts lead, joined end to start from the fork point. */
