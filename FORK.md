@@ -101,8 +101,8 @@ upstream's edits to the parts it does not touch.
   It is **model-invoked** where upstream is user-invoked, because a user-invoked skill is unreachable
   from any orchestrating skill. Upstream's later commit-before-review (`fe3b143`) is left out:
   `to-done` relies on the uncommitted handoff to `/commit`. Its step 1 is the one home of how comments
-  amend an issue or spec, a recorded user decision included; `resolving-merge-conflicts`
-  points to it. Also carries the Records work below.
+  amend an issue or spec, a recorded user decision included; `resolving-merge-conflicts` and
+  `to-done`'s reviewer point to it. Also carries the Records work below.
 - **`code-review`** *(function)*. Reviews the complete working tree since a fixed point, where
   upstream reviews the diff; a spec source the caller supplies wins over discovery. Reports each
   finding as a `writing-findings` item, numbered across both axes. Also carries the
@@ -146,12 +146,12 @@ upstream file:
   `resolving-merge-conflicts` load through the Skill tool, as `cross-check`, `to-done`, and `merge` do.
   Upstream's `implement` and `code-review` do not, so a hand-merge keeps those calls and their
   findings groups.
-- **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
-  `base=`, `tracker=` and `spec=` arguments and on its skipping the push when the branch already matches
-  `origin/<branch>`, on `cross-check`'s report header (its reviewer copies it, and its loop hands a PR
-  over only on an approved verdict), on the runtime dependencies in `package.json`, on
-  `setup-claude-code`'s `profiles.json` and hook script (its phase sessions' policy), and on
-  `scripts/collect-skills.sh`.
+- **`to-done`** *(function)* depends on `implement`'s findings groups, `BLOCKED` kinds and comment rules
+  (step 1), on `open-pr`'s `base=`, `tracker=` and `spec=` arguments and on its skipping the push when
+  the branch already matches `origin/<branch>`, on `cross-check`'s report header (its reviewer
+  copies it, and its loop hands a PR over only on an approved verdict), on the runtime dependencies in
+  `package.json`, on `setup-claude-code`'s `profiles.json` and hook script (its phase sessions'
+  policy), and on `scripts/collect-skills.sh`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts` and `writing-findings`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
   unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.
