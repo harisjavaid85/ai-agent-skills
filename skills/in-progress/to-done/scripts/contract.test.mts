@@ -1367,6 +1367,40 @@ done_ '<outcome>{"result":"closed","reason":""}</outcome>'
     assert.deepEqual([r.status, statusOf(r).handed, reviewers(f)], [0, true, 1], r.stderr);
   });
 
+  /** A commit of a person's, adding `file`, pushed to origin's agent/demo from a detached worktree, so the local branch is behind it. */
+  const pushedElsewhere = (f: ReturnType<typeof driverFixture>, file = "fix.txt"): string => {
+    withWork(f);
+    const wt = path.join(f.root, "elsewhere");
+    G(f.target, "worktree", "add", "-q", "--detach", wt, "agent/demo");
+    put(wt, file);
+    G(wt, "add", "-A");
+    G(wt, "commit", "-q", "-m", "fix");
+    G(wt, "push", "-q", "origin", "HEAD:agent/demo");
+    return G(wt, "rev-parse", "HEAD");
+  };
+
+  test("a branch behind origin is fetched, and the ticket is built on top of the pushed commit", () => {
+    const f = github({ number: 1 }, { number: 2 });
+    setIssue(f, 1, { state: "closed" });
+    const fix = pushedElsewhere(f);
+    const r = driver(f, "auto");
+    assert.deepEqual([r.status, statusOf(r).handed, statusOf(r).tickets.closed], [0, true, [2]], r.stderr);
+    assert.match(r.stderr, /^   fetched agent\/demo: 1 commit from origin$/m);
+    assert.deepEqual([G(f.target, "log", "-1", "--format=%s", "agent/demo"), G(f.target, "rev-parse", "agent/demo^")], ["work 2", fix]);
+    assert.equal(onOrigin(f, "agent/demo"), G(f.target, "rev-parse", "agent/demo"));
+  });
+
+  test("a branch behind origin with nothing open is fetched, and its PR refreshed and reviewed", () => {
+    const f = github({ number: 1 });
+    setIssue(f, 1, { state: "closed" });
+    const fix = pushedElsewhere(f);
+    flag(f, "pr.json", JSON.stringify({ labels: ["spec:demo", "needs-info"] }));
+    const r = driver(f, "auto");
+    assert.deepEqual([r.status, statusOf(r).handed, reviewers(f), implementers(f)], [0, true, 1, 0], r.stderr);
+    assert.ok(calls(f.stub).includes("composer mode=auto"), "the PR is refreshed");
+    assert.equal(G(f.target, "rev-parse", "agent/demo"), fix);
+  });
+
   test("nothing open and no work on the branch: auto refuses, and pr too", () => {
     const f = github({ number: 1 });
     setIssue(f, 1, { state: "closed" });
