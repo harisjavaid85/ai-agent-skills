@@ -17,7 +17,7 @@ You are the PR composer for spec `{{SPEC_SLUG}}`. Open or refresh the draft pull
 
 **Discipline**: {{DISCIPLINE}}
 
-1. **Compose the caller extra block** below whenever the loop stopped early (`partial` mode) or there is stuck work (**WIP_BRANCHES** is non-empty). In `complete` mode with no stuck work, pass no block: `open-pr`'s own enrichment already reports **SPEC** (no spec section when `none`) and every closed ticket, and there is nothing unfinished to describe.
+1. **Compose the caller extra block** below. When neither of its sections has content, pass no block: `open-pr`'s own enrichment already reports **SPEC** and every closed ticket.
 2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft head={{BRANCH}} base={{BASE}} tracker={{TRACKER}} spec={{SPEC}}`, passing the block as the caller extra block when there is one, and telling it that `{{BRANCH}}` is already published, so it must push nothing: every push is the loop's. It owns existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop.
 3. Report the PR number and URL it returns.
 
@@ -25,7 +25,7 @@ Leave the PR's labels and assignee to the loop. The PR stays a draft.
 
 ## Caller extra block
 
-The block has two independent parts. Include **Stopped early** only in `partial` mode. Include **Stuck work** whenever **WIP_BRANCHES** is non-empty, in either mode; omit it when **WIP_BRANCHES** is empty. In `complete` mode this leaves the block as the **Stuck work** section alone.
+Include each section only when it has content: **Stopped early** in `partial` mode, its **Not attempted** part when **EXCLUDED** is non-empty, and **Stuck work** when **WIP_BRANCHES** is non-empty, in either mode.
 
 In `partial` mode, look up each **REMAINING** ticket's current triage role (its title is already in the input) so a reader can tell what is waiting on a human from what is merely unfinished.
 
@@ -48,8 +48,6 @@ Each entry in **WIP_BRANCHES** names the `branch` holding `ticket`'s latest atte
 ### Not attempted (<K>)
 
 - <ref>: <reason>
-
-<omit the "Not attempted" section entirely when EXCLUDED is empty>
 ```
 
 ```markdown

@@ -14,7 +14,7 @@ const stepOf = (text: string, title: string): string => {
   return line;
 };
 
-for (const name of ["planner.md", "pr-reviewer.md"]) {
+for (const name of ["planner.md", "pr-reviewer.md", "pr-composer.md"]) {
   test(name + " uses every value the loop passes it, and no other", () => {
     const args = read("scripts/loop.mts").split('promptPath("' + name + '")')[1]?.match(/promptArgs: \{\n([^]*?)\n *\},/)?.[1] ?? "";
     const passed = new Set([...args.matchAll(/^ *([A-Z_]+)\b/gm)].map((m) => m[1]));
@@ -189,6 +189,15 @@ test("pr-composer.md lists each stuck ticket's branch, and says when only the ma
   const text = read("pr-composer.md");
   assert.match(text, /\*\*WIP_BRANCHES\*\* \(JSON array of `\{ "ticket", "branch", "why"\? \}`\)/);
   assert.match(text, /only on the machine that ran the loop: <why>/);
+});
+
+test("pr-composer.md passes open-pr a section only for what the run left, and no block when it left nothing", () => {
+  const text = read("pr-composer.md");
+  const [rule, ...others] = text.split("\n").filter((l) => l.startsWith("Include "));
+  assert.equal(others.length, 0);
+  assert.match(rule!, /\*\*Stopped early\*\* in `partial` mode, its \*\*Not attempted\*\* part when \*\*EXCLUDED\*\* is non-empty, and \*\*Stuck work\*\* when \*\*WIP_BRANCHES\*\* is non-empty, in either mode/);
+  for (const heading of ["## Stopped early", "### Not attempted (<K>)", "## Stuck work"]) assert.ok(text.includes("\n" + heading + "\n"), heading);
+  assert.match(stepOf(text, "Compose the caller extra block"), /When neither of its sections has content, pass no block/);
 });
 
 test("SKILL.md describes the fields a caller reads, and its report relays every attention line", () => {
