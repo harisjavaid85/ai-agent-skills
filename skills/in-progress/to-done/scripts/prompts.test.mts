@@ -3,8 +3,61 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { Lifecycle, type Comment, type Host } from "./lifecycle.mts";
 
 const read = (name: string) => readFileSync(new URL("../" + name, import.meta.url), "utf8");
+
+/** The numbered step whose bold opening starts with `title`. */
+const stepOf = (text: string, title: string): string => {
+  const line = text.split("\n").find((l) => /^\d\. /.test(l) && l.includes("**" + title));
+  assert.ok(line, "no step " + title);
+  return line;
+};
+
+for (const name of ["planner.md", "pr-reviewer.md"]) {
+  test(name + " uses every value the loop passes it, and no other", () => {
+    const args = read("scripts/loop.mts").split('promptPath("' + name + '")')[1]?.match(/promptArgs: \{\n([^]*?)\n *\},/)?.[1] ?? "";
+    const passed = new Set([...args.matchAll(/^ *([A-Z_]+)\b/gm)].map((m) => m[1]));
+    const used = new Set([...read(name).matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]));
+    assert.ok(passed.size > 0);
+    assert.deepEqual([...used].sort(), [...passed].sort());
+  });
+}
+
+/** A row of pr-reviewer.md's table of endings: what comes next, and the verdict's header lines. */
+function ending(which: RegExp): { next: string; header: string } {
+  const table = read("pr-reviewer.md").split("### How the review ends\n")[1] ?? "";
+  const rows = table.split("\n").filter((l) => l.startsWith("| ")).map((l) => l.split(" | "));
+  const row = rows.find(([name]) => which.test(name!));
+  assert.ok(row, "no ending " + which);
+  return { next: row[1]!, header: row[2]! };
+}
+
+const [FORK, APPROVED, HEAD] = ["a", "b", "c"].map((c) => c.repeat(40)) as [string, string, string];
+const MARKER = "<!-- to-done:reviewed -->";
+
+/** The prompt's own verdict, filled in for one outcome and range. */
+function verdict(id: string, outcome: string, start: string, end: string): Comment {
+  const template = read("pr-reviewer.md").match(/```markdown\n(\{\{REVIEW_MARKER\}\}\n[^]*?)```/)?.[1];
+  assert.ok(template, "no verdict template");
+  const body = template.replace("{{REVIEW_MARKER}}", MARKER).replace("<verdict>", outcome).replace("{{FIXED_POINT}}", start).replace("<end>", end);
+  return { id, body, createdAt: "2026-01-01T00:00:0" + id + "Z", viewerDidAuthor: true };
+}
+
+/** The approval the loop reads from those verdicts, once a commit follows them. */
+function approvalOf(...comments: Comment[]) {
+  const host = { comments: () => comments, isAncestor: () => true } as unknown as Host;
+  const cfg = { branch: "agent/s", base: "main", specLabel: "spec:s", stalled: "needs-info", ready: "ready-for-human", marker: MARKER };
+  return new Lifecycle(host, cfg).approval(1, FORK, "d".repeat(40));
+}
+
+/** The `Cross-check:` value the reviewer writes when no report supplies one. */
+function ownOutcome(header: string): string {
+  assert.match(header, /`Reviewed:` and `Artifact:` only/);
+  const outcome = header.match(/`Cross-check: ([^`]+)`/)?.[1];
+  assert.ok(outcome, "no outcome in " + header);
+  return outcome;
+}
 
 for (const name of ["pr-composer.md", "pr-reviewer.md"]) {
   test(name + " writes no PR labels or assignee", () => {
@@ -25,17 +78,33 @@ test("the verdict opens with the marker, the approval line, the range line, the 
   assert.match(text, /\{\{REVIEW_MARKER\}\}\nCross-check: <verdict>\nReviewed: \{\{FIXED_POINT\}\}\.\.<end>\nArtifact: PR #\{\{PR\}\}\n<[^\n]+>\n\n\{\{DISCLAIMER\}\}/);
 });
 
-test("the verdict copies the cross-check's header, and is the reviewer's own only when none ran", () => {
-  const text = read("pr-reviewer.md");
-  assert.match(text, /Name the artifact `PR #\{\{PR\}\}`, in a partial review too/);
-  assert.match(text, /\*\*When a cross-check ran\*\*, copy its report's header lines unchanged and in their order, all but `Audit record:`/);
-  assert.match(text, /\*\*When none ran\*\*, write `Cross-check:`, `Reviewed:` and `Artifact:` yourself, and no other header line/);
+test("the verdict copies the cross-check's header lines when one ran, an unavailable one included", () => {
+  assert.match(read("pr-reviewer.md"), /Name the artifact `PR #\{\{PR\}\}`, in a partial review too/);
+  const ran = ending(/^\| The cross-check completed a round/);
+  assert.match(ran.next, /^step 5$/);
+  assert.match(ran.header, /unchanged and in their order, all but `Audit record:`.*`Reviewed:` added after the first/);
+  const unavailable = ending(/could not complete a single round/);
+  assert.match(unavailable.next, /^step 7; a review of your own is not independent$/);
+  assert.match(unavailable.header, /the same, .*`unavailable` report/);
 });
 
-test("a blocked fix for the PR feedback skips the cross-check and is never approved", () => {
+test("a feedback fix that is not kept goes to the verdict without a cross-check, and the loop reads no approval from it", () => {
+  assert.match(stepOf(read("pr-reviewer.md"), "Fix the accepted feedback"), /not kept, the review ends early \(\*\*How the review ends\*\*\)/);
+  const { next, header } = ending(/fix of step 3 was not kept/);
+  assert.match(next, /^step 7, with no cross-check/);
+  assert.equal(ownOutcome(header), "not approved (a fix was blocked)");
+  assert.match(String(approvalOf(verdict("1", "approved", FORK, APPROVED), verdict("2", ownOutcome(header), FORK, HEAD))), /has no approved commit/);
+});
+
+test("a fix is not kept when it is blocked, leaves changes behind, or would start from an unclean tree, so every review ends in a verdict", () => {
   const text = read("pr-reviewer.md");
-  assert.match(text, /When that fix is not kept \(blocked, or its commit left changes behind\), skip the cross-check: go straight to posting the verdict/);
-  assert.match(text, /`not approved \(a fix was blocked\)` when step 3 sent you here/);
+  const rule = text.match(/^A fix is \*\*not kept\*\* when .*$/m)?.[0] ?? "";
+  for (const cause of [/tree is not clean before it/, /`BLOCKED` of either kind/, /commit leaves changes behind/]) assert.match(rule, cause);
+  assert.match(rule, /make no more fixes in this review/);
+  assert.match(rule, /leave the tree as it is, uncommitted/);
+  assert.match(rule, /what stopped it as its reason/);
+  assert.match(rule, /`an earlier fix in this review was blocked`/);
+  assert.doesNotMatch(text, /stop the review/);
 });
 
 test("the verdict's range ends at the commit reported as kept, and its first sentence says full or partial", () => {
@@ -62,8 +131,11 @@ test("a partial review judges the decisions its verdict left open, and an open o
 
 test("an empty range skips the cross-check and keeps the approval; a commit already there does not", () => {
   const text = read("pr-reviewer.md");
-  assert.match(text, /When HEAD is still \*\*FIXED_POINT\*\*, the range is empty/);
-  assert.match(text, /`approved` when step 4 found the range empty, since the approval it starts from stands\.\n/);
+  const { next, header } = ending(/^\| HEAD is still \*\*FIXED_POINT\*\*/);
+  assert.match(next, /^step 5, with no cross-check$/);
+  const kept = approvalOf(verdict("1", "approved", FORK, APPROVED), verdict("2", ownOutcome(header), APPROVED, APPROVED));
+  assert.deepEqual(kept, { commit: APPROVED, verdict: "2" });
+  assert.match(text, /When HEAD is still \*\*FIXED_POINT\*\*, there is nothing to cross-check, so skip this step/);
   assert.match(text, /even when you declined every comment/);
 });
 
@@ -81,7 +153,13 @@ test("implementer.md hands back with the repo's own labels, on the local tracker
 });
 
 test("pr-reviewer.md counts a close note only when the commits it names are on the branch", () => {
-  assert.match(read("pr-reviewer.md"), /A close note counts only when every commit it names is on \*\*BRANCH\*\*/);
+  const text = read("pr-reviewer.md");
+  assert.match(text, /a commit is \*\*on the branch\*\* when `git merge-base --is-ancestor <sha> HEAD` succeeds/);
+  assert.match(text, /A close note counts only when every commit it names is on the branch/);
+});
+
+test("pr-reviewer.md reports the last kept commit in the outcome the loop reads", () => {
+  assert.match(read("pr-reviewer.md"), /`<outcome>\{ "kept": "<sha>" \}<\/outcome>`/);
 });
 
 test("pr-reviewer.md judges against the spec or the tickets as their comments amend them, and tells the independent reviewer each amendment", () => {
