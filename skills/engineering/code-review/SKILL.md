@@ -45,11 +45,11 @@ A caller-supplied source is authoritative; do not replace or expand it through d
 
 ### 3. Identify the standards sources
 
-Start from the repo's agent guide (`AGENTS.md` or `CLAUDE.md`) and follow every standards pointer it carries, since the guide names where this repo keeps them. Add anything else that documents how code or docs should be written; when `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list, whether or not the guide mentions it. Hold each changed file to the repo's standards for its kind, and to these formats besides:
+Start from the repo's agent guide (`AGENTS.md` or `CLAUDE.md`) and follow every standards pointer it carries, since the guide names where this repo keeps them. Add anything else that documents how code or docs should be written; when `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list, whether or not the guide mentions it. Hold each changed file to the repo's standards for its kind, and to these formats besides. Load each only when the change set touches its kind, and run none of its skill's workflow here:
 
-- **An ADR**: [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md), including its reversal test.
-- **A glossary (`GLOSSARY.md`)**: [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md).
-- **Commit subjects in the commit list**: the summary rules under **Message style** in [the commit skill](../commit/SKILL.md).
+- **An ADR**: call the Skill tool with "domain-modeling" for its `ADR-FORMAT.md`, including the reversal test.
+- **A glossary (`GLOSSARY.md`)**: call the Skill tool with "domain-modeling" for its `GLOSSARY-FORMAT.md`.
+- **Commit subjects in the commit list**: call the Skill tool with "commit" for the summary rules under its **Message style**.
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below for code: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 

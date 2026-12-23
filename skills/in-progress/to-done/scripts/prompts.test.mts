@@ -86,7 +86,7 @@ test("pr-reviewer.md counts a close note only when the commits it names are on t
 
 test("pr-reviewer.md judges against the spec or the tickets as their comments amend them, and tells the independent reviewer each amendment", () => {
   const text = read("pr-reviewer.md");
-  assert.match(text, /The \*\*intent\*\* you judge against is that spec as its comments amend it \(implement's step 1\)/);
+  assert.match(text, /The \*\*intent\*\* you judge against is that spec as its comments amend it \(the rule step 1 below loads\)/);
   assert.match(text, /closed in this run and earlier, each as its comments amend it, read with the close notes that count \(step 2\)/);
   assert.match(text, /to read implement's step 1, for how comments amend a source/);
   assert.match(text, /under the request's settled constraints state each amendment a comment makes to the intent, and link its source/);

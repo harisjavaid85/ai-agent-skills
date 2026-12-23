@@ -75,7 +75,7 @@ After remediation, re-read every line of prose the change wrote, from the files 
 - A code comment against the binding guidance from step 2: cut each one it would not have earned.
 - A doc against the format its repository guidance sets.
 - A record filed from the Records section against its entry, word for word.
-- Any other record change the work item authorizes against [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md) or [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md), every ADR sentence against the reversal test.
+- Any other record change the work item authorizes against its format, every ADR sentence against the reversal test: call the Skill tool with "domain-modeling" for its `ADR-FORMAT.md` or `GLOSSARY-FORMAT.md`, and run none of its workflow here.
 
 Then run the verification required by the repository's instructions, or the existing project scripts selected in step 3.
 

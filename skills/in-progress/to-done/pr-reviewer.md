@@ -12,7 +12,7 @@ The PR arrives stalled and stays stalled unless your verdict reads `approved`, s
 - **FIXED_POINT**: `{{FIXED_POINT}}`, where the change under review starts: **FORK_POINT**, or the commit **APPROVED_VERDICT** approved
 - **TRACKER**: `{{TRACKER}}`, either `github` or `local`
 - **SPEC_SLUG**: `{{SPEC_SLUG}}`
-- **SPEC**: `{{SPEC}}`, the queue's parent spec, or `none` when the tickets have none. The **intent** you judge against is that spec as its comments amend it (implement's step 1); with `none`, it is the queue's tickets (`spec:{{SPEC_SLUG}}` on `github`, `.scratch/{{SPEC_SLUG}}/issues/` on `local`) closed in this run and earlier, each as its comments amend it, read with the close notes that count (step 2).
+- **SPEC**: `{{SPEC}}`, the queue's parent spec, or `none` when the tickets have none. The **intent** you judge against is that spec as its comments amend it (the rule step 1 below loads); with `none`, it is the queue's tickets (`spec:{{SPEC_SLUG}}` on `github`, `.scratch/{{SPEC_SLUG}}/issues/` on `local`) closed in this run and earlier, each as its comments amend it, read with the close notes that count (step 2).
 - **PR**: `#{{PR}}`, the draft pull request to review
 
 ## Full or partial

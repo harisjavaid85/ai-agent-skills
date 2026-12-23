@@ -206,7 +206,8 @@ Keep at a conflict:
   reason line in the acceptance-criteria rules.
 - `implement`: filing Records and the base-commit check, `## Precedence and stopping`, the prose re-read, and the report's
   findings groups from `writing-findings`.
-- `code-review`: the per-kind standards and the Spec axis's records and departures checks.
+- `code-review`: the per-kind standards, loaded through the Skill tool, and the Spec axis's records and
+  departures checks.
 
 The title line, one sentence starting "A title names the outcome", is byte-identical in `commit`,
 `open-pr`, `to-spec`, and `to-tickets`. An edit to it is an edit to all four.
