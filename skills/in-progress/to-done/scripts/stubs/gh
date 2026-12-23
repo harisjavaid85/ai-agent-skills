@@ -11,7 +11,8 @@ const pr = fs.existsSync(prFile) ? JSON.parse(fs.readFileSync(prFile, "utf8")) :
 // After a close, the next <lag> list reads still show the issue open, and the next <blocked-lag> reads of a
 // ticket it blocks still count it. An issue's `reopened` holds the times it was reopened. When they exist:
 // close-fails refuses every close, or only the one of the issue it names, close-hangs holds it, close-lost closes and then fails, label-fails refuses every issue edit,
-// pr-edit-fails every PR edit, issue-fails every read of the one issue it names, and list-fails every issue list.
+// pr-edit-fails every PR edit, issue-fails every read of the one issue it names, and list-fails every issue list, or only
+// those whose request holds the text it names.
 // merged.json holds the branch's merged PRs: { number, headRefOid }.
 const issueFile = dir + "/issues.json";
 const issues = fs.existsSync(issueFile) ? JSON.parse(fs.readFileSync(issueFile, "utf8")) : [];
@@ -52,13 +53,14 @@ else if (a.startsWith("pr edit") && pr) {
 else if (a.startsWith("label create")) {}
 else if (/issues\/\d+\/events/.test(a)) console.log((issue(a.match(/issues\/(\d+)\/events/)[1]).reopened ?? []).join("\n"));
 else if (a.startsWith("api --paginate")) {
-  if (has("list-fails")) refuse("HTTP 500");
+  if (has("list-fails") && args[2].includes(fs.readFileSync(dir + "/list-fails", "utf8"))) refuse("HTTP 500");
   const wanted = decodeURIComponent(args[2].match(/labels=([^&]*)/)[1]).split(",");
+  const all = /[?&]state=all\b/.test(args[2]);
   for (const i of issues) {
     const stale = i.state === "closed" && i.stale > 0;
     if (stale) i.stale--;
     const labels = stale ? i.staleLabels : i.labels;
-    if ((i.state === "open" || stale) && wanted.every((l) => labels.includes(l))) {
+    if ((all || i.state === "open" || stale) && wanted.every((l) => labels.includes(l))) {
       console.log(JSON.stringify({ number: i.number, title: i.title, body: i.body, labels: labels.map((name) => ({ name })) }));
     }
   }

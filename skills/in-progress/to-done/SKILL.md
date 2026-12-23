@@ -119,6 +119,7 @@ A launch finishes what an earlier run left: it brings the branch level, complete
 - the base is ambiguous, or the branch is about to be cut while the local base has commits `origin/<base>` lacks;
 - a `.scratch/<slug>/` queue not yet on the branch sits beside open GitHub issues of the slug, or GitHub cannot be read to check;
 - the branch has more than one open PR;
+- the slug names no queue: on GitHub no open spec and no ticket, open or closed, carries it; locally `.scratch/<slug>/` holds no ticket;
 - nothing is open and there is nothing to hand over: the branch has no work, or its PR is ready and its approval still current (§3).
 
 With no open ticket but something left to review, `auto` goes straight to the PR and its full review: work not yet handed over, or a PR comment posted since the approval. With open tickets but none workable, it refreshes the partial PR, when the branch has work, and exits `1`. A ticket that cannot be read, or a PR label that cannot be set, is reported and the run goes on.

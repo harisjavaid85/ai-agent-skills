@@ -257,16 +257,16 @@ const BRANCH = `agent/${slug}`;
 const REVIEW_BRANCH = reviewBranch(BRANCH);
 const SHARED_REF = `refs/heads/${BRANCH}`;
 
-// Set once by chooseQueue(), after the branch a local queue lives on is level
-// with origin: nothing reads the queue before.
+// Set once by chooseQueue(), at the commit the launch works from: nothing reads
+// the queue before.
 /** Local when the queue is on the shared branch (seeded) or in the working copy (not yet). */
 let TRACKER: "github" | "local";
 /** The queue's parent spec as every phase prompt names it. */
 let SPEC: string;
 /** Run context for the save subsystem, so it reads nothing from module scope. */
 let saveCtx: SaveCtx;
-/** `plan` only: the commit a launch would work from, which stands in for the shared branch. */
-let planAt: string | undefined;
+/** The commit a launch works from, standing in for the shared branch until that is level with it: `plan` moves no branch, so it keeps it. */
+let launchAt: string | undefined;
 // Local git config, so a re-run from any checkout finds the base without base=.
 const BASE_KEY = `branch.${BRANCH}.toDoneBase`;
 const SPEC_LABEL = `spec:${slug}`;
@@ -575,7 +575,7 @@ function inQueue(roles: string[]): boolean {
 function resolveSpec(): string {
   try {
     if (TRACKER === "github") {
-      const specs = openIssuesWith(SPEC_LABEL, "kind:spec");
+      const specs = issuesWith("open", SPEC_LABEL, "kind:spec");
       if (specs.length > 1) {
         return fail(`Refusing to start: more than one open kind:spec issue carries ${SPEC_LABEL} (${specs.map((s) => `#${s.number}`).join(", ")}); close all but one.`);
       }
@@ -678,12 +678,12 @@ type GithubIssue = {
 };
 
 /**
- * Every open issue carrying all of `labels`, pull requests excluded: complete,
- * through every page of the REST issues endpoint. Every slug-scoped issue read
- * goes through here, so none stops at a page or a limit.
+ * Every issue in `state` carrying all of `labels`, pull requests excluded:
+ * complete, through every page of the REST issues endpoint. Every slug-scoped
+ * issue read goes through here, so none stops at a page or a limit.
  */
-function openIssuesWith(...labels: string[]): GithubIssue[] {
-  const endpoint = `repos/{owner}/{repo}/issues?state=open&per_page=100&labels=${labels.map(encodeURIComponent).join(",")}`;
+function issuesWith(state: "open" | "all", ...labels: string[]): GithubIssue[] {
+  const endpoint = `repos/{owner}/{repo}/issues?state=${state}&per_page=100&labels=${labels.map(encodeURIComponent).join(",")}`;
   const each = '.[] | select(.pull_request | not) | {number, title, body: (.body // ""), labels: [.labels[] | {name}]}';
   return sh(`gh api --paginate ${quote(endpoint)} --jq ${quote(each)}`)
     .split("\n")
@@ -709,7 +709,7 @@ function githubFrontier(): Frontier {
 
 function readGithubQueue(): Frontier {
   // Creation order is the fallback ranking.
-  const candidates = openIssuesWith(SPEC_LABEL).sort((a, b) => a.number - b.number);
+  const candidates = issuesWith("open", SPEC_LABEL).sort((a, b) => a.number - b.number);
 
   const remaining: Ticket[] = [];
   const workable: Ticket[] = [];
@@ -870,7 +870,7 @@ function localFrontier(tickets = readLocalTickets(queueRef())): Frontier {
  * `null` for the working tree.
  */
 function queueRef(): string | null {
-  const at = planAt ?? (branchExists(BRANCH) ? SHARED_REF : undefined);
+  const at = launchAt ?? (branchExists(BRANCH) ? SHARED_REF : undefined);
   return at !== undefined && ticketFilesAt(at).length > 0 ? at : null;
 }
 
@@ -896,9 +896,19 @@ function seedQueue(): void {
   while (!seed()); // the branch moved meanwhile: onto its new tip
 }
 
-/** Fails rather than warns: `--force` overrides a judgement call, not a missing queue. */
+/** Fails rather than warns: `--force` overrides a judgement call, not a missing queue. On GitHub an open spec makes a queue, and so does any ticket, a closed one too. */
 function requireQueue(): void {
-  if (TRACKER !== "local") return;
+  if (TRACKER === "github") {
+    if (SPEC !== "none") return;
+    let tickets: GithubIssue[];
+    try {
+      tickets = issuesWith("all", SPEC_LABEL).filter((i) => !i.labels.some((l) => l.name === "kind:spec"));
+    } catch (e) {
+      return fail(`Refusing to start: could not look up the ${slug} queue's tickets: ${message(e)}`);
+    }
+    if (tickets.length === 0) fail(`No open spec and no ticket carries ${SPEC_LABEL}. Wrong slug?`);
+    return;
+  }
   const at = queueRef();
   if (ticketsIn(ticketFilesAt(at)).length === 0) {
     fail(`No \`NN-*.md\` tickets for ${slug} in ${at === null ? "your working tree" : BRANCH}: it holds no files named \`NN-*.md\`. Wrong slug?`);
@@ -969,20 +979,22 @@ async function launchStep<T>(label: string, fn: () => T): Promise<T> {
   }
 }
 
-/** In this order: nothing is written before the squash check, and nothing seeded or saved before the queue is chosen. */
+/** In this order: nothing is written until the squash check has passed and the queue is chosen. */
 async function launch(): Promise<void> {
   const standing = await launchStep(`read ${BRANCH}`, () => lc.standing());
   const merged = await launchStep("read merged PRs", () => lc.squashMerged(standing));
   if (merged) refuseStart(merged);
   if (standing.step === "stop") refuseStart(standing.why);
+  launchAt = standing.tip;
+  await chooseQueue(refuseStart);
   try {
     await bringLevel("an earlier run left");
   } catch (e) {
     if (e instanceof IncompleteError) throw e;
     refuseStart(message(e));
   }
+  launchAt = undefined;
   await launchStep("complete the PR", completePr);
-  await chooseQueue(refuseStart);
   for (const ticket of ticketBranches(BRANCH)) {
     const at = landedAt(ticket, SHARED_REF);
     if (at !== undefined) landed.set(ticket, { at });
@@ -1035,19 +1047,19 @@ async function chooseQueue(refuse: (why: string) => void): Promise<void> {
       : { tracker: TRACKER }),
   };
   console.error(`Tracker: ${TRACKER}`);
+  SPEC = resolveSpec();
   requireQueue();
   if (TRACKER === "local") {
     const doubled = await doubledQueue();
     if (doubled && (seeded || force)) STATUS.attend(`Warning: ${doubled}. The loop works the local queue.`);
     else if (doubled) refuse(`${doubled}. Only one queue can be worked: remove the other, or pass --force to use the local one.`);
   }
-  SPEC = resolveSpec();
 }
 
 /** A stray .scratch directory would silently win over a live GitHub queue. Says so, or that it could not be checked. */
 async function doubledQueue(): Promise<string | undefined> {
   try {
-    const open = await withRetry(`read ${SPEC_LABEL} issues`, () => openIssuesWith(SPEC_LABEL).length);
+    const open = await withRetry(`read ${SPEC_LABEL} issues`, () => issuesWith("open", SPEC_LABEL).length);
     return open > 0 ? `${SCRATCH_ISSUES} makes this a local run, but GitHub also has open ${SPEC_LABEL} issues` : undefined;
   } catch (e) {
     return `${SCRATCH_ISSUES} makes this a local run, but GitHub could not be checked for open ${SPEC_LABEL} issues: ${explain(e)}`;
@@ -1074,10 +1086,10 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
   const warnings: string[] = [];
   const would = (what: string): void => void warnings.push(`a launch would ${what}`);
   const refuse = (why: string): void => would(`refuse: ${why}`);
-  planAt = tipOf(BRANCH);
+  launchAt = tipOf(BRANCH);
   try {
     const standing = await withRetry(`read ${BRANCH}`, () => lc.standing());
-    planAt = standing.tip;
+    launchAt = standing.tip;
     const merged = await withRetry("read merged PRs", () => lc.squashMerged(standing));
     if (merged) refuse(merged);
     else if (standing.step === "stop") refuse(standing.why);
@@ -1090,7 +1102,7 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
 
   const closes: number[] = [];
   for (const ticket of ticketBranches(BRANCH)) {
-    const at = TRACKER === "github" && planAt ? landedAt(ticket, planAt) : undefined;
+    const at = TRACKER === "github" && launchAt ? landedAt(ticket, launchAt) : undefined;
     if (at === undefined) {
       if (hasLeftover(ticket)) would(`save what an earlier run left of ticket ${ticket}, which can hand the ticket back`);
       continue;
@@ -1109,11 +1121,11 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
   const stays = ({ number }: { number: number }): boolean => !closes.includes(number);
   const frontier = { ...read, workable: read.workable.filter(stays), remaining: read.remaining.filter(stays), excluded: read.excluded.filter(stays) };
   if (frontier.workable.length > 0) {
-    if (!planAt && LAUNCH.unpushed) refuse(LAUNCH.unpushed);
+    if (!launchAt && LAUNCH.unpushed) refuse(LAUNCH.unpushed);
   } else if (frontier.remaining.length > 0) {
     if (closes.length === 0) would(`stop: ${noneWorkableReason(frontier)}`);
   } else {
-    const nothing = nothingToDo(planAt);
+    const nothing = nothingToDo(launchAt);
     if (nothing) refuse(nothing);
     else would("open or refresh the PR and review it: no ticket is left");
   }
@@ -1123,7 +1135,7 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
 /** Whether a ticket's own branch holds work a launch would save: commits the shared branch lacks, or uncommitted changes. */
 function hasLeftover(ticket: number): boolean {
   const branch = ticketBranch(BRANCH, ticket);
-  if (!isAncestor(quote(`refs/heads/${branch}`), quote(planAt ?? `refs/remotes/origin/${BASE}`))) return true;
+  if (!isAncestor(quote(`refs/heads/${branch}`), quote(launchAt ?? `refs/remotes/origin/${BASE}`))) return true;
   const worktree = worktreeFor(branch);
   return worktree !== undefined && git(`-C ${quote(worktree)} status --porcelain`) !== "";
 }
@@ -2151,9 +2163,9 @@ async function main(): Promise<void> {
       const { frontier, warnings } = await inspectLaunch();
       const { workable, remaining, excluded } = frontier;
       // The planner runs on the shared branch as it is here, and inspection moves nothing.
-      const canRank = planAt !== undefined && tipOf(BRANCH) === planAt;
+      const canRank = launchAt !== undefined && tipOf(BRANCH) === launchAt;
       if (workable.length > 0 && !canRank) {
-        const why = planAt === undefined ? "does not exist yet, and the first launch cuts it" : "here is not at the commit a launch would work from";
+        const why = launchAt === undefined ? "does not exist yet, and the first launch cuts it" : "here is not at the commit a launch would work from";
         warnings.push(`workable is in creation order: ${BRANCH} ${why}`);
       }
       const ranked = canRank ? await runPlanner(workable) : workable;

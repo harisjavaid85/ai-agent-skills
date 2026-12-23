@@ -1248,13 +1248,18 @@ done_ '<outcome>{"result":"closed","reason":""}</outcome>'
     assert.deepEqual([onOrigin(f, "main"), onOrigin(f, "agent/demo")], [main, G(f.target, "rev-parse", "agent/demo")]);
   });
 
-  test("a ready PR that cannot be stalled blocks the push, and the launch stops", () => {
-    const f = github({ number: 1 });
-    const published = withWork(f);
+  /** Commits to agent/demo without publishing it. */
+  const aheadOfOrigin = (f: ReturnType<typeof driverFixture>): void => {
     const ahead = path.join(f.root, "ahead");
     G(f.target, "worktree", "add", "-q", ahead, "agent/demo");
     G(ahead, "commit", "-q", "--allow-empty", "-m", "ahead");
     G(f.target, "worktree", "remove", "--force", ahead);
+  };
+
+  test("a ready PR that cannot be stalled blocks the push, and the launch stops", () => {
+    const f = github({ number: 1 });
+    const published = withWork(f);
+    aheadOfOrigin(f);
     flag(f, "pr.json", JSON.stringify({ labels: ["spec:demo", "ready-for-human"] }));
     flag(f, "pr-edit-fails");
     const r = driver(f, "auto");
@@ -1379,6 +1384,39 @@ done_ '<outcome>{"result":"closed","reason":""}</outcome>'
     assert.ok(readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8").includes("**APPROVED_VERDICT**: `none`"), "a full review");
   });
 
+  test("GitHub: a slug no spec or ticket carries is refused in every phase, before anything is written", () => {
+    const f = github();
+    withWork(f);
+    aheadOfOrigin(f);
+    flag(f, "pr.json", JSON.stringify({ labels: ["ready-for-human"] }));
+    const refs = () => [G(f.target, "for-each-ref"), G(f.root + "/origin.git", "for-each-ref")];
+    const before = refs();
+    for (const phase of [["auto"], ["pr"], ["review"], ["implement", "1"], ["plan"]]) {
+      const r = driver(f, ...phase);
+      assert.deepEqual([r.status, statusOf(r).outcome.result, statusOf(r).outcome.reason], [2, "refused", "No open spec and no ticket carries spec:demo. Wrong slug?"], phase + r.stderr);
+    }
+    assert.deepEqual([calls(f.stub), labelsOf(f), refs()], [[], ["ready-for-human"], before]);
+  });
+
+  test("GitHub: a spec with no ticket goes on, judged against the spec", () => {
+    const f = github({ number: 1 });
+    setIssue(f, 1, { labels: ["spec:demo", "kind:spec"] });
+    withWork(f);
+    const r = driver(f, "auto");
+    assert.deepEqual([r.status, statusOf(r).handed], [0, true], r.stderr);
+    assert.ok(readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8").includes("**SPEC**: `#1`"));
+  });
+
+  test("GitHub: a ticket lookup that fails refuses with the reason, and is not taken for a wrong slug", () => {
+    const f = github({ number: 1 });
+    setIssue(f, 1, { state: "closed" });
+    withWork(f);
+    flag(f, "list-fails", "state=all");
+    const r = driver(f, "auto");
+    assert.deepEqual([r.status, calls(f.stub)], [2, []], r.stderr);
+    assert.match(statusOf(r).outcome.reason, /^Refusing to start: could not look up the demo queue's tickets: [^]*HTTP 500/);
+  });
+
   /** A commit of a person's, adding `file`, pushed to origin's agent/demo from a detached worktree, so the local branch is behind it. */
   const pushedElsewhere = (f: ReturnType<typeof driverFixture>, file = "fix.txt"): string => {
     withWork(f);
@@ -1411,6 +1449,15 @@ done_ '<outcome>{"result":"closed","reason":""}</outcome>'
     assert.deepEqual([r.status, statusOf(r).handed, reviewers(f), implementers(f)], [0, true, 1, 0], r.stderr);
     assert.ok(calls(f.stub).includes("composer mode=auto"), "the PR is refreshed");
     assert.equal(G(f.target, "rev-parse", "agent/demo"), fix);
+  });
+
+  test("a local queue whose branch is behind origin is read as origin has it, its spec included", () => {
+    const f = driverFixture();
+    script(f, "implementer", CLOSES);
+    pushedElsewhere(f, ".scratch/demo/spec.md");
+    const r = driver(f, "implement", "1");
+    assert.deepEqual([r.status, statusOf(r).tickets.closed], [0, [1]], r.stderr);
+    assert.ok(readFileSync(path.join(f.stub, "prompt.implementer"), "utf8").includes("**SPEC**: `.scratch/demo/spec.md`"));
   });
 
   test("nothing open and no work on the branch: auto refuses, and pr too", () => {
