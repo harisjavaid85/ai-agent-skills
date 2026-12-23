@@ -5,10 +5,10 @@ import type { RunStatus } from "./status.mts";
 import { ticketNn, ticketNumber, ticketStatus } from "./ticket-file.mts";
 
 // ---------------------------------------------------------------------------
-// Saving unfinished work. This is the only path that removes a ticket's or a
-// review's branch or worktree, and it saves first: a work-carrying attempt
-// parks in its own local slot (never overwritten), `<shared>.wip-<N>-<k>` for
-// a ticket and `<shared>.review-<k>` for a review; at finalize each open
+// Saving unfinished work. This is the only path that removes a ticket's branch
+// or the review branch, or its worktree, and it saves first: a work-carrying
+// attempt parks in its own local slot (never overwritten), `<shared>.wip-<N>-<k>`
+// for a ticket and `<shared>.review-<k>` for any other session; at finalize each open
 // ticket's highest slot is published to the unnumbered `<shared>.wip-<N>`, and
 // each closed ticket's copies are deleted (lifecycle invariant 10).
 // A local ticket the attempt handed back is recorded on the shared branch first.
@@ -26,15 +26,24 @@ export type Save = {
   ticketFile?: string;
 };
 
-/** Whose work it is: a ticket's attempt, or a review of a PR. */
-export type Owner = { ticket: number } | { review: number };
+/** A session about the whole branch. */
+export type BranchSession = { session: "planner" | "composer" | "review"; pr?: number };
+/** One whose run was killed: nothing says which it was. */
+export const INTERRUPTED = { session: undefined, pr: undefined };
+/** Whose work it is: a ticket's attempt, or a session's. */
+export type Owner = { ticket: number } | BranchSession | typeof INTERRUPTED;
 
 export type SaveCtx = { shared: string; disclaimer: string; status: Pick<RunStatus, "attend" | "settle"> } & ({ tracker: "github" } | { tracker: "local"; queue: LocalQueue });
 
 /** Where the ticket files are, this repo's needs-info label, and how the shared branch is brought level with origin and pushed. */
 export type LocalQueue = { issues: string; needsInfo: string; level: () => Promise<void>; publish: () => Promise<void> };
 
-const subject = (owner: Owner): string => ("ticket" in owner ? `ticket ${owner.ticket}` : `the review of PR #${owner.review}`);
+const ANY_SESSION = "planner, composer or review";
+/** The owner in a sentence; subject() adds the PR it worked on. */
+export const holder = (owner: Owner): string =>
+  "ticket" in owner ? `ticket ${owner.ticket}` : owner.session ? `the ${owner.session}` : `an interrupted ${ANY_SESSION} session`;
+const pr = (owner: Owner, link: string): string => ("ticket" in owner || owner.pr === undefined ? "" : ` ${link} PR #${owner.pr}`);
+const subject = (owner: Owner): string => holder(owner) + pr(owner, "of");
 
 /**
  * Pure so it can be checked without git. On `local` the subject names the ticket
@@ -42,12 +51,13 @@ const subject = (owner: Owner): string => ("ticket" in owner ? `ticket ${owner.t
  * unrelated GitHub issue.
  */
 export function bailOutMessage(ctx: SaveCtx, owner: Owner, save: Save): string {
-  if ("review" in owner) {
+  if (!("ticket" in owner)) {
+    const who = subject(owner);
     return [
-      `Save unfinished review work for PR #${owner.review}`,
+      `Save unfinished ${owner.session ?? ANY_SESSION} work${pr(owner, "for")}`,
       "",
-      `The review of PR #${owner.review} did not finish: ${save.reason}`,
-      "The to-done loop saved the review's unfinished work here.",
+      `${who[0]!.toUpperCase()}${who.slice(1)} did not finish: ${save.reason}`,
+      `The to-done loop saved ${holder(owner)}'s unfinished work here.`,
       "Do not merge this commit as-is, take what is useful after inspection.",
       "",
       ctx.disclaimer,
@@ -72,7 +82,7 @@ export function bailOutMessage(ctx: SaveCtx, owner: Owner, save: Save): string {
 /** The slot above every one the owner has, so the highest is always the latest. */
 function nextSlot(shared: string, owner: Owner): string {
   const above = (taken: number[]): number => Math.max(0, ...taken) + 1;
-  if ("review" in owner) return reviewSlot(shared, above(reviewSlots(shared)));
+  if (!("ticket" in owner)) return reviewSlot(shared, above(reviewSlots(shared)));
   const { ticket } = owner;
   return wipSlot(shared, ticket, above(wipSlots(shared).filter((s) => s.ticket === ticket).map((s) => s.k)));
 }
@@ -200,25 +210,16 @@ export async function saveBailOut(ctx: SaveCtx, branch: string, owner: Owner, sa
 const copyKey = (slot: string): string => `copy ${slot}`;
 const copiesKey = (ticket: number): string => `copies of ticket ${ticket}`;
 
-/** Saves whatever an earlier attempt left on a ticket's branch, then drops the branch's stray remote-tracking ref. */
+/** Saves whatever an earlier attempt left on a ticket's branch, so it can be cut again. */
 export async function clearTicket(ctx: SaveCtx, branch: string, ticket: number): Promise<void> {
   const slot = await saveBailOut(ctx, branch, { ticket }, { reason: "an earlier attempt stopped before saving its work" });
   if (slot) console.error(`   kept ticket ${ticket}'s earlier attempt as ${slot}`);
-  // `git worktree add` resolves through refs/remotes/origin/<branch> when the
-  // local head is gone, recutting the ticket from whatever was published.
-  const remote = `refs/remotes/origin/${branch}`;
-  try {
-    git(`show-ref --verify --quiet ${remote}`);
-    git(`update-ref -d ${remote}`);
-  } catch {
-    /* no stray ref */
-  }
 }
 
-/** Saves what a review left on the review branch, and reports the copy until it is deleted. */
-export async function clearReview(ctx: SaveCtx, branch: string, pr: number, reason = "an earlier review stopped before saving its work"): Promise<string | undefined> {
-  const slot = await saveBailOut(ctx, branch, { review: pr }, { reason });
-  if (slot) ctx.status.attend(`   kept the review's unfinished work as ${slot}`, copyKey(slot));
+/** Saves what a session left on the review branch, so it can be cut again, and reports the copy until it is deleted. By default what a killed run left. */
+export async function clearReview(ctx: SaveCtx, branch: string, owner: BranchSession | typeof INTERRUPTED = INTERRUPTED, reason = "its run stopped before saving its work"): Promise<string | undefined> {
+  const slot = await saveBailOut(ctx, branch, owner, { reason });
+  if (slot) ctx.status.attend(`   kept ${holder(owner)}'s unfinished work as ${slot}`, copyKey(slot));
   return slot;
 }
 
@@ -318,7 +319,7 @@ function nameForeignCopies(ctx: SaveCtx, saved: Set<number>, isClosed: (ticket: 
   }
 }
 
-/** Lifecycle invariant 10, at hand-over: deletes what the spec's reviews saved. */
+/** Lifecycle invariant 10, at hand-over: deletes what was saved of the sessions about the whole branch. */
 export function dropReviewCopies(ctx: SaveCtx): void {
   dropCopies(ctx, reviewSlots(ctx.shared).sort((a, b) => a - b).map((k) => reviewSlot(ctx.shared, k)));
 }

@@ -18,7 +18,7 @@ You are the PR composer for spec `{{SPEC_SLUG}}`. Open or refresh the draft pull
 **Discipline**: {{DISCIPLINE}}
 
 1. **Compose the caller extra block** below whenever the loop stopped early (`partial` mode) or there is stuck work (**WIP_BRANCHES** is non-empty). In `complete` mode with no stuck work, pass no block: `open-pr`'s own enrichment already reports **SPEC** (no spec section when `none`) and every closed ticket, and there is nothing unfinished to describe.
-2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft base={{BASE}} tracker={{TRACKER}} spec={{SPEC}}`, passing the block as the caller extra block when there is one, and telling it that `{{BRANCH}}` is already published, so it must push nothing: every push is the loop's. It owns existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop.
+2. **Call the Skill tool with "open-pr"** as `auto {{SPEC_SLUG}} draft head={{BRANCH}} base={{BASE}} tracker={{TRACKER}} spec={{SPEC}}`, passing the block as the caller extra block when there is one, and telling it that `{{BRANCH}}` is already published, so it must push nothing: every push is the loop's. It owns existing-PR detection, the title, the standard body sections, and the spec enrichment that links the parent and the closed tickets. If it reports nothing to PR (no commits ahead of the base) say so and stop.
 3. Report the PR number and URL it returns.
 
 Leave the PR's labels and assignee to the loop. The PR stays a draft.
@@ -32,7 +32,7 @@ In `partial` mode, look up each **REMAINING** ticket's current triage role (its 
 Write every ticket as `<ref>`, in the form its tracker resolves:
 
 - **`github`**: `#<n>`.
-- **`local`**: `[<NN>](<repo-url>/blob/<sha>/.scratch/{{SPEC_SLUG}}/issues/<NN>-<slug>.md)`, from `gh repo view --json url -q .url` and `git rev-parse HEAD`. A bare `#<NN>` here would auto-link to whichever issue holds that number, which is a different ticket entirely.
+- **`local`**: `[<NN>](<repo-url>/blob/<sha>/.scratch/{{SPEC_SLUG}}/issues/<NN>-<slug>.md)`, from `gh repo view --json url -q .url` and `git rev-parse {{BRANCH}}`. A bare `#<NN>` here would auto-link to whichever issue holds that number, which is a different ticket entirely.
 
 Each entry in **WIP_BRANCHES** names the `branch` holding `ticket`'s latest attempt. It is on origin unless the entry has a `why`: then the branch exists only on the machine that ran the loop, and `why` says what kept it from being published. List each under **Stuck work** by that branch name, and point the reader at the bail-out summary the implementer left on ticket `<ref>` or, when it left none, the branch's last commit, whose message says why the attempt stopped.
 

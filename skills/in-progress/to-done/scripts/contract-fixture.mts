@@ -39,6 +39,8 @@ export function stubs(dir: string): string {
   writeFileSync(path.join(bin, "codex"), "#!/bin/sh\necho codex 9.9.9\n", { mode: 0o755 });
   return bin;
 }
+/** What a script of a role, or a stub, wrote to $STUB_DIR/<name>, trimmed. */
+export const noted = (f: { stub: string }, name: string): string => readFileSync(path.join(f.stub, name), "utf8").trim();
 export const calls = (stub: string): string[] =>
   existsSync(path.join(stub, "calls")) ? readFileSync(path.join(stub, "calls"), "utf8").trim().split("\n") : [];
 

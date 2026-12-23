@@ -15,7 +15,7 @@ import { z } from "zod";
 import { commitOf, explain, git, message, quote, sh, word } from "./git.mts";
 import { causes, classify, ContractError, IncompleteError, Refusal, RemoteError } from "./failures.mts";
 import { branchExists, commitOnto, isAncestor, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf, worktreeFor } from "./branches.mts";
-import { clearReview, clearTicket, dropReviewCopies, publishStuckBranches, saveBailOut, stuckTickets, type Save, type SaveCtx, type StuckBranch } from "./save.mts";
+import { clearReview, clearTicket, dropReviewCopies, holder, INTERRUPTED, publishStuckBranches, saveBailOut, stuckTickets, type BranchSession, type SaveCtx, type StuckBranch } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
 import { blockFor, Diverged, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, type Attempt, type Config as LifecycleConfig, type Standing } from "./lifecycle.mts";
 import { RunStatus } from "./status.mts";
@@ -201,7 +201,7 @@ const LIMITS = {
   wallTimeMs: 6 * 60 * 60 * 1000,
   ticketTries: 3, // the third dispatch forces a bail-out
   consecutiveFailures: 4, // circuit breaker; any closed ticket resets it
-  transientRetries: 3, // per phase, on top of the ticket-level retry
+  transientRetries: 3, // waits for a fault to pass, before it stops the run
   retryBaseMs: 30_000, // doubles each attempt
   implementerIdleSeconds: 1200,
 };
@@ -464,13 +464,12 @@ async function runSession(session: string, opts: SessionOptions): Promise<RunRes
  * would run the phase in the host's own working tree. `deps` gates the copied
  * `node_modules` and the repo's install command together.
  */
-const phaseOpts = ({ branch, base, deps }: { branch: string; base?: string; deps: boolean }) => {
+const phaseOpts = ({ branch, deps }: { branch: string; deps: boolean }) => {
   const setup = setting("SETUP");
   return {
     branchStrategy: {
       type: "branch" as const,
       branch,
-      ...(base ? { baseBranch: base } : {}),
     },
     copyToWorktree: deps && existsSync(path.resolve("node_modules")) ? ["node_modules"] : [],
     hooks: {
@@ -492,7 +491,23 @@ const phaseOpts = ({ branch, base, deps }: { branch: string; base?: string; deps
 // failures.mts).
 // ---------------------------------------------------------------------------
 
-/** Sandcastle fails fast on provider errors; without this one 429 ends the run. */
+/** Waits before the try after a failure, the `failures`th in a row. Throws when waiting cannot cure it, or has not by now. */
+async function waitOut(label: string, e: unknown, failures: number): Promise<void> {
+  if (e instanceof IncompleteError) throw e;
+  const kind = classify(e);
+  if (kind === "systemic") {
+    throw new IncompleteError(`${label} hit a systemic fault: ${message(e)}`);
+  }
+  if (kind === "local" || failures > LIMITS.transientRetries) throw e;
+  const waitMs = LIMITS.retryBaseMs * 2 ** (failures - 1);
+  console.error(
+    `   ${label}: transient failure, retrying in ${waitMs / 1000}s ` +
+      `(${failures}/${LIMITS.transientRetries}): ${message(e)}`,
+  );
+  await sleep(waitMs);
+}
+
+/** Sandcastle fails fast on provider errors; without this one 429 ends the run. For a step that starts from the facts each time (invariant 13). */
 async function withRetry<T>(label: string, fn: () => Promise<T> | T): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     // A turn of the event loop, so a signal that came during synchronous work ends the run here.
@@ -500,18 +515,7 @@ async function withRetry<T>(label: string, fn: () => Promise<T> | T): Promise<T>
     try {
       return await fn();
     } catch (e) {
-      if (e instanceof IncompleteError) throw e;
-      const kind = classify(e);
-      if (kind === "systemic") {
-        throw new IncompleteError(`${label} hit a systemic fault: ${message(e)}`);
-      }
-      if (kind === "local" || attempt > LIMITS.transientRetries) throw e;
-      const waitMs = LIMITS.retryBaseMs * 2 ** (attempt - 1);
-      console.error(
-        `   ${label}: transient failure, retrying in ${waitMs / 1000}s ` +
-          `(${attempt}/${LIMITS.transientRetries}): ${message(e)}`,
-      );
-      await sleep(waitMs);
+      await waitOut(label, e, attempt);
     }
   }
 }
@@ -532,15 +536,14 @@ async function runPhase<T>(name: string, fn: () => Promise<T>): Promise<T> {
   STATUS.update((s) => {
     s.phase = name;
   });
+  const file = path.join(LOG_DIR, `${name}.log`);
+  const logged = (): string => (existsSync(file) ? readFileSync(file, "utf8") : "");
+  const earlier = logged().length; // sandcastle appends each try's to the last
   try {
     return await fn();
   } catch (e) {
-    let log: string;
-    try {
-      log = readFileSync(path.join(LOG_DIR, `${name}.log`), "utf8");
-    } catch {
-      throw e;
-    }
+    const log = logged().slice(earlier);
+    if (!log) throw e;
     const tail = log.split("\n").filter(Boolean).slice(-PHASE_TAIL_LINES);
     console.error(`   ${name} failed. Last ${tail.length} line(s) of ${name}.log:`);
     for (const line of tail) console.error(`   | ${line}`);
@@ -1100,7 +1103,7 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
   for (const ticket of ticketBranches(BRANCH)) {
     const at = TRACKER === "github" && launchAt ? landedAt(ticket, launchAt) : undefined;
     if (at === undefined) {
-      if (hasLeftover(ticket)) would(`save what an earlier run left of ticket ${ticket}, which can hand the ticket back`);
+      if (hasLeftover(ticketBranch(BRANCH, ticket))) would(`save what an earlier run left of ticket ${ticket}, which can hand the ticket back`);
       continue;
     }
     try {
@@ -1112,6 +1115,8 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
       would(`try to close ticket ${ticket}, whose work is on ${BRANCH}, but ${message(e)}`);
     }
   }
+
+  if (branchExists(REVIEW_BRANCH) && hasLeftover(REVIEW_BRANCH)) would(`save what ${holder(INTERRUPTED)} left`);
 
   const read = await withRetry("frontier", computeFrontier);
   const stays = ({ number }: { number: number }): boolean => !closes.includes(number);
@@ -1128,9 +1133,8 @@ async function inspectLaunch(): Promise<{ frontier: Frontier; warnings: string[]
   return { frontier, warnings };
 }
 
-/** Whether a ticket's own branch holds work a launch would save: commits the shared branch lacks, or uncommitted changes. */
-function hasLeftover(ticket: number): boolean {
-  const branch = ticketBranch(BRANCH, ticket);
+/** Whether a session's branch holds work a launch would save: commits the shared branch lacks, or uncommitted changes. */
+function hasLeftover(branch: string): boolean {
   if (!isAncestor(`refs/heads/${branch}`, launchAt ?? `refs/remotes/origin/${BASE}`)) return true;
   const worktree = worktreeFor(branch);
   return worktree !== undefined && git(`-C ${quote(worktree)} status --porcelain`) !== "";
@@ -1174,15 +1178,21 @@ function fastForwardShared(to: string): boolean {
   return isAncestor(at, to) && moveBranch(BRANCH, git(`rev-parse ${quote(to)}`), at);
 }
 
-/** Recuts start here: whatever an earlier attempt left is saved first (save.mts). */
+/** Lifecycle invariant 13: before a cut, whatever an earlier try left is saved (save.mts). */
 const clearTicketBranch = (ticket: number): Promise<void> => clearTicket(saveCtx, ticketBranch(BRANCH, ticket), ticket);
 
-/** Lifecycle invariant 9: before the first queue read, saves what a killed run left on any ticket's branch. A landed ticket's branch is no leftover: it says the ticket is still to be closed. */
+/** Lifecycle invariant 13: cuts a session's branch new, once what was on it is saved. Here, not in sandcastle, which would start from a published branch of that name. */
+function cutBranch(branch: string, at: string): void {
+  if (!moveBranch(branch, at, undefined)) throw new IncompleteError(`could not cut ${branch}: someone made it meanwhile`);
+}
+
+/** Lifecycle invariant 9: before the first queue read, saves what a killed run left on any session's branch. A landed ticket's branch is no leftover: it says the ticket is still to be closed. */
 async function saveLeftovers(): Promise<void> {
   const tickets = ticketBranches(BRANCH).filter((ticket) => !landed.has(ticket));
-  if (tickets.length === 0) return;
-  ensureSharedBranch(); // a save measures the attempt against it
+  if (tickets.length === 0 && !branchExists(REVIEW_BRANCH)) return;
+  ensureSharedBranch(); // a save measures the work against it
   for (const ticket of tickets) await clearTicketBranch(ticket);
+  await clearReview(saveCtx, REVIEW_BRANCH);
 }
 
 /** The local ticket file for the save commit's `Ticket:` line; `undefined` on `github`. */
@@ -1192,13 +1202,32 @@ function ticketFilePath(ticket: number): string | undefined {
   return file ? `${SCRATCH_ISSUES}/${file}` : undefined;
 }
 
-function bailSave(ticket: number, reason: string, attempt: number, tries: number): Save {
-  return { reason, attempt, tries, ticketFile: ticketFilePath(ticket) };
-}
-
 // ---------------------------------------------------------------------------
 // Phases
 // ---------------------------------------------------------------------------
+
+/**
+ * Lifecycle invariant 13: one session about the whole branch, on the review
+ * branch cut new at `start`. `session` runs it and lands what may land; the rest is saved
+ * as `owner`'s, `why` saying what kept it. Returns the copy, if there is one.
+ */
+async function onReviewBranch<T>(owner: BranchSession, start: string, session: () => Promise<T>, why: () => string): Promise<{ result: T; slot?: string }> {
+  await clearReview(saveCtx, REVIEW_BRANCH);
+  cutBranch(REVIEW_BRANCH, start);
+  let result: T;
+  try {
+    result = await session();
+  } catch (e) {
+    try {
+      await clearReview(saveCtx, REVIEW_BRANCH, owner, message(e));
+    } catch (saveErr) {
+      STATUS.attend(`   could not save the ${owner.session}'s work: ${message(saveErr)}`);
+    }
+    throw e;
+  }
+  return { result, slot: await clearReview(saveCtx, REVIEW_BRANCH, owner, why()) };
+}
+const LEFT_WORK = (): string => "it left work, and was to leave none";
 
 const rankingSchema = z.object({
   order: z.array(z.number()),
@@ -1216,26 +1245,28 @@ async function runPlanner(workable: Ticket[]): Promise<Ticket[]> {
 
   let order: number[];
   try {
-    const result = await runPhase("planner", () =>
-      runSession("planner", {
-        ...phaseOpts({ branch: BRANCH, deps: false }),
-        name: "planner",
-        agent: agentFor("planner"),
-        promptFile: promptPath("planner.md"),
-        promptArgs: {
-          SPEC_SLUG: slug,
-          SPEC,
-          WORKABLE: JSON.stringify(workable),
-          DISCIPLINE,
-        },
-        completionSignal: COMPLETION_SIGNAL,
-        output: Output.object({
-          tag: "plan",
-          schema: rankingSchema,
-          maxRetries: 1,
+    const planner = () =>
+      runPhase("planner", () =>
+        runSession("planner", {
+          ...phaseOpts({ branch: REVIEW_BRANCH, deps: false }),
+          name: "planner",
+          agent: agentFor("planner"),
+          promptFile: promptPath("planner.md"),
+          promptArgs: {
+            SPEC_SLUG: slug,
+            SPEC,
+            WORKABLE: JSON.stringify(workable),
+            DISCIPLINE,
+          },
+          completionSignal: COMPLETION_SIGNAL,
+          output: Output.object({
+            tag: "plan",
+            schema: rankingSchema,
+            maxRetries: 1,
+          }),
         }),
-      }),
-    );
+      );
+    const { result } = await onReviewBranch({ session: "planner" }, tipOf(BRANCH)!, planner, LEFT_WORK);
     if (result.output.error) {
       return fallback(`${result.output.error.code}: ${result.output.error.message}`);
     }
@@ -1262,7 +1293,7 @@ const outcomeSchema = z.object({
 async function runImplementer(ticket: number, branch: string) {
   return runPhase(`implementer-${ticket}`, () =>
     runSession(`implementer-${ticket}`, {
-      ...phaseOpts({ branch, base: BRANCH, deps: true }),
+      ...phaseOpts({ branch, deps: true }),
       name: `implementer-${ticket}`,
       agent: agentFor("implementer"),
       promptFile: promptPath("implementer.md"),
@@ -1324,28 +1355,30 @@ async function runPrComposer(
     console.error(`   Not composing: ${e.message}`);
     return;
   }
-  await runPhase("pr-composer", () =>
-    runSession("pr-composer", {
-      ...phaseOpts({ branch: BRANCH, deps: false }),
-      name: "pr-composer",
-      agent: agentFor("prComposer"),
-      promptFile: promptPath("pr-composer.md"),
-      promptArgs: {
-        SPEC_SLUG: slug,
-        SPEC,
-        TRACKER,
-        BRANCH,
-        BASE,
-        MODE: mode,
-        INCOMPLETE_REASON: reason,
-        REMAINING: JSON.stringify(titlesOnly(frontier.remaining)),
-        EXCLUDED: JSON.stringify(frontier.excluded),
-        WIP_BRANCHES: JSON.stringify(stuck),
-        DISCIPLINE,
-      },
-      completionSignal: COMPLETION_SIGNAL,
-    }),
-  );
+  const composer = () =>
+    runPhase("pr-composer", () =>
+      runSession("pr-composer", {
+        ...phaseOpts({ branch: REVIEW_BRANCH, deps: false }),
+        name: "pr-composer",
+        agent: agentFor("prComposer"),
+        promptFile: promptPath("pr-composer.md"),
+        promptArgs: {
+          SPEC_SLUG: slug,
+          SPEC,
+          TRACKER,
+          BRANCH,
+          BASE,
+          MODE: mode,
+          INCOMPLETE_REASON: reason,
+          REMAINING: JSON.stringify(titlesOnly(frontier.remaining)),
+          EXCLUDED: JSON.stringify(frontier.excluded),
+          WIP_BRANCHES: JSON.stringify(stuck),
+          DISCIPLINE,
+        },
+        completionSignal: COMPLETION_SIGNAL,
+      }),
+    );
+  await onReviewBranch({ session: "composer" }, tipOf(BRANCH)!, composer, LEFT_WORK);
 }
 
 const reviewOutcomeSchema = z.object({ kept: z.string() });
@@ -1361,8 +1394,8 @@ function reviewPostcondition(kept: unknown, reviewStart: string): string | undef
 }
 
 /**
- * Runs the reviewer once, on its own branch cut at reviewStart: the loop lands
- * its whole fixes up to the commit it reports and saves the rest. Only a
+ * Runs the reviewer once, on the review branch cut at reviewStart: the loop
+ * lands its whole fixes up to the commit it reports and saves the rest. Only a
  * verdict this attempt posts counts, and only if it finished. Returns what the
  * PR is missing, without starting a session, when it is not ready for review.
  * `since`: the since= argument; without it the review is full.
@@ -1384,71 +1417,54 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string, 
     fail(`Cannot review PR #${pr}: ${refusal.problem}.\nFix that, then run the review on its own: ${rerun("review", since)}`);
   }
 
-  await clearReview(saveCtx, REVIEW_BRANCH, pr);
   const fixedPoint = approval?.commit ?? forkPoint;
   let kept = reviewStart;
   let unfinished: string | undefined;
-  try {
-    const result = await runPhase("pr-reviewer", () =>
-      runSession("pr-reviewer", {
-        ...phaseOpts({ branch: REVIEW_BRANCH, base: reviewStart, deps: true }),
-        name: "pr-reviewer",
-        agent: agentFor("prReviewer"),
-        promptFile: promptPath("pr-reviewer.md"),
-        promptArgs: {
-          SPEC_SLUG: slug,
-          SPEC,
-          TRACKER,
-          BRANCH: REVIEW_BRANCH,
-          BASE,
-          FIXED_POINT: fixedPoint,
-          FORK_POINT: forkPoint,
-          APPROVED_VERDICT: approval?.verdict ?? "none",
-          PR: String(pr),
-          REVIEW_MARKER,
-          DISCIPLINE,
-          DISCLAIMER,
-        },
-        completionSignal: COMPLETION_SIGNAL,
-        output: Output.object({ tag: "outcome", schema: reviewOutcomeSchema, maxRetries: 1 }),
-      }),
-    );
-    const checked = reviewPostcondition(result.output.kept, reviewStart);
-    if (checked) kept = checked;
-    else unfinished = "it reported no valid outcome";
-  } catch (e) {
-    const noOutcome = causes(e).some((c) => c instanceof StructuredOutputError) && classify(e) !== "systemic";
-    if (!noOutcome) {
-      await saveStoppedReview(pr, e);
-      throw e;
+  const review = async (): Promise<void> => {
+    try {
+      const result = await runPhase("pr-reviewer", () =>
+        runSession("pr-reviewer", {
+          ...phaseOpts({ branch: REVIEW_BRANCH, deps: true }),
+          name: "pr-reviewer",
+          agent: agentFor("prReviewer"),
+          promptFile: promptPath("pr-reviewer.md"),
+          promptArgs: {
+            SPEC_SLUG: slug,
+            SPEC,
+            TRACKER,
+            BRANCH: REVIEW_BRANCH,
+            BASE,
+            FIXED_POINT: fixedPoint,
+            FORK_POINT: forkPoint,
+            APPROVED_VERDICT: approval?.verdict ?? "none",
+            PR: String(pr),
+            REVIEW_MARKER,
+            DISCIPLINE,
+            DISCLAIMER,
+          },
+          completionSignal: COMPLETION_SIGNAL,
+          output: Output.object({ tag: "outcome", schema: reviewOutcomeSchema, maxRetries: 1 }),
+        }),
+      );
+      const checked = reviewPostcondition(result.output.kept, reviewStart);
+      if (checked) kept = checked;
+      else unfinished = "it reported no valid outcome";
+    } catch (e) {
+      const noOutcome = causes(e).some((c) => c instanceof StructuredOutputError) && classify(e) !== "systemic";
+      if (!noOutcome) throw e;
+      unfinished = "it reported no valid outcome";
     }
-    unfinished = "it reported no valid outcome";
-  }
-
-  try {
     await bringLevel();
-  } catch (e) {
-    await saveStoppedReview(pr, e);
-    throw e;
-  }
-  if (tipOf(BRANCH) === reviewStart && fastForwardShared(kept)) {
-    if (kept !== reviewStart) console.error(`   review kept ${git(`rev-parse --short ${kept}`)} on ${BRANCH}`);
-  } else {
-    // Not thrown: handOver then names the commits, and the PR stays stalled.
-    unfinished ??= `${BRANCH} moved during the review`;
-  }
-  const slot = await clearReview(saveCtx, REVIEW_BRANCH, pr, unfinished ?? "a fix was blocked");
+    if (tipOf(BRANCH) === reviewStart && fastForwardShared(kept)) {
+      if (kept !== reviewStart) console.error(`   review kept ${git(`rev-parse --short ${kept}`)} on ${BRANCH}`);
+    } else {
+      // Not thrown: handOver then names the commits, and the PR stays stalled.
+      unfinished ??= `${BRANCH} moved during the review`;
+    }
+  };
+  const { slot } = await onReviewBranch({ session: "review", pr }, reviewStart, review, () => unfinished ?? "a fix was blocked");
   if (slot) unfinished ??= "a fix was blocked";
   return { before, range: { start: fixedPoint, end: kept }, unfinished };
-}
-
-/** Nothing lands from a review that stopped: its branch is saved whole. */
-async function saveStoppedReview(pr: number, e: unknown): Promise<void> {
-  try {
-    await clearReview(saveCtx, REVIEW_BRANCH, pr, message(e));
-  } catch (saveErr) {
-    STATUS.attend(`   could not save the review's work: ${message(saveErr)}`);
-  }
 }
 
 /**
@@ -1530,7 +1546,7 @@ async function finalize(
 
   // Every PR lands stalled; only a finished review promotes it, so a run that
   // dies anywhere still leaves an accurate signal.
-  const failure = lc.adopt(assignee);
+  const failure = await withRetry("complete the PR", () => lc.adopt(assignee));
   const pr = lc.pr;
   if (pr === undefined && mode === "complete") return STATUS.say(`   ${failure}`, undefined, { reason: true });
   if (failure) STATUS.attend(`   ${failure}`, PR_KEY);
@@ -1565,16 +1581,67 @@ async function publishStuck(): Promise<StuckBranch[]> {
 // The loop
 // ---------------------------------------------------------------------------
 
-// Every dispatch, the automatic loop's or the implement phase's, goes through
-// startTicket, then landTicket or parkTicket.
+/** How a try at a ticket ended. `faulted`: a service's fault stopped its session, which says nothing of the ticket. */
+type Tried = { end: "landed"; output: z.infer<typeof outcomeSchema> } | { end: "failed"; why: string; handedBack: boolean } | { end: "faulted"; fault: unknown };
 
-/** One attempt at a ticket, on the ticket's own branch. */
-type Dispatch = { ticket: number; branch: string; attempt: number; tries: number };
-
-function startTicket({ ticket, attempt, tries }: Dispatch, title: string): void {
+/**
+ * Lifecycle invariant 13: one try at a ticket, on the ticket's own branch cut
+ * new, for `auto` and `implement` alike. Landing ends it, and leaves its branch
+ * (invariant 9); any other end saves its work first. Throws when the run cannot
+ * go on: the work cannot be saved, or the loop's own next step fails.
+ */
+async function tryTicket({ number: ticket, title }: Ticket, attempt: number, tries: number): Promise<Tried> {
+  const branch = ticketBranch(BRANCH, ticket);
   STATUS.say(`→ ticket ${ticket} (attempt ${attempt}/${tries}): ${title}`, (s) => {
     s.current = { ticket, attempt };
   });
+  await clearTicketBranch(ticket);
+  cutBranch(branch, tipOf(BRANCH)!);
+
+  const done = (): void => STATUS.update((s) => void (s.current = null));
+  const save = async (reason: string): Promise<void> => {
+    await saveBailOut(saveCtx, branch, { ticket }, { reason, attempt, tries, ticketFile: ticketFilePath(ticket) });
+    recordStuck();
+    done();
+  };
+  /** Where the run stops anyway: a failed save is reported, and what stopped it stays the reason. */
+  const saveStopped = (e: unknown): Promise<void> =>
+    save(message(e)).catch((saveErr) => {
+      STATUS.attend(`   could not save ticket ${ticket}: ${message(saveErr)}`);
+      recordStuck();
+    });
+  const failed = async (why: string, handedBack = false): Promise<Tried> => {
+    await save(why);
+    return { end: "failed", why, handedBack };
+  };
+
+  let result: Awaited<ReturnType<typeof runImplementer>>;
+  try {
+    result = await runImplementer(ticket, branch);
+  } catch (fault) {
+    const kind = classify(fault);
+    if (kind === "local") return failed(message(fault));
+    await (kind === "systemic" ? saveStopped(fault) : save(message(fault)));
+    return { end: "faulted", fault };
+  }
+  const why = implementerPostcondition(ticket, result, branch);
+  if (why) return failed(why, result.output.result === "bailed");
+
+  let at: number | undefined;
+  try {
+    await bringLevel();
+    const now = Date.now();
+    if (fastForwardShared(`refs/heads/${branch}`)) at = now;
+  } catch (e) {
+    await saveStopped(e);
+    throw e;
+  }
+  // Someone committed to the shared branch meanwhile, and nobody tested the two together.
+  if (at === undefined) return failed(`${BRANCH} moved while it was being built`);
+  landed.set(ticket, { at });
+  await publish();
+  done();
+  return { end: "landed", output: result.output };
 }
 
 type Issue = { closed: boolean; labels: string[] };
@@ -1694,49 +1761,6 @@ async function finishTicket(ticket: number): Promise<void> {
   recordStuck();
 }
 
-/**
- * A finished ticket lands on the shared branch, is published, and only then
- * counts as closed. Returns why it did not land: someone committed to the shared
- * branch while it was built, and nobody tested the two together.
- */
-async function landTicket(dispatch: Dispatch): Promise<string | undefined> {
-  const { ticket, branch } = dispatch;
-  try {
-    await bringLevel();
-  } catch (e) {
-    await parkStopped(dispatch, e);
-    throw e;
-  }
-  const at = Date.now();
-  if (!fastForwardShared(`refs/heads/${branch}`)) return `${BRANCH} moved while it was being built`;
-  landed.set(ticket, { at });
-  await publish();
-  STATUS.update((s) => {
-    s.current = null;
-  });
-  return undefined;
-}
-
-/** The work survives on its parked slot, carrying whatever was reached. Returns the line that says so. */
-async function parkTicket({ ticket, branch, attempt, tries }: Dispatch, failed: string): Promise<string> {
-  await saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, failed, attempt, tries));
-  recordStuck();
-  STATUS.update((s) => {
-    s.current = null;
-  });
-  return `   ticket ${ticket} did not close: ${failed}`;
-}
-
-/** Parks a ticket whose session threw, before the run stops. A failed save is reported; the session's reason still wins. */
-async function parkStopped({ ticket, branch, attempt, tries }: Dispatch, e: unknown): Promise<void> {
-  try {
-    await saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, message(e), attempt, tries));
-  } catch (saveErr) {
-    STATUS.attend(`   could not save ticket ${ticket}: ${message(saveErr)}`);
-  }
-  recordStuck();
-}
-
 /** Counts the tickets by why they are left, so the partial PR points a human at each. */
 function noneWorkableReason(frontier: Frontier): string {
   const left = frontier.remaining.map(({ number }) => ({ number, kind: whyLeft(number, frontier)?.kind }));
@@ -1753,10 +1777,13 @@ function noneWorkableReason(frontier: Frontier): string {
   return `${frontier.remaining.length} ticket(s) remain, none workable: ${parts.join("; ")}. Left for a human.`;
 }
 
+const didNotClose = (ticket: number, why: string): string => `   ticket ${ticket} did not close: ${why}`;
+
 async function auto(): Promise<void> {
   const startedAt = Date.now();
   const tries = new Map<number, number>();
   let consecutiveFailures = 0;
+  let faults = 0; // in a row
   let finalized = false;
   let frontier = await withRetry("frontier", computeFrontier);
   if (frontier.remaining.length === 0) {
@@ -1792,40 +1819,24 @@ async function auto(): Promise<void> {
       const ticket = (await runPlanner(frontier.workable))[0]!;
 
       const attempt = (tries.get(ticket.number) ?? 0) + 1;
-      tries.set(ticket.number, attempt);
-
-      const branch = ticketBranch(BRANCH, ticket.number);
-      const dispatch = { ticket: ticket.number, branch, attempt, tries: LIMITS.ticketTries };
-      startTicket(dispatch, ticket.title);
-
-      // Recut from the current tip: a retry must not inherit the failed tree.
-      await clearTicketBranch(ticket.number);
-
-      let failed: string | undefined;
-      let handedBack = false;
-      try {
-        const result = await withRetry(`implementer-${ticket.number}`, () =>
-          runImplementer(ticket.number, branch),
-        );
-        handedBack = result.output.result === "bailed";
-        failed = implementerPostcondition(ticket.number, result, branch);
-      } catch (e) {
-        if (e instanceof IncompleteError) {
-          await parkStopped(dispatch, e);
-          throw e;
-        }
-        failed = message(e);
+      const tried = await tryTicket(ticket, attempt, LIMITS.ticketTries);
+      if (tried.end === "faulted") {
+        // Then the queue decides again: the ticket may be handed back, closed or blocked by now.
+        await waitOut(`implementer-${ticket.number}`, tried.fault, ++faults).catch((e: unknown) => {
+          throw e instanceof IncompleteError ? e : new IncompleteError(message(e));
+        });
+        continue;
       }
-
-      failed ??= await landTicket(dispatch);
-      if (!failed) {
+      faults = 0;
+      if (tried.end === "landed") {
         consecutiveFailures = 0;
         continue;
       }
 
-      STATUS.say(await parkTicket(dispatch, failed));
+      STATUS.say(didNotClose(ticket.number, tried.why));
+      tries.set(ticket.number, attempt);
       consecutiveFailures++;
-      if (handedBack) skipped.set(ticket.number, "handed back");
+      if (tried.handedBack) skipped.set(ticket.number, "handed back");
       else if (attempt >= LIMITS.ticketTries) skipped.set(ticket.number, "out of tries");
       noteTickets(frontier);
       if (consecutiveFailures >= LIMITS.consecutiveFailures) {
@@ -2138,13 +2149,17 @@ async function main(): Promise<void> {
     case "plan": {
       const { frontier, warnings } = await inspectLaunch();
       const { workable, remaining, excluded } = frontier;
-      // The planner runs on the shared branch as it is here, and inspection moves nothing.
-      const canRank = launchAt !== undefined && tipOf(BRANCH) === launchAt;
-      if (workable.length > 0 && !canRank) {
-        const why = launchAt === undefined ? "does not exist yet, and the first launch cuts it" : "here is not at the commit a launch would work from";
-        warnings.push(`workable is in creation order: ${BRANCH} ${why}`);
-      }
-      const ranked = canRank ? await runPlanner(workable) : workable;
+      // The planner reads the shared branch as it is here, on the review branch cut new, and inspection moves nothing that exists.
+      const unranked =
+        launchAt === undefined
+          ? `${BRANCH} does not exist yet, and the first launch cuts it`
+          : tipOf(BRANCH) !== launchAt
+            ? `${BRANCH} here is not at the commit a launch would work from`
+            : branchExists(REVIEW_BRANCH)
+              ? `${REVIEW_BRANCH} is left from an interrupted session, and ranking would move it`
+              : undefined;
+      if (workable.length > 0 && unranked) warnings.push(`workable is in creation order: ${unranked}`);
+      const ranked = unranked ? workable : await runPlanner(workable);
       console.log(JSON.stringify({ base: BASE, workable: titlesOnly(ranked), remaining: titlesOnly(remaining), excluded, warnings }, null, 2));
       return;
     }
@@ -2157,48 +2172,8 @@ async function main(): Promise<void> {
         return;
       }
       stopIfUnclosed(ticket);
-      // The one dispatch rule, named or picked: only a workable ticket of this queue.
-      const frontier = await withRetry("frontier", computeFrontier);
-      const named = frontier.workable.find((t) => t.number === ticket);
-      if (!named) {
-        const excluded = frontier.excluded.find((t) => t.number === ticket);
-        const why = excluded
-          ? excluded.reason
-          : frontier.remaining.some((t) => t.number === ticket)
-            ? "it is not agent-ready, or an open ticket blocks it"
-            : `it is not an open ticket in the ${slug} queue`;
-        if (excluded) STATUS.settle(ticketKey(ticket)); // the reason says it
-        return refuseStart(`ticket ${ticket} is not workable: ${why}.`);
-      }
-      ensureSharedBranch();
-      await bringLevel();
-      const dispatch = { ticket, branch: ticketBranch(BRANCH, ticket), attempt: 1, tries: 1 };
-      startTicket(dispatch, named.title);
-      await clearTicketBranch(ticket);
-      let result: Awaited<ReturnType<typeof runImplementer>>;
-      let failure: string | undefined;
-      try {
-        result = await runImplementer(ticket, dispatch.branch).catch(async (e: unknown) => {
-          await parkStopped(dispatch, e);
-          throw e;
-        });
-        failure = implementerPostcondition(ticket, result, dispatch.branch) ?? (await landTicket(dispatch));
-        if (failure) STATUS.say(await parkTicket(dispatch, failure), undefined, { reason: true });
-      } finally {
-        await retryPr();
-      }
-      if (failure) {
-        if (result.output.result === "bailed") {
-          skipped.set(ticket, "handed back");
-          noteTickets(frontier);
-        }
-        process.exit(2);
-      }
-      stopIfUnclosed(ticket);
-      if (!STATUS.status.tickets.closed.includes(ticket)) {
-        throw new IncompleteError(`ticket ${ticket} was reopened after its work landed, so it stays open; relaunch to build it again`);
-      }
-      console.log(JSON.stringify(result.output, null, 2));
+      const closed = await implement(ticket).finally(retryPr);
+      if (!closed) process.exit(2);
       return;
     }
 
@@ -2210,13 +2185,9 @@ async function main(): Promise<void> {
       await bringLevel();
       // Every PR this phase leaves is stalled: the review alone marks one ready.
       await publish();
-      await runPrComposer(
-        mode,
-        mode === "partial" ? "run by hand" : "",
-        frontier,
-        await publishStuck(),
-      );
-      const failure = lc.adopt(ASSIGNEE);
+      const stuck = await publishStuck();
+      await withRetry("pr-composer", () => runPrComposer(mode, mode === "partial" ? "run by hand" : "", frontier, stuck));
+      const failure = await withRetry("complete the PR", () => lc.adopt(ASSIGNEE));
       STATUS.settle(PR_KEY); // set now, or the reason says what is missing
       if (failure) fail(failure);
       return;
@@ -2233,6 +2204,50 @@ async function main(): Promise<void> {
       finishHandOver(pr, assignee);
       return;
     }
+  }
+}
+
+/** Tries one ticket until a try ends without a service's fault, each time from the queue as it then is. False when it did not close, which the reason then says. */
+async function implement(ticket: number): Promise<boolean> {
+  for (let faults = 0; ; ) {
+    // The one dispatch rule, named or picked: only a workable ticket of this queue.
+    const frontier = await withRetry("frontier", computeFrontier);
+    const named = frontier.workable.find((t) => t.number === ticket);
+    if (!named) {
+      const excluded = frontier.excluded.find((t) => t.number === ticket);
+      const why = excluded
+        ? excluded.reason
+        : frontier.remaining.some((t) => t.number === ticket)
+          ? "it is not agent-ready, or an open ticket blocks it"
+          : `it is not an open ticket in the ${slug} queue`;
+      const refusal = `ticket ${ticket} is not workable: ${why}.`;
+      if (excluded || faults > 0) STATUS.settle(ticketKey(ticket)); // the reason says it
+      if (faults === 0) return refuseStart(refusal);
+      STATUS.say(`   ${whyLeft(ticket, frontier)?.line ?? refusal}`, undefined, { reason: true });
+      return false;
+    }
+    ensureSharedBranch();
+    await bringLevel();
+    const tried = await tryTicket(named, 1, 1);
+    if (tried.end === "faulted") {
+      // The fault itself, not what ends a run early: this phase exits 2 for it.
+      await waitOut(`implementer-${ticket}`, tried.fault, ++faults).catch(() => {
+        throw tried.fault;
+      });
+      continue;
+    }
+    if (tried.end === "failed") {
+      STATUS.say(didNotClose(ticket, tried.why), undefined, { reason: true });
+      if (tried.handedBack) skipped.set(ticket, "handed back");
+      noteTickets(frontier);
+      return false;
+    }
+    stopIfUnclosed(ticket);
+    if (!STATUS.status.tickets.closed.includes(ticket)) {
+      throw new IncompleteError(`ticket ${ticket} was reopened after its work landed, so it stays open; relaunch to build it again`);
+    }
+    console.log(JSON.stringify(tried.output, null, 2));
+    return true;
   }
 }
 

@@ -1,6 +1,6 @@
 ## What it does
 
-`open-pr` pushes the current branch and opens (or updates) its GitHub pull request in a standard format: a tagged title, a summary, and a curated change list. It is idempotent: re-running pushes new commits and refreshes the same PR rather than opening a duplicate. The title names the outcome in plain words, and a branch that adds or amends an ADR or a glossary term lists each change under Notes, so a reviewer sees every decision the branch records.
+`open-pr` pushes a branch, the current one by default, and opens (or updates) its GitHub pull request in a standard format: a tagged title, a summary, and a curated change list. It is idempotent: re-running pushes new commits and refreshes the same PR rather than opening a duplicate. The title names the outcome in plain words, and a branch that adds or amends an ADR or a glossary term lists each change under Notes, so a reviewer sees every decision the branch records.
 
 The defining constraint is that it **only opens the PR**: it never commits and never merges. A dirty working tree stays dirty; what exists on the branch is what gets proposed. Nor does it push new commits onto a branch other PRs merge into: those need their own branch and PR.
 
@@ -8,7 +8,7 @@ The defining constraint is that it **only opens the PR**: it never commits and n
 
 Type `/open-pr`, or the agent reaches for it automatically when a task fits.
 
-Reach for it when a branch is ready for review. Plain `/open-pr` composes title and body and waits for approval; `/open-pr auto` pushes and creates or updates without blocking, the path an agent driving the loop takes. Optional arguments cover drafts, base-branch overrides, and slug enrichment.
+Reach for it when a branch is ready for review. Plain `/open-pr` composes title and body and waits for approval; `/open-pr auto` pushes and creates or updates without blocking, the path an agent driving the loop takes. Optional arguments cover drafts, the branch the PR is for (`head=`, which need not be checked out), base-branch overrides, and slug enrichment.
 
 ## Slug enrichment
 

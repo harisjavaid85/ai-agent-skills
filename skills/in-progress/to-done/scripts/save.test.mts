@@ -206,7 +206,7 @@ test("a new copy is numbered above a kept one, also after lower ones were delete
 
   assert.equal(await saveBailOut(ctx("github"), branch, { ticket: 7 }, save()), `${SHARED}.wip-7-4`);
   assert.equal(G(repo, `rev-parse ${SHARED}.wip-7-4`), four);
-  assert.equal(await saveBailOut(ctx("github"), `${SHARED}.review`, { review: 9 }, save()), `${SHARED}.review-3`);
+  assert.equal(await saveBailOut(ctx("github"), `${SHARED}.review`, { session: "review", pr: 9 }, save()), `${SHARED}.review-3`);
 });
 
 // Case 6: each open ticket's highest slot is picked, closed tickets skipped.
@@ -539,7 +539,7 @@ test("a review copy's entry goes with the copy", async (t) => {
   commitInWorktree(ticketWorktree(repo, `${SHARED}.review`), "fix.txt", "fix\n");
   process.chdir(repo);
   await printed(t, async () => {
-    await clearReview(ctx("github"), `${SHARED}.review`, 9);
+    await clearReview(ctx("github"), `${SHARED}.review`, { session: "review", pr: 9 });
     assert.deepEqual([...attention.values()], ["kept the review's unfinished work as agent/spec.review-1"]);
     dropReviewCopies(ctx("github"));
   });

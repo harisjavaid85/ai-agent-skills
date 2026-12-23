@@ -18,7 +18,8 @@
 //    leaves it stalled, and once the ready label is set, so does anything else
 //    that keeps the PR from being confirmed.
 // 5. Every push of the shared branch goes through publish, which checks the
-//    expected PR, stalls it if ready, then pushes. No phase session pushes it.
+//    expected PR, stalls it if ready, then pushes. No session works on the
+//    shared branch, so none can move or publish it.
 // 6. The loop stops only when work could be lost, when going on would build on
 //    something wrong, or when it cannot go on: something every next step needs
 //    is missing or broken, a run limit is reached, or nothing is left to do.
@@ -42,7 +43,8 @@
 //    deletes or overwrites only copies it saved (save.mts). A ticket's remote
 //    copy is written, or deleted, only while it is absent or at one of the
 //    local ones; it goes first, once the ticket is closed and the shared branch
-//    is published. A review's copies go when the PR is handed over.
+//    is published. A review's copies go when the PR is handed over. What a
+//    planner or composer session left is kept the same way.
 // 11. A PR is approved up to a commit only when approved ranges join up from
 //    today's fork point to it (approval). A review since the last approval
 //    starts there; without such a commit only a full review can start. A full
@@ -54,6 +56,11 @@
 //    act on. Each fact has one home: outcome.reason says why the run ended or
 //    kept the PR, attention what else needs a person, and tickets.stuck where
 //    unfinished work is.
+// 13. No session works on the shared branch, and every try has its branch cut
+//    new at the tip it starts from: a ticket's own for the implementer, and the
+//    review branch for the sessions about the whole branch, which never run at
+//    the same time. What a try left on its branch is saved before that branch
+//    is cut again; an empty one is dropped.
 
 import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
 import { isAncestor, moveBranch, PUSH_URL, remoteTip, tipOf, type RemoteBranch } from "./branches.mts";

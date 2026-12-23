@@ -147,7 +147,7 @@ test("a review owner parks in the first free review slot", async () => {
   G(r, "branch", "agent/s.review-1", "agent/s");
   const wt = worktree(r, "agent/s.review", "agent/s");
   writeFileSync(path.join(wt, "fix.txt"), "fix\n");
-  assert.equal(await saveBailOut(ctx("agent/s"), "agent/s.review", { review: 7 }, { reason: "a fix was blocked" }), "agent/s.review-2");
+  assert.equal(await saveBailOut(ctx("agent/s"), "agent/s.review", { session: "review", pr: 7 }, { reason: "a fix was blocked" }), "agent/s.review-2");
   assert.equal(G(r, "log", "-1", "--format=%s", "agent/s.review-2"), "Save unfinished review work for PR #7");
   assert.match(G(r, "log", "-1", "--format=%B", "agent/s.review-2"), /The review of PR #7 did not finish: a fix was blocked/);
 });
@@ -157,7 +157,7 @@ test("a tag named like the branch never stands in for it", async () => {
   const wt = worktree(r, "agent/s.review", "agent/s");
   commit(wt, "fix.txt");
   G(r, "tag", "agent/s.review", "agent/s");
-  assert.equal(await saveBailOut(ctx("agent/s"), "agent/s.review", { review: 7 }, { reason: "x" }), "agent/s.review-1");
+  assert.equal(await saveBailOut(ctx("agent/s"), "agent/s.review", { session: "review", pr: 7 }, { reason: "x" }), "agent/s.review-1");
   assert.equal(G(r, "show", "agent/s.review-1:fix.txt"), "fix.txt");
 });
 

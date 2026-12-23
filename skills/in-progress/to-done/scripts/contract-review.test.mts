@@ -339,7 +339,7 @@ for (const space of [false, true]) {
     await reap(f.tag);
     script(f, "reviewer", "hooks; init; transcript; " + VERDICT + "; " + outcome("$(git rev-parse HEAD)"));
     const r = driver(f, "review");
-    assert.match(r.stderr, /kept the review's unfinished work as agent\/demo\.review-1/);
+    assert.match(r.stderr, /kept an interrupted planner, composer or review session's unfinished work as agent\/demo\.review-1/);
     assert.match(r.stderr, /Handed PR #7 to @me\./);
     const saved = r.stderr.match(/deleted agent\/demo\.review-1 \(was ([0-9a-f]{40})\)/)?.[1];
     assert.ok(saved, "the hand-over deletes the copy and names its sha: " + r.stderr);
