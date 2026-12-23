@@ -1,6 +1,7 @@
 import { git, message, quote, sh, shInput } from "./git.mts";
-import { branchExists, removeWorktreeFor, reviewSlot, reviewSlots, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
+import { branchExists, commitOnto, removeWorktreeFor, reviewSlot, reviewSlots, wipBranch, wipSlot, wipSlots, worktreeFor } from "./branches.mts";
 import { IncompleteError } from "./failures.mts";
+import { ticketNn, ticketNumber, ticketStatus } from "./ticket-file.mts";
 
 // ---------------------------------------------------------------------------
 // Saving unfinished work. This is the only path that removes a ticket's or a
@@ -8,6 +9,7 @@ import { IncompleteError } from "./failures.mts";
 // parks in its own local slot (never overwritten), `<shared>.wip-<N>-<k>` for
 // a ticket and `<shared>.review-<k>` for a review; at finalize each open
 // ticket's highest slot is published once to the unnumbered `<shared>.wip-<N>`.
+// A local ticket the attempt handed back is recorded on the shared branch first.
 // Callers pass the run context, so the subsystem runs against any repo a test
 // points it at.
 // ---------------------------------------------------------------------------
@@ -24,17 +26,12 @@ export type Save = {
 /** Whose work it is: a ticket's attempt, or a review of a PR. */
 export type Owner = { ticket: number } | { review: number };
 
-export type SaveCtx = {
-  tracker: "github" | "local";
-  shared: string;
-  disclaimer: string;
-};
+export type SaveCtx = { shared: string; disclaimer: string } & ({ tracker: "github" } | { tracker: "local"; queue: LocalQueue });
+
+/** Where the ticket files are, this repo's needs-info label, and the push of the shared branch. */
+export type LocalQueue = { issues: string; needsInfo: string; publish: () => Promise<void> };
 
 const subject = (owner: Owner): string => ("ticket" in owner ? `ticket ${owner.ticket}` : `the review of PR #${owner.review}`);
-
-function ticketNn(ticketFile: string | undefined, ticket: number): string {
-  return ticketFile?.match(/(\d+)[^/]*\.md$/)?.[1] ?? String(ticket);
-}
 
 /**
  * Pure so it can be checked without git. On `local` the subject names the ticket
@@ -54,7 +51,7 @@ export function bailOutMessage(ctx: SaveCtx, owner: Owner, save: Save): string {
     ].join("\n");
   }
   const { ticket } = owner;
-  const ref = ctx.tracker === "github" ? `#${ticket}` : `ticket ${ticketNn(save.ticketFile, ticket)}`;
+  const ref = ctx.tracker === "github" ? `#${ticket}` : `ticket ${ticketNn(save.ticketFile ?? "") ?? ticket}`;
   const lines = [`Save unfinished work for ${ref}`, ""];
   if (ctx.tracker === "local" && save.ticketFile) lines.push(`Ticket: ${save.ticketFile}`);
   lines.push(
@@ -109,14 +106,58 @@ export function snapshotBailOut(ctx: SaveCtx, branch: string, owner: Owner, save
   }
 }
 
+type TreeEntry = { mode: string; id: string; path: string };
+
+const treeEntries = (commit: string, pathspec: string): TreeEntry[] =>
+  git(`ls-tree --full-tree ${quote(commit)} -- ${quote(pathspec)}`)
+    .split("\n")
+    .flatMap((line) => {
+      const m = line.match(/^(\d+) blob ([0-9a-f]+)\t(.+)$/);
+      return m ? [{ mode: m[1]!, id: m[2]!, path: m[3]! }] : [];
+    });
+
 /**
- * Snapshots the worktree, then parks a work-carrying branch in its own free
- * slot and drops an empty one. The snapshot runs first, so its throw on a
- * failed commit escapes before the worktree is removed or a branch dropped.
+ * Lifecycle invariant 9, on the local tracker: when the attempt's ticket file
+ * says needs-info, commits that one file to the shared branch and publishes it.
+ * Only over the version the attempt started from: a later edit there stands.
+ * A failure throws with the attempt still on its branch, so the next save
+ * records it, even if the shared branch is reset meanwhile.
+ */
+async function recordHandBack(ctx: SaveCtx, branch: string, ticket: number): Promise<void> {
+  if (ctx.tracker !== "local") return;
+  const { issues, needsInfo, publish } = ctx.queue;
+  const attempt = `refs/heads/${branch}`;
+  const shared = `refs/heads/${ctx.shared}`;
+  try {
+    const start = git(`merge-base ${quote(shared)} ${quote(attempt)}`);
+    const before = treeEntries(start, `${issues}/`).find((e) => ticketNumber(e.path) === ticket);
+    if (!before) return;
+    const after = treeEntries(attempt, before.path)[0];
+    if (!after || after.id === before.id || treeEntries(shared, before.path)[0]?.id !== before.id) return;
+    if (ticketStatus(git(`cat-file blob ${after.id}`)) !== needsInfo) return;
+    const text = [
+      `[Chore] Hand back ticket ${ticketNn(before.path)}`,
+      "",
+      "The attempt's status and note only; its code is not on this branch.",
+      "",
+      ctx.disclaimer,
+    ].join("\n");
+    commitOnto(ctx.shared, text, (staged) => staged(`update-index --cacheinfo ${quote(`${after.mode},${after.id},${after.path}`)}`));
+    await publish();
+  } catch (e) {
+    throw new IncompleteError(`could not record ticket ${ticket}'s hand-back on ${ctx.shared}: ${message(e)}; its work is left on ${branch} for recovery`);
+  }
+}
+
+/**
+ * Snapshots the worktree, records a hand-back, then parks a work-carrying
+ * branch in its own free slot and drops an empty one. In that order, so
+ * whatever fails leaves the attempt where the next save finds it.
  * Returns the slot it parked in, or undefined when there was nothing to keep.
  */
-export function saveBailOut(ctx: SaveCtx, branch: string, owner: Owner, save: Save): string | undefined {
+export async function saveBailOut(ctx: SaveCtx, branch: string, owner: Owner, save: Save): Promise<string | undefined> {
   snapshotBailOut(ctx, branch, owner, save);
+  if ("ticket" in owner && branchExists(branch)) await recordHandBack(ctx, branch, owner.ticket);
   // Before the drop-or-park: worktreeFor resolves by branch name, so one still
   // attached here would follow the ref to the slot.
   removeWorktreeFor(branch);
@@ -151,8 +192,8 @@ export function saveBailOut(ctx: SaveCtx, branch: string, owner: Owner, save: Sa
 }
 
 /** Saves whatever an earlier attempt left on a ticket's branch, then drops the branch's stray remote-tracking ref. */
-export function clearTicket(ctx: SaveCtx, branch: string, ticket: number): void {
-  const slot = saveBailOut(ctx, branch, { ticket }, { reason: "an earlier attempt stopped before saving its work" });
+export async function clearTicket(ctx: SaveCtx, branch: string, ticket: number): Promise<void> {
+  const slot = await saveBailOut(ctx, branch, { ticket }, { reason: "an earlier attempt stopped before saving its work" });
   if (slot) console.error(`   kept ticket ${ticket}'s earlier attempt as ${slot}`);
   // `git worktree add` resolves through refs/remotes/origin/<branch> when the
   // local head is gone, recutting the ticket from whatever was published.
@@ -166,8 +207,8 @@ export function clearTicket(ctx: SaveCtx, branch: string, ticket: number): void 
 }
 
 /** Saves whatever an earlier review left on the review branch. */
-export function clearReview(ctx: SaveCtx, branch: string, pr: number, reason = "an earlier review stopped before saving its work"): void {
-  const slot = saveBailOut(ctx, branch, { review: pr }, { reason });
+export async function clearReview(ctx: SaveCtx, branch: string, pr: number, reason = "an earlier review stopped before saving its work"): Promise<void> {
+  const slot = await saveBailOut(ctx, branch, { review: pr }, { reason });
   if (slot) console.error(`   kept the review's unfinished work as ${slot}`);
 }
 

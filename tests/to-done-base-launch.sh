@@ -577,6 +577,31 @@ git -C "$target" rm -q --cached .to-done/secrets
 git -C "$target" worktree remove --force "$linked"
 pass "a linked-worktree launch checks the main worktree's secrets for ignore rules and tracking"
 
+# A killed run's leftover that holds a hand-back is recorded before the queue is read, so nothing is dispatched.
+cp "$target/docs/agents/triage-labels.md" "$TMP_ROOT/labels.keep"
+sed -i 's/| `needs-info` |$/| `waiting on us` |/' "$target/docs/agents/triage-labels.md"
+git -C "$target" worktree prune
+for b in $(git -C "$target" for-each-ref --format='%(refname)' refs/heads/agent/); do git -C "$target" update-ref -d "$b"; done
+seat="$TMP_ROOT/seat"
+git -C "$target" worktree add -q -b agent/demo "$seat" origin/main
+mkdir -p "$seat/.scratch/demo/issues"
+printf '# Two\n\nStatus: ready-for-agent\n' >"$seat/.scratch/demo/issues/2.md"
+git -C "$seat" add -A
+git -C "$seat" commit -q -m queue
+git -C "$target" push -q origin agent/demo
+queue_tip="$(git -C "$target" rev-parse agent/demo)"
+git -C "$seat" checkout -q -b agent/demo.2
+printf '# Two\n\nStatus: waiting on us\n\n## Comments\n\nWhich date format?\n' >"$seat/.scratch/demo/issues/2.md"
+echo half >"$seat/half.txt"
+PHASE=auto launch 2 - "kept ticket 2's earlier attempt as agent/demo.wip-2-1" "1 ticket(s) remain but none are workable"
+grep -q "^→ ticket" "$TMP_ROOT/output" && fail "a handed-back ticket was dispatched"
+[ "$(git -C "$origin" rev-parse agent/demo~1)" = "$queue_tip" ] || fail "the hand-back is one published commit"
+[ "$(git -C "$origin" diff --name-only "$queue_tip" agent/demo)" = .scratch/demo/issues/2.md ] || fail "the hand-back commit touches only the ticket file"
+[ "$(git -C "$target" show agent/demo.wip-2-1:half.txt)" = half ] || fail "the attempt's code is saved"
+cp "$TMP_ROOT/labels.keep" "$target/docs/agents/triage-labels.md"
+git -C "$target" push -q origin :refs/heads/agent/demo
+pass "a relaunch records a killed run's hand-back before reading the queue, and does not dispatch it"
+
 # A GitHub queue's parent spec: more than one, or a failed lookup, refuses rather than reading as none.
 git -C "$target" update-ref -d refs/heads/agent/demo
 mv "$target/.scratch" "$TMP_ROOT/scratch.keep"

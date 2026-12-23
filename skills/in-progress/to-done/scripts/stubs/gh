@@ -7,6 +7,14 @@ const a = args.join(" ");
 fs.appendFileSync(dir + "/gh-calls", a + "\n");
 const prFile = dir + "/pr.json";
 const pr = fs.existsSync(prFile) ? JSON.parse(fs.readFileSync(prFile, "utf8")) : null;
+// issues.json, when a case wrote one, is the GitHub queue: { number, title, body, labels, state, blockedBy }.
+// After a close, the next <lag> list reads still show the issue open, and the next <blocked-lag> reads of a
+// ticket it blocks still count it. close-fails, when it exists, refuses every close.
+const issueFile = dir + "/issues.json";
+const issues = fs.existsSync(issueFile) ? JSON.parse(fs.readFileSync(issueFile, "utf8")) : [];
+const saveIssues = () => fs.writeFileSync(issueFile, JSON.stringify(issues));
+const issue = (n) => issues.find((i) => i.number === Number(n));
+const count = (name) => (fs.existsSync(dir + "/" + name) ? Number(fs.readFileSync(dir + "/" + name, "utf8")) : 0);
 const comments = () => (fs.existsSync(dir + "/comments.json") ? JSON.parse(fs.readFileSync(dir + "/comments.json", "utf8")) : []);
 if (a === "--version") console.log("gh version 2.102.0");
 else if (a === "auth token") console.log(process.env.GH_TOKEN);
@@ -30,5 +38,40 @@ else if (a.startsWith("pr edit") && pr) {
   fs.writeFileSync(prFile, JSON.stringify(pr));
 } else if (a.startsWith("label list")) console.log(["needs-info", "ready-for-human", "spec:demo"].join("\n"));
 else if (a.startsWith("label create")) {}
-else if (a.startsWith("api --paginate")) {} // no issue carries the slug's label
+else if (a.startsWith("api --paginate")) {
+  const wanted = decodeURIComponent(args[2].match(/labels=([^&]*)/)[1]).split(",");
+  for (const i of issues) {
+    const stale = i.state === "closed" && i.stale > 0;
+    if (stale) i.stale--;
+    const labels = stale ? i.staleLabels : i.labels;
+    if ((i.state === "open" || stale) && wanted.every((l) => labels.includes(l))) {
+      console.log(JSON.stringify({ number: i.number, title: i.title, body: i.body, labels: labels.map((name) => ({ name })) }));
+    }
+  }
+  if (issues.length > 0) saveIssues();
+} else if (/^api repos\/\{owner\}\/\{repo\}\/issues\/\d+/.test(a)) {
+  const i = issue(args[1].split("/").at(-1));
+  if (a.endsWith("--jq .state")) console.log(i.state);
+  else {
+    const open = i.blockedBy.map(issue).filter((b) => b.state === "open" || (b.blockedStale > 0 && b.blockedStale--));
+    saveIssues();
+    console.log(JSON.stringify({ body: i.body, issue_dependencies_summary: { blocked_by: open.length } }));
+  }
+} else if (a.startsWith("issue close")) {
+  if (fs.existsSync(dir + "/close-fails")) {
+    console.error("HTTP 403: Resource not accessible by personal access token");
+    process.exit(1);
+  }
+  Object.assign(issue(args[2]), { state: "closed", stale: count("lag"), staleLabels: [...issue(args[2]).labels], blockedStale: count("blocked-lag") });
+  saveIssues();
+  const published = execSync("git ls-remote origin refs/heads/agent/demo", { encoding: "utf8" }).split("\t")[0];
+  fs.appendFileSync(dir + "/closes", args[2] + " " + published + "\n");
+} else if (a.startsWith("issue edit")) {
+  const i = issue(args[2]);
+  for (let k = 0; k < args.length; k++) {
+    if (args[k] === "--add-label") i.labels.push(args[k + 1]);
+    if (args[k] === "--remove-label") i.labels = i.labels.filter((l) => l !== args[k + 1]);
+  }
+  saveIssues();
+} else if (a.startsWith("issue comment")) {}
 else console.log("[]");

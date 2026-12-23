@@ -25,7 +25,13 @@
 //    labels, assignee), and the read after the composer shows the PR it opened:
 //    GitHub lags a write by seconds, so a read waits up to SETTLE_MS for them
 //    before any check judges what it sees. Another PR, or one on another base,
-//    is judged at once.
+//    is judged at once. The queue's reads wait the same way for a ticket the
+//    loop closed (loop.mts).
+// 9. A ticket's status never claims more than has happened; it may lag, open
+//    though the work is there. Closed means the work is on the published
+//    branch: on GitHub the loop closes a ticket only after the push. A
+//    hand-back is recorded there before the attempt's code is put aside
+//    (save.mts), and what an earlier run left before the queue is read.
 
 import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
 import { git, quote, sh } from "./git.mts";
@@ -79,7 +85,12 @@ const stays = (number: number, parts: string[]) => missingLine(number, parts) + 
 const PUSH_URL = '"$(git remote get-url --push origin)"';
 const labelPart = (name: string) => "the `" + name + "` label";
 export const SETTLE_MS = 30_000;
-const SETTLE_STEP_MS = 2_000;
+export const SETTLE_STEP_MS = 2_000;
+/** Where the skill says what to do when a ticket's work is published but the ticket is open. */
+export const STILL_OPEN = 'see "A published ticket that is still open" in the to-done skill';
+const PUSHED_BY_HAND = " A ticket whose work you push may still be open on GitHub: " + STILL_OPEN + ".";
+
+export const blockFor = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** What the loop last wrote, until a read shows it: to one PR, or (number undefined) to the branch before any PR was known. */
 type Written = { number?: number; head?: string; labels: Map<string, boolean>; assignees: Set<string> };
@@ -174,7 +185,7 @@ export class Lifecycle {
     }
     if (remote.state === "absent") {
       if (local && !this.host.isAncestor(local, this.host.baseTip())) {
-        return branch + " has commits that were never published. Push it (git push origin " + b + ") or delete it (git branch -D " + b + ") first.";
+        return branch + " has commits that were never published. Push it (git push origin " + b + ") or delete it (git branch -D " + b + ") first." + PUSHED_BY_HAND;
       }
       return undefined;
     }
@@ -192,9 +203,9 @@ export class Lifecycle {
       case "behind":
         return branch + " is behind its remote. Bring it level first: " + fetch;
       case "ahead":
-        return branch + " has commits its remote lacks, left by an earlier run. Push them (git push origin " + b + ") or reset the branch to its remote first.";
+        return branch + " has commits its remote lacks, left by an earlier run. Push them (git push origin " + b + ") or reset the branch to its remote first." + PUSHED_BY_HAND;
       case "diverged":
-        return branch + " and its remote have diverged. Compare them with git fetch " + PUSH_URL + " " + quote("refs/heads/" + branch) + " && git log --oneline --left-right " + quote(branch + "...FETCH_HEAD") + ", then push or reset the branch.";
+        return branch + " and its remote have diverged. Compare them with git fetch " + PUSH_URL + " " + quote("refs/heads/" + branch) + " && git log --oneline --left-right " + quote(branch + "...FETCH_HEAD") + ", then push or reset the branch." + PUSHED_BY_HAND;
       default:
         return undefined;
     }
@@ -481,7 +492,7 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
       }
     },
     push: () => void git("push origin " + quote(cfg.branch)),
-    wait: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+    wait: blockFor,
     remaining,
   };
 }

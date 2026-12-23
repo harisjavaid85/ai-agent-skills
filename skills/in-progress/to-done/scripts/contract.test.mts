@@ -281,13 +281,16 @@ function runCase(name: string): any {
 // Driver cases: node loop.mts in a child process against a local queue.
 // ---------------------------------------------------------------------------
 
+type Issue = { number: number; blockedBy?: number[] };
+
 /**
  * A target with a two-ticket local queue, its origin, the stubs, and a temp HOME.
  * By default the queue is committed on main and the paths hold a space; a
  * fresh spec's queue is ignored, so the first launch seeds it onto agent/demo.
+ * issues puts the queue on the stub gh instead. labels renames triage roles.
  * tag names this fixture's held processes (exec -a), so a case kills only its own.
  */
-function driverFixture({ space = true, fresh = false } = {}): { root: string; target: string; stub: string; tag: string; env: NodeJS.ProcessEnv } {
+function driverFixture({ space = true, fresh = false, issues, labels = {} }: { space?: boolean; fresh?: boolean; issues?: Issue[]; labels?: Record<string, string> } = {}): { root: string; target: string; stub: string; tag: string; env: NodeJS.ProcessEnv } {
   const root = mkdtempSync(path.join(tmpdir(), space ? "to-done driver-" : "to-done-driver-"));
   trash.push(root);
   const target = path.join(root, space ? "target repo" : "target");
@@ -301,15 +304,21 @@ function driverFixture({ space = true, fresh = false } = {}): { root: string; ta
   put(target, ".gitignore", ".sandcastle/\nnode_modules/\n" + (fresh ? ".scratch/\n" : ""));
   put(target, ".to-done/.gitignore", "runs/\nsecrets\n");
   put(target, ".to-done/secrets", "GH_TOKEN=tok-1\nCLAUDE_CODE_OAUTH_TOKEN=cc-1\nCODEX_API_KEY=ck-1\n");
-  put(target, "docs/agents/triage-labels.md", ["| Role | Label |", "| --- | --- |", ...["ready-for-agent", "ready-for-human", "needs-info", "wontfix"].map((l) => "| `" + l + "` | `" + l + "` |")].join("\n") + "\n");
-  put(target, ".scratch/demo/issues/01-a.md", "# 01: A\n\nStatus: ready-for-agent\n");
-  put(target, ".scratch/demo/issues/02-b.md", "# 02: B\n\nStatus: ready-for-agent\n");
+  put(target, "docs/agents/triage-labels.md", ["| Role | Label |", "| --- | --- |", ...["ready-for-agent", "ready-for-human", "needs-info", "wontfix"].map((l) => "| `" + l + "` | `" + (labels[l] ?? l) + "` |")].join("\n") + "\n");
+  if (!issues) {
+    put(target, ".scratch/demo/issues/01-a.md", "# 01: A\n\nStatus: ready-for-agent\n");
+    put(target, ".scratch/demo/issues/02-b.md", "# 02: B\n\nStatus: ready-for-agent\n");
+  }
   G(target, "add", "-A");
   G(target, "commit", "-q", "-m", "seed");
   G(target, "remote", "add", "origin", path.join(root, "origin.git"));
   G(target, "push", "-q", "origin", "main");
   const stub = path.join(root, "stub");
   const bin = stubs(stub);
+  if (issues) {
+    const queue = issues.map((i) => ({ title: "T" + i.number, body: "", labels: ["spec:demo", "ready-for-agent"], state: "open", blockedBy: [], ...i }));
+    writeFileSync(path.join(stub, "issues.json"), JSON.stringify(queue));
+  }
   const tag = "stub-" + path.basename(root).replace(/[^A-Za-z0-9]/g, "-");
   return { root, target, stub, tag, env: { ...process.env, HOME: home, STUB_DIR: stub, PATH: bin + ":" + process.env.PATH } };
 }
@@ -498,18 +507,18 @@ if (process.env.CONTRACT_CASE) {
     assert.match(G(f.target, "log", "-1", "--format=%s", "agent/demo"), /^close /);
   });
 
-  test("the standalone implement exits 2 on a violation, and the next implement saves what it left", () => {
+  test("the standalone implement exits 2 on a violation, its work saved, and the next implement starts afresh", () => {
     const f = driverFixture();
     script(f, "implementer", "echo half > half.txt; git add -A; git commit -q -m half; echo dirty > dirty.txt; hooks; init default; sleep 2; done_");
     let r = driver(f, "implement", "1");
     assert.equal(r.status, 2, r.stderr);
     assert.match(r.stderr, /the implementer-1 session started in permission mode default/);
+    assert.equal(G(f.target, "show", "agent/demo.wip-1-1:dirty.txt"), "dirty");
+    assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.wip-1-1~1"), "half");
     script(f, "implementer", CLOSES);
     r = driver(f, "implement", "1");
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /kept ticket 1's earlier attempt as agent\/demo\.wip-1-1/);
-    assert.equal(G(f.target, "show", "agent/demo.wip-1-1:dirty.txt"), "dirty");
-    assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.wip-1-1~1"), "half");
+    assert.equal(G(f.target, "ls-tree", "--name-only", "agent/demo", "half.txt"), "", "nothing of it landed");
   });
 
   /** Commits a.txt, leaves b.txt uncommitted, and holds the session. */
@@ -777,6 +786,199 @@ if (process.env.CONTRACT_CASE) {
       assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.review-1"), "fix1");
       assert.equal(G(f.root + "/origin.git", "rev-parse", "agent/demo"), f.start);
       assert.match(readFileSync(path.join(f.stub, "prompt.reviewer"), "utf8"), /leaves the comment open/);
+    });
+  }
+
+  // --- a ticket's status on GitHub ---------------------------------------------
+
+  /** Commits work-<n>.txt, posts the close note, and reports the ticket done. */
+  const LANDS = String.raw`hooks; init; transcript
+n=$(git branch --show-current | sed 's/.*\.//')
+echo "$n" > "work-$n.txt"; git add -A; git commit -q -m "work $n"
+gh issue comment "$n" --body "Landed $(git rev-parse HEAD)"
+done_ '<outcome>{"result":"closed","reason":""}</outcome>'
+`;
+  const OPENS_PR = 'hooks; init; transcript; [ -f "$STUB_DIR/pr.json" ] || echo "{\\"labels\\":[]}" > "$STUB_DIR/pr.json"; done_';
+  const APPROVES = "hooks; init; transcript; " + VERDICT + "; " + outcome("$(git rev-parse HEAD)");
+  const issue = (f: { stub: string }, n: number): { state: string; labels: string[] } =>
+    JSON.parse(readFileSync(path.join(f.stub, "issues.json"), "utf8")).find((i: { number: number }) => i.number === n);
+  const implementers = (f: { stub: string }): number => calls(f.stub).filter((c) => c.startsWith("implementer ")).length;
+  const RECOVERY = /see "A published ticket that is still open" in the to-done skill/;
+
+  test("GitHub: each ticket is closed once its work is published, never redispatched while GitHub lags, and the drained queue is handed over", () => {
+    const f = driverFixture({ issues: [{ number: 1 }, { number: 2, blockedBy: [1] }] });
+    script(f, "implementer", LANDS);
+    script(f, "composer", OPENS_PR);
+    script(f, "reviewer", APPROVES);
+    writeFileSync(path.join(f.stub, "lag"), "1");
+    writeFileSync(path.join(f.stub, "blocked-lag"), "1");
+    const r = driver(f, "auto");
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(implementers(f), 2);
+    const closes = readFileSync(path.join(f.stub, "closes"), "utf8").trim().split("\n").map((l) => l.split(" "));
+    assert.deepEqual(closes.map(([n]) => n), ["1", "2"]);
+    for (const [n, published] of closes) assert.equal(G(f.target, "show", published + ":work-" + n + ".txt"), n, "published before the close");
+    for (const n of [1, 2]) assert.deepEqual([issue(f, n).state, issue(f, n).labels], ["closed", ["spec:demo"]]);
+    assert.deepEqual([statusOf(r).tickets.closed, statusOf(r).handed], [[1, 2], true]);
+  });
+
+  test("GitHub: an attempt that fails the loop's checks leaves its issue open and ready", () => {
+    const f = driverFixture({ issues: [{ number: 1 }] });
+    script(f, "implementer", LANDS.replace("done_", "echo left > left.txt; done_"));
+    const r = driver(f, "implement", "1");
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /ticket 1 did not close: left uncommitted changes/);
+    assert.deepEqual([issue(f, 1).state, issue(f, 1).labels], ["open", ["spec:demo", "ready-for-agent"]]);
+  });
+
+  test("GitHub: a failed push leaves the issue open, and the refused relaunch names the recovery", () => {
+    const f = driverFixture({ issues: [{ number: 1 }] });
+    script(f, "implementer", LANDS);
+    writeFileSync(path.join(f.root, "origin.git/hooks/pre-receive"), "#!/bin/sh\necho no pushes today >&2\nexit 1\n", { mode: 0o755 });
+    let r = driver(f, "implement", "1");
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(statusOf(r).outcome.reason, /no pushes today/);
+    assert.deepEqual([issue(f, 1).state, issue(f, 1).labels], ["open", ["spec:demo", "ready-for-agent"]]);
+    r = driver(f, "implement", "1");
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(statusOf(r).outcome.reason, RECOVERY);
+  });
+
+  test("GitHub: a landed ticket whose push failed is closed by the push that later publishes it", () => {
+    const f = driverFixture({ issues: [{ number: 1 }] });
+    script(f, "implementer", LANDS);
+    script(f, "composer", OPENS_PR);
+    writeFileSync(path.join(f.root, "origin.git/hooks/pre-receive"), "#!/bin/sh\n[ -f pushed-once ] && exit 0\ntouch pushed-once\necho 401 unauthorized >&2\nexit 1\n", { mode: 0o755 });
+    const r = driver(f, "auto");
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /push hit a systemic fault/);
+    assert.equal(G(f.root + "/origin.git", "show", "agent/demo:work-1.txt"), "1");
+    assert.deepEqual([issue(f, 1).state, issue(f, 1).labels], ["closed", ["spec:demo"]]);
+  });
+
+  test("GitHub: a close that fails stops the run, and once it is closed by hand, pr then review hand the PR over", () => {
+    const f = driverFixture({ issues: [{ number: 1 }] });
+    script(f, "implementer", LANDS);
+    script(f, "composer", OPENS_PR);
+    script(f, "reviewer", APPROVES);
+    writeFileSync(path.join(f.stub, "close-fails"), "");
+    let r = driver(f, "auto");
+    assert.equal(r.status, 1, r.stderr);
+    assert.ok(calls(f.stub).includes("composer mode=auto"), "the partial PR is still filed");
+    const { reason } = statusOf(r).outcome;
+    assert.match(reason, /ticket 1's work is published on agent\/demo, but closing the ticket failed/);
+    assert.match(reason, /HTTP 403/);
+    assert.match(reason, RECOVERY);
+    assert.equal(G(f.root + "/origin.git", "show", "agent/demo:work-1.txt"), "1");
+    assert.equal(issue(f, 1).state, "open");
+
+    writeFileSync(path.join(f.stub, "issues.json"), JSON.stringify([{ ...issue(f, 1), state: "closed", labels: ["spec:demo"] }]));
+    r = driver(f, "pr");
+    assert.equal(r.status, 0, r.stderr);
+    r = driver(f, "review");
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(statusOf(r).handed, true);
+  });
+
+  test("GitHub: a ticket this run closed is not dispatched again when the list never stops showing it open", () => {
+    const f = driverFixture({ issues: [{ number: 1 }] });
+    script(f, "implementer", LANDS);
+    script(f, "composer", OPENS_PR);
+    writeFileSync(path.join(f.stub, "lag"), "1000");
+    const r = driver(f, "auto");
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(implementers(f), 1);
+    assert.match(r.stderr, /skipping ticket 1: this run closed it, but GitHub still lists it as open/);
+  });
+
+  // --- a hand-back on the local tracker ------------------------------------------
+
+  /** Asks a question on ticket 1, leaving half-done code beside it; then ends as told. */
+  const ASKS = (end: string) => String.raw`hooks; init; transcript
+f=.scratch/demo/issues/01-a.md
+echo half > half.txt; git add half.txt; git commit -q -m half
+sed -i 's/^Status: .*/Status: waiting/' "$f"; printf '\n## Comments\n\nWhich date format?\n' >> "$f"
+` + end;
+  const BAILS = "done_ '<outcome>{\"result\":\"bailed\",\"reason\":\"which date format?\"}</outcome>'";
+  /** ASKS for ticket 1, CLOSES for any other. */
+  const ASKS_OR_CLOSES = 'case "$(git branch --show-current)" in *.1) ' + ASKS(BAILS) + "\n;; *) " + CLOSES + "\n;; esac";
+  const TICKET_1 = ".scratch/demo/issues/01-a.md";
+  /** A local queue whose needs-info label is "waiting", on a published agent/demo. */
+  const localQueue = (): ReturnType<typeof driverFixture> & { before: string } => {
+    const f = driverFixture({ labels: { "needs-info": "waiting" } });
+    script(f, "planner", PLANS);
+    script(f, "composer", OPENS_PR);
+    G(f.target, "push", "-q", "origin", "main:refs/heads/agent/demo");
+    G(f.target, "fetch", "-q", "origin", "agent/demo:agent/demo");
+    return { ...f, before: G(f.target, "rev-parse", "agent/demo") };
+  };
+  /** Ticket 1's hand-back is one published commit that touches only its file. */
+  const recorded = (f: ReturnType<typeof localQueue>): void => {
+    const origin = f.root + "/origin.git";
+    const commits = G(origin, "rev-list", "--reverse", f.before + "..agent/demo", "--", TICKET_1).split("\n");
+    assert.equal(commits.length, 1);
+    assert.equal(G(origin, "diff-tree", "--no-commit-id", "--name-only", "-r", commits[0]!), TICKET_1);
+    assert.match(G(origin, "show", "agent/demo:" + TICKET_1), /^Status: waiting$[^]*Which date format\?/m);
+    assert.equal(G(origin, "ls-tree", "--name-only", "agent/demo", "half.txt"), "", "its code is not on the shared branch");
+    assert.equal(G(f.target, "show", "agent/demo.wip-1-1:half.txt"), "half");
+  };
+  const dispatched = (r: { stderr: string }): string[] => [...r.stderr.matchAll(/^→ ticket (\d+)/gm)].map((m) => m[1]!);
+
+  test("local, auto: a handed-back ticket is recorded, the rest is worked, and only an answer dispatches it again", () => {
+    const f = localQueue();
+    script(f, "implementer", ASKS_OR_CLOSES);
+    let r = driver(f, "auto");
+    assert.equal(r.status, 1, r.stderr);
+    recorded(f);
+    assert.deepEqual(dispatched(r), ["1", "2"]);
+    assert.match(readFileSync(path.join(f.stub, "prompt.implementer"), "utf8"), /`waiting`/, "the implementer is given the repo's own label");
+
+    r = driver(f, "auto", "--force");
+    assert.deepEqual([r.status, dispatched(r)], [1, []], r.stderr);
+
+    const wt = path.join(f.root, "answer");
+    G(f.target, "worktree", "add", "-q", wt, "agent/demo");
+    put(wt, TICKET_1, readFileSync(path.join(wt, TICKET_1), "utf8").replace("Status: waiting", "Status: ready-for-agent") + "\nISO.\n");
+    G(wt, "commit", "-q", "-a", "-m", "answer");
+    G(wt, "push", "-q", "origin", "agent/demo");
+    G(f.target, "worktree", "remove", wt);
+    script(f, "implementer", CLOSES);
+    r = driver(f, "implement", "1");
+    assert.equal(r.status, 0, r.stderr);
+  });
+
+  test("local, implement: a handed-back ticket is recorded", () => {
+    const f = localQueue();
+    script(f, "implementer", ASKS(BAILS));
+    const r = driver(f, "implement", "1");
+    assert.equal(r.status, 2, r.stderr);
+    recorded(f);
+  });
+
+  for (const [command, status] of [[["auto"], 1], [["implement", "1"], 2]] as const) {
+    test("local, " + command[0] + " stopped by a systemic fault after the hand-back: it is recorded", () => {
+      const f = localQueue();
+      script(f, "implementer", ASKS('result "API Error: 401 unauthorized"; exit 1'));
+      const r = driver(f, ...command);
+      assert.equal(r.status, status, r.stderr);
+      assert.match(statusOf(r).outcome.reason, /401 unauthorized/);
+      recorded(f);
+    });
+  }
+
+  for (const command of [["auto"], ["implement", "1"]]) {
+    test("local, a driver killed after the hand-back: the relaunched " + command[0] + " records it before reading the queue", async () => {
+      const f = localQueue();
+      script(f, "implementer", ASKS('touch "$STUB_DIR/started"; exec -a ' + f.tag + "-held sleep 60"));
+      const child = await heldDriver(f, "auto");
+      child.kill("SIGKILL");
+      await new Promise((r) => child.once("exit", r));
+      await reap(f.tag);
+      script(f, "implementer", ASKS_OR_CLOSES);
+      const r = driver(f, ...command);
+      recorded(f);
+      assert.deepEqual(dispatched(r), command[0] === "auto" ? ["2"] : [], r.stderr);
+      if (command[0] === "implement") assert.match(statusOf(r).outcome.reason, /ticket 1 is not workable: it is not agent-ready/);
     });
   }
 }

@@ -85,7 +85,7 @@ Report any failure and stop. Do not repair the baseline as part of this skill.
 
 The first launch sets the base, `base=` or else the branch checked out; later runs keep it, and an open PR's base wins. The loop cuts `agent/<slug>` from `origin/<base>` if it does not exist, and uses whatever it finds otherwise. The PR targets the base.
 
-For a `.scratch/<slug>/` queue, nothing needs committing by hand. The loop copies the queue onto the branch itself, so the agents can read a ticket and record closing it. That seed is the handover: **before it, the working copy is the queue; after it, the branch is**, which is what the implementers write to, and the local analogue of the GitHub remote.
+For a `.scratch/<slug>/` queue, nothing needs committing by hand. The loop copies the queue onto the branch itself, so the agents can read a ticket and record closing it. That seed is the handover: **before it, the working copy is the queue; after it, the branch is**, which is what the implementers write to, and the local analogue of the GitHub remote. A ticket an implementer hands back is committed there as well, its file only, and pushed, however the attempt ended; its code stays in the saved copy (§3).
 
 So a queue edited after the run starts is ignored, and the loop warns when it spots that. To change the queue mid-run, commit to `agent/<slug>` and push it; to start over, delete the branch locally and on origin, then relaunch. Do not check the branch out and leave it checked out. The loop moves the ref without touching a working tree, which would show as a phantom diff in yours.
 
@@ -139,6 +139,10 @@ The third line of the review's verdict comment, `Reviewed: <start>..<end>`, name
 To ask for changes on a reviewed PR, leave a top-level comment (inline diff comments are not read), then re-run the `review` phase. For more work than a comment holds, publish another ticket with the slug's label and relaunch: the run keeps the branch and the PR, and builds only what is open. A ticket comment counts only if it is there when that ticket is dispatched: on `github`, on the ticket; on `local`, committed and pushed to the shared branch `agent/<slug>`.
 
 It is assigned to the token owner whenever the loop can resolve that login. Repeat any "missing" line the loop prints, because a draft PR with no label looks exactly like one still being worked on.
+
+**A published ticket that is still open.** On `github` the loop closes a ticket only once its work is on the published `agent/<slug>`, so a ticket can be open though its work is there: closing it failed (the run stops and says so), the run was killed just before closing it, or the branch was pushed by hand after a refused launch. When the commits its close note names are on the published branch, the user closes the ticket and removes the `ready-for-agent` label. Then relaunch, or, when no ticket is left, run `pr` and then `review`, since a launch with nothing workable is refused.
+
+**A handed-back ticket** carries the `needs-info` label and a note with the question, and is not dispatched again until someone answers and sets it back to `ready-for-agent`. Answering is the user's. On `github`, they answer in a comment and swap the labels. On `local`, they do both in the ticket's file on `agent/<slug>`: open the branch in a temporary worktree (`git worktree add <dir> agent/<slug>`), answer under `## Comments`, set the `Status:` line to the repo's `ready-for-agent` label, commit, push, and remove the worktree. Then relaunch.
 
 When a run leaves unfinished tickets, the PR's **Stuck work** section names each stuck ticket and its one remote branch `agent/<slug>.wip-<N>`, which holds that ticket's latest attempt. Every attempt's work stays in the local repo as `agent/<slug>.wip-<N>-<k>`, and work a review could not finish as `agent/<slug>.review-<k>`, named by the console line `kept the review's unfinished work as <slot>`. None of it is merged: take what is useful by hand.
 

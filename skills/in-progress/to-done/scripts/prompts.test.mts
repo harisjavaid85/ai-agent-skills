@@ -31,3 +31,20 @@ test("the verdict's range ends at the commit reported as kept, and its first sen
   assert.match(text, /whatever the `Cross-check:` value/);
   assert.match(text, /the first says whether this was a full or a partial review/);
 });
+
+test("implementer.md leaves closing on GitHub to the loop", () => {
+  const text = read("implementer.md");
+  assert.doesNotMatch(text, /gh issue close/);
+  assert.match(text, /post the close note as a comment and leave the issue open/);
+});
+
+test("implementer.md hands back with the repo's own labels, on the local tracker in the ticket file", () => {
+  const text = read("implementer.md");
+  assert.match(text, /\{\{NEEDS_INFO\}\}/);
+  assert.match(text, /\{\{READY_FOR_AGENT\}\}/);
+  assert.match(text, /On `local`, set the ticket file's `Status:` line to `\{\{NEEDS_INFO\}\}` and append the summary under its `## Comments` heading/);
+});
+
+test("pr-reviewer.md counts a close note only when the commits it names are on the branch", () => {
+  assert.match(read("pr-reviewer.md"), /A close note counts only when every commit it names is on \*\*BRANCH\*\*/);
+});

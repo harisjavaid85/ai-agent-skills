@@ -8,17 +8,18 @@ import {
   type RunResult,
 } from "@ai-hero/sandcastle";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { commitOf, git, message, quote, sh, word } from "./git.mts";
 import { causes, classify, ContractError, IncompleteError, Refusal } from "./failures.mts";
-import { branchExists, isSlug, namespaceTags, reviewBranch, ticketBranch } from "./branches.mts";
+import { branchExists, commitOnto, isSlug, namespaceTags, reviewBranch, ticketBranch, ticketBranches } from "./branches.mts";
 import { clearReview, clearTicket, publishStuckBranches, saveBailOut, type Save, type SaveCtx } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
-import { Lifecycle, PrMismatch, shellHost, type Attempt, type Config as LifecycleConfig } from "./lifecycle.mts";
+import { blockFor, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, STILL_OPEN, type Attempt, type Config as LifecycleConfig } from "./lifecycle.mts";
 import { RunStatus } from "./status.mts";
+import { ticketNumber, ticketsIn, ticketStatus } from "./ticket-file.mts";
 import {
   adoptRun,
   checkIgnored,
@@ -60,8 +61,8 @@ import { checkRemote, gitUser, REGISTRY, registryOf, withArgs, type Probe, type 
 //   plan → implement one ticket → re-plan → … → compose PR → review
 // Each phase is a fresh agent session, on this machine or in a sandbox, under
 // one contract (runtime.mts, tools.mts). Agents own the tracker mutations that
-// carry content; this script owns the verdicts, limits, and branch sequencing,
-// plus any tracker state no agent is there to set.
+// carry content; this script owns the verdicts, limits, branch sequencing, and
+// closing a GitHub ticket, plus any tracker state no agent is there to set.
 
 // Up here, like fail: every milestone and the exit go through it (status.mts).
 const STATUS = new RunStatus(process.pid);
@@ -231,6 +232,9 @@ type Frontier = {
 
 const EMPTY_FRONTIER: Frontier = { workable: [], remaining: [], excluded: [] };
 
+/** The GitHub tickets this run closed, and when. */
+const closedHere = new Map<number, number>();
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 // Repo-relative, because most reads go through a git ref rather than the disk.
@@ -250,13 +254,18 @@ const TRACKER = (() => {
 const BASE_KEY = `branch.${BRANCH}.toDoneBase`;
 const SPEC_LABEL = `spec:${slug}`;
 
-// Run context for the save subsystem, so it reads nothing from module scope.
-const saveCtx: SaveCtx = { tracker: TRACKER, shared: BRANCH, disclaimer: DISCLAIMER };
-
 // One image per repo; build-image.sh derives the same name from the same repo.
 const IMAGE_NAME = setting("IMAGE") || `to-done:${repoTag()}`;
 
 const LABELS = resolveLabels();
+// Run context for the save subsystem, so it reads nothing from module scope.
+const saveCtx: SaveCtx = {
+  shared: BRANCH,
+  disclaimer: DISCLAIMER,
+  ...(TRACKER === "local"
+    ? { tracker: TRACKER, queue: { issues: SCRATCH_ISSUES, needsInfo: LABELS.needsInfo, publish: () => publish() } }
+    : { tracker: TRACKER }),
+};
 const SECRETS = readSecrets();
 /** The run's credential bindings, fixed here: nothing re-resolves them. */
 const BINDINGS = registry.bindAll({ run: RUN_DIR, secrets: SECRETS, launchEnv: { ...process.env }, runtime: RUNTIME });
@@ -626,7 +635,23 @@ function openIssuesWith(...labels: string[]): GithubIssue[] {
     .map((line) => JSON.parse(line) as GithubIssue);
 }
 
+/**
+ * Lifecycle invariant 8, for the queue: waits up to SETTLE_MS from a close for
+ * the list to drop the ticket, and for the tickets it blocked to come free when
+ * nothing else is workable.
+ */
 function githubFrontier(): Frontier {
+  for (;;) {
+    const frontier = readGithubQueue();
+    const recent = [...closedHere].filter(([, at]) => Date.now() - at < SETTLE_MS).map(([ticket]) => ticket);
+    const listed = frontier.remaining.some((t) => recent.includes(t.number));
+    const stuck = frontier.remaining.length > 0 && frontier.workable.length === 0;
+    if (recent.length === 0 || (!listed && !stuck)) return frontier;
+    blockFor(SETTLE_STEP_MS);
+  }
+}
+
+function readGithubQueue(): Frontier {
   // Creation order is the fallback ranking.
   const candidates = openIssuesWith(SPEC_LABEL).sort((a, b) => a.number - b.number);
 
@@ -641,6 +666,10 @@ function githubFrontier(): Frontier {
     const ticket = { number: issue.number, title: issue.title, body: issue.body };
     remaining.push(ticket);
     if (!labels.includes(LABELS.readyForAgent)) continue;
+    if (closedHere.has(issue.number)) {
+      excluded.push({ number: issue.number, reason: "this run closed it, but GitHub still lists it as open; relaunch if you reopened it" });
+      continue;
+    }
 
     const state = githubBlockerState(issue);
     if ("reason" in state) excluded.push({ number: issue.number, reason: state.reason });
@@ -791,10 +820,6 @@ function refName(ref: string | null): string {
   return ref ?? "your working tree";
 }
 
-function ticketsIn(files: string[]): string[] {
-  return files.map((f) => f.trim()).filter((f) => /^\d+.*\.md$/.test(f));
-}
-
 /** The queue's file names at ref (`null`: the working copy), [] when it has none there. A failed read throws, so it never passes for an empty queue. */
 function ticketFilesAt(ref: string | null): string[] {
   if (ref === null) {
@@ -808,23 +833,10 @@ function ticketFilesAt(ref: string | null): string[] {
 
 /**
  * Puts the human's queue on the branch (all of `.scratch/<slug>/`, so the spec
- * sits beside the ticket) via plumbing, not a checkout, so the launch tree and
- * index are untouched. `--force` since the queue is often gitignored.
+ * sits beside the ticket). `--force` since the queue is often gitignored.
  */
 function seedQueue(): void {
-  const index = path.join(LOG_DIR, "seed-index");
-  const staged = (args: string): string => sh(`GIT_INDEX_FILE=${quote(index)} git ${args}`);
-  try {
-    staged(`read-tree ${headRef(BRANCH)}`);
-    staged(`add --force -- ${SCRATCH_DIR}`);
-    const commit = git(
-      `commit-tree ${staged("write-tree")} -p ${headRef(BRANCH)} ` +
-        `-m "[Chore] Seed the ${slug} ticket queue" -m "${DISCLAIMER}"`,
-    );
-    git(`update-ref refs/heads/${BRANCH} ${commit}`);
-  } finally {
-    rmSync(index, { force: true });
-  }
+  commitOnto(BRANCH, `[Chore] Seed the ${slug} ticket queue\n\n${DISCLAIMER}`, (staged) => staged(`add --force -- ${SCRATCH_DIR}`));
 }
 
 /** Fails rather than warns: `--force` overrides a judgement call, not a missing queue. */
@@ -862,24 +874,22 @@ function requireQueue(): void {
   }
 }
 
-/** The one implementation of the local ticket format. */
+/** The local queue's tickets by number. */
 function readLocalTickets(ref: string | null, files = ticketFilesAt(ref)): Map<number, LocalTicket> {
   const tickets = new Map<number, LocalTicket>();
   for (const file of ticketsIn(files)) {
-    const number = Number(file.match(/^(\d+)/)?.[1]);
-    if (!Number.isFinite(number)) continue;
+    const number = ticketNumber(file)!;
     const body =
       ref === null
         ? readFileSync(path.join(path.resolve(SCRATCH_ISSUES), file), "utf8")
         : git(`show ${quote(`refs/heads/${ref}:${SCRATCH_ISSUES}/${file}`)}`);
-    const status = (body.match(/^\**Status:?\**\s*(.+)$/im)?.[1] ?? "").replace(/[`*]/g, "").trim();
     // Strip the `# <NN>: ` (or older dash form) heading prefix; the number is the key.
     const title = (
       body.match(/^#\s+(.+)$/m)?.[1] ?? file.replace(/^\d+[-_]?/, "").replace(/\.md$/, "")
     )
       .replace(/^\d+\s*[:—–-]\s*/, "")
       .trim();
-    tickets.set(number, { title, status, body, blockedBy: blockedByRefs(body) });
+    tickets.set(number, { title, status: ticketStatus(body), body, blockedBy: blockedByRefs(body) });
   }
   return tickets;
 }
@@ -922,7 +932,7 @@ function launchWarnings(frontier: Frontier): string[] {
   return warnings;
 }
 
-/** `ref` is the ticket branch: this runs before `fastForwardShared` reaches the shared one. */
+/** `ref` is where a local ticket is read: its own branch until it lands, then the shared one. */
 function ticketIsClosed(ticket: number, ref: string): boolean {
   if (TRACKER === "github") {
     return sh(`gh api repos/{owner}/{repo}/issues/${ticket} --jq .state`) === "closed";
@@ -958,14 +968,20 @@ function fastForwardShared(to: string): void {
 }
 
 /** Recuts start here: whatever an earlier attempt left is saved first (save.mts). */
-const clearTicketBranch = (ticket: number): void => clearTicket(saveCtx, ticketBranch(BRANCH, ticket), ticket);
+const clearTicketBranch = (ticket: number): Promise<void> => clearTicket(saveCtx, ticketBranch(BRANCH, ticket), ticket);
+
+/** Lifecycle invariant 9: before the first queue read of a phase that dispatches, saves what a killed run left on any ticket's branch. */
+async function saveLeftovers(): Promise<void> {
+  const tickets = ticketBranches(BRANCH);
+  if (tickets.length === 0) return;
+  ensureSharedBranch(); // a save measures the attempt against it
+  for (const ticket of tickets) await clearTicketBranch(ticket);
+}
 
 /** The local ticket file for the save commit's `Ticket:` line; `undefined` on `github`. */
 function ticketFilePath(ticket: number): string | undefined {
   if (TRACKER !== "local") return undefined;
-  const file = ticketsIn(ticketFilesAt(queueRef())).find(
-    (f) => Number(f.match(/^(\d+)/)?.[1]) === ticket,
-  );
+  const file = ticketFilesAt(queueRef()).find((f) => ticketNumber(f) === ticket);
   return file ? `${SCRATCH_ISSUES}/${file}` : undefined;
 }
 
@@ -1050,6 +1066,8 @@ async function runImplementer(ticket: number, branch: string) {
         SPEC,
         TRACKER,
         BRANCH: branch,
+        READY_FOR_AGENT: LABELS.readyForAgent,
+        NEEDS_INFO: LABELS.needsInfo,
         DISCIPLINE,
         DISCLAIMER,
       },
@@ -1076,6 +1094,8 @@ function implementerPostcondition(
   if (result.preservedWorktreePath) {
     return `left uncommitted changes in ${result.preservedWorktreePath}`;
   }
+  // On GitHub the loop closes the ticket itself, once the work is published.
+  if (TRACKER === "github") return undefined;
   try {
     if (!ticketIsClosed(ticket, branch)) return "reported the ticket closed but it is still open";
   } catch (e) {
@@ -1157,7 +1177,7 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string):
   const refusal = reviewRefusal();
   if (refusal) fail(`Cannot review PR #${pr}: ${refusal}.\nFix that, then run the review on its own: ${rerun("review")}`);
 
-  clearReview(saveCtx, REVIEW_BRANCH, pr);
+  await clearReview(saveCtx, REVIEW_BRANCH, pr);
   // Computed here, so the prompt carries a commit rather than a branch name to quote.
   const fixedPoint = git(`merge-base ${quote(`refs/remotes/origin/${BASE}`)} ${quote(reviewStart)}`);
   let kept = reviewStart;
@@ -1194,7 +1214,7 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string):
     if (!noOutcome) {
       // Nothing lands from a review that stopped: its branch is saved whole.
       try {
-        clearReview(saveCtx, REVIEW_BRANCH, pr, message(e));
+        await clearReview(saveCtx, REVIEW_BRANCH, pr, message(e));
       } catch (saveErr) {
         console.error(`   could not save the review's work: ${message(saveErr)}`);
       }
@@ -1210,7 +1230,7 @@ async function runPrReviewer(pr: number, reviewStart: string, assignee: string):
     // Not thrown: handOver then names the commits, and the PR stays stalled.
     unfinished ??= `${BRANCH} moved during the review`;
   }
-  const slot = saveBailOut(saveCtx, REVIEW_BRANCH, { review: pr }, { reason: unfinished ?? "a fix was blocked" });
+  const slot = await saveBailOut(saveCtx, REVIEW_BRANCH, { review: pr }, { reason: unfinished ?? "a fix was blocked" });
   if (slot) {
     console.error(`   kept the review's unfinished work as ${slot}`);
     unfinished ??= `a fix was blocked; its work is saved as ${slot}`;
@@ -1253,7 +1273,17 @@ function tokenOwner(): string {
   }
 }
 
-const publish = (): Promise<void> => withRetry("push", () => lc.publish());
+/** GitHub tickets whose work is on the local shared branch, not yet known to be published. */
+const landed = new Set<number>();
+
+/** Every push of the shared branch. The GitHub tickets it publishes are closed by it, whichever push that is. */
+async function publish(): Promise<void> {
+  await withRetry("push", () => lc.publish());
+  for (const ticket of landed) {
+    landed.delete(ticket); // first: a failed close stops the run, and must not also stop its partial PR
+    await closeOnGithub(ticket);
+  }
+}
 
 /** Reviews the PR, publishes the fixes, then hands it over or keeps it stalled. Returns what it lacks. */
 async function reviewAndHandOver(pr: number, assignee: string): Promise<string | undefined> {
@@ -1319,11 +1349,25 @@ function startTicket(ticket: Ticket, attempt: number, tries: number): void {
   });
 }
 
-/** A closed ticket lands on the shared branch and is published; it leaves `remaining` as it joins `closed`. */
+/** Lifecycle invariant 9: only for work already published. A failure stops the run, since the ticket would be dispatched again. */
+async function closeOnGithub(ticket: number): Promise<void> {
+  try {
+    await withRetry(`close ticket ${ticket}`, () => {
+      sh(`gh issue close ${ticket}`);
+      closedHere.set(ticket, Date.now());
+      sh(`gh issue edit ${ticket} --remove-label ${quote(LABELS.readyForAgent)}`);
+    });
+  } catch (e) {
+    throw new IncompleteError(`ticket ${ticket}'s work is published on ${BRANCH}, but closing the ticket failed (${STILL_OPEN}): ${message(e)}`);
+  }
+}
+
+/** A finished ticket lands on the shared branch, is published, and only then counts as closed; it leaves `remaining` as it joins `closed`. */
 async function landTicket(ticket: number, branch: string): Promise<void> {
   fastForwardShared(`refs/heads/${branch}`);
+  if (TRACKER === "github") landed.add(ticket);
   await publish();
-  clearTicketBranch(ticket);
+  await clearTicketBranch(ticket);
   STATUS.say(`✓ ticket ${ticket} closed`, (s) => {
     s.current = null;
     s.tickets.closed.push(ticket);
@@ -1332,11 +1376,20 @@ async function landTicket(ticket: number, branch: string): Promise<void> {
 }
 
 /** The work survives on its parked slot, carrying whatever was reached. `reason`: this line is why the run stops. */
-function parkTicket(ticket: number, branch: string, failed: string, attempt: number, tries: number, reason = false): void {
-  saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, failed, attempt, tries));
+async function parkTicket(ticket: number, branch: string, failed: string, attempt: number, tries: number, reason = false): Promise<void> {
+  await saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, failed, attempt, tries));
   STATUS.say(`   ticket ${ticket} did not close: ${failed}`, (s) => {
     s.current = null;
   }, { reason });
+}
+
+/** Parks a ticket whose session threw, before the run stops. A failed save is logged; the session's reason still wins. */
+async function parkStopped(ticket: number, branch: string, e: unknown, attempt: number, tries: number): Promise<void> {
+  try {
+    await saveBailOut(saveCtx, branch, { ticket }, bailSave(ticket, message(e), attempt, tries));
+  } catch (saveErr) {
+    console.error(`   could not save ticket ${ticket}: ${message(saveErr)}`);
+  }
 }
 
 type SkipReason = "handed back" | "out of tries";
@@ -1367,10 +1420,11 @@ async function auto(): Promise<void> {
   const startedAt = Date.now();
   const tries = new Map<number, number>();
   // Handed back, or failed ticketTries times: not dispatched again, so one stuck
-  // ticket does not end the run for the rest. A local handback's status edit
-  // never reaches the shared branch, so this is what keeps it from a retry.
+  // ticket does not end the run for the rest. Says why a ticket is left, and
+  // holds for a hand-back whose status the implementer did not set.
   const skipped = new Map<number, SkipReason>();
   let consecutiveFailures = 0;
+  await saveLeftovers();
   let frontier = computeFrontier();
   let finalized = false;
 
@@ -1421,7 +1475,7 @@ async function auto(): Promise<void> {
 
       // Recut from the current tip: a retry must not inherit the failed tree.
       const branch = ticketBranch(BRANCH, ticket.number);
-      clearTicketBranch(ticket.number);
+      await clearTicketBranch(ticket.number);
 
       let failed: string | undefined;
       let handedBack = false;
@@ -1432,15 +1486,8 @@ async function auto(): Promise<void> {
         handedBack = result.output.result === "bailed";
         failed = implementerPostcondition(ticket.number, result, branch);
       } catch (e) {
-        // Park the in-flight ticket before a systemic fault stops the run. A
-        // failed save is logged; the systemic reason still wins.
         if (e instanceof IncompleteError) {
-          try {
-            const save = bailSave(ticket.number, message(e), attempt, LIMITS.ticketTries);
-            saveBailOut(saveCtx, branch, { ticket: ticket.number }, save);
-          } catch (saveErr) {
-            console.error(`   could not save ticket ${ticket.number}: ${message(saveErr)}`);
-          }
+          await parkStopped(ticket.number, branch, e, attempt, LIMITS.ticketTries);
           throw e;
         }
         failed = message(e);
@@ -1452,7 +1499,7 @@ async function auto(): Promise<void> {
         continue;
       }
 
-      parkTicket(ticket.number, branch, failed, attempt, LIMITS.ticketTries);
+      await parkTicket(ticket.number, branch, failed, attempt, LIMITS.ticketTries);
       consecutiveFailures++;
       if (handedBack) {
         skipped.set(ticket.number, "handed back");
@@ -1805,6 +1852,7 @@ async function main(): Promise<void> {
 
     case "implement": {
       const ticket = Number(phaseArg);
+      await saveLeftovers();
       // The one dispatch rule, named or picked: only a workable ticket of this queue.
       const frontier = computeFrontier();
       const named = frontier.workable.find((t) => t.number === ticket);
@@ -1820,11 +1868,14 @@ async function main(): Promise<void> {
       const branch = ticketBranch(BRANCH, ticket);
       ensureSharedBranch();
       startTicket(named, 1, 1);
-      clearTicketBranch(ticket);
-      const result = await runImplementer(ticket, branch);
+      await clearTicketBranch(ticket);
+      const result = await runImplementer(ticket, branch).catch(async (e: unknown) => {
+        await parkStopped(ticket, branch, e, 1, 1);
+        throw e;
+      });
       const failure = implementerPostcondition(ticket, result, branch);
       if (failure) {
-        parkTicket(ticket, branch, failure, 1, 1, true);
+        await parkTicket(ticket, branch, failure, 1, 1, true);
         process.exit(2);
       }
       await landTicket(ticket, branch);

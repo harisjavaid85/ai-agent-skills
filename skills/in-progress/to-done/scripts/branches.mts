@@ -1,4 +1,7 @@
-import { git, gitIn, message, quote, word } from "./git.mts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { git, gitIn, message, quote, sh, shInput, word } from "./git.mts";
 import { IncompleteError } from "./failures.mts";
 
 // The names a spec owns, and the branch, ref, and worktree queries shared by
@@ -33,6 +36,16 @@ export function wipSlots(shared: string): { branch: string; ticket: number; k: n
     const m = branch.slice(prefix.length).match(/^(\d+)-(\d+)$/);
     return m ? [{ branch, ticket: Number(m[1]), k: Number(m[2]) }] : [];
   });
+}
+
+/** The tickets that have a local ticket branch, in order. */
+export function ticketBranches(shared: string): number[] {
+  const prefix = `${shared}.`;
+  return localBranches(`${prefix}*`)
+    .map((b) => b.slice(prefix.length))
+    .filter((n) => /^\d+$/.test(n))
+    .map(Number)
+    .sort((a, b) => a - b);
 }
 
 /** The numbers of a spec's local review slots. */
@@ -98,6 +111,25 @@ export function removeWorktreeFor(branch: string): void {
     git("worktree prune");
   } catch {
     /* pruning is opportunistic */
+  }
+}
+
+/**
+ * Commits onto a branch by plumbing, not a checkout, so no working tree or
+ * index moves. `stage` runs git commands against a private index that starts
+ * as the branch's tree.
+ */
+export function commitOnto(branch: string, commitMessage: string, stage: (staged: (args: string) => string) => void): void {
+  const dir = mkdtempSync(path.join(tmpdir(), "to-done-index-"));
+  const staged = (args: string): string => sh(`GIT_INDEX_FILE=${quote(path.join(dir, "index"))} git ${args}`);
+  try {
+    const tip = git(`rev-parse ${quote(`refs/heads/${branch}`)}`);
+    staged(`read-tree ${tip}`);
+    stage(staged);
+    const commit = shInput(`git commit-tree ${staged("write-tree")} -p ${tip} -F -`, commitMessage);
+    git(`update-ref ${quote(`refs/heads/${branch}`)} ${commit} ${tip}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
