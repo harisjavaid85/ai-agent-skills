@@ -1,6 +1,5 @@
 // Saved copies and hand-backs, end to end with stub agent tools: what is kept
 // of a ticket that did not close, where, and what the run says of it.
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -30,26 +29,27 @@ import {
   refusePushes,
   script,
   statusOf,
+  test,
   TICKET_1,
   withWork,
 } from "./contract-fixture.mts";
 
 const saved = (dir: string): string[] => G(dir, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/agent/demo.wip-*").split("\n").filter(Boolean);
 
-test("a stuck ticket's copies stay while it is open, and are deleted on both sides once a relaunch closes it", () => {
+test("a stuck ticket's copies stay while it is open, and are deleted on both sides once a relaunch closes it", async () => {
   const f = driverFixture({ issues: [{ number: 3 }] });
   script(f, "implementer", LANDS.replace("done_", "echo left > left.txt; done_"));
   script(f, "composer", OPENS_PR);
   script(f, "reviewer", APPROVES);
   const origin = f.root + "/origin.git";
-  let r = driver(f, "auto");
+  let r = await driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   assert.deepEqual(saved(f.target), [1, 2, 3].map((k) => "agent/demo.wip-3-" + k));
   assert.equal(G(origin, "rev-parse", "agent/demo.wip-3"), G(f.target, "rev-parse", "agent/demo.wip-3-3"));
   assert.deepEqual(statusOf(r).tickets.stuck, [{ ticket: 3, branch: "agent/demo.wip-3" }]);
 
   script(f, "implementer", 'if [ -f "$STUB_DIR/again" ]; then ' + LANDS + '\nelse touch "$STUB_DIR/again"; ' + LANDS.replace("done_", "echo left > left.txt; done_") + "\nfi");
-  r = driver(f, "auto");
+  r = await driver(f, "auto");
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual([saved(f.target), saved(origin)], [[], []], r.stderr);
   for (const name of ["wip-3 on origin", "wip-3-1", "wip-3-2", "wip-3-3", "wip-3-4"]) {
@@ -58,7 +58,7 @@ test("a stuck ticket's copies stay while it is open, and are deleted on both sid
   assert.deepEqual(statusOf(r).tickets.stuck, []);
 });
 
-test("a ticket's leftover is saved, and the ticket built, after agent/demo was deleted to start over; plan says so", () => {
+test("a ticket's leftover is saved, and the ticket built, after agent/demo was deleted to start over; plan says so", async () => {
   const f = github({ number: 1 });
   const wt = path.join(f.root, "left");
   G(f.target, "worktree", "add", "-q", wt, "-b", "agent/demo.1", withWork(f));
@@ -68,9 +68,9 @@ test("a ticket's leftover is saved, and the ticket built, after agent/demo was d
   G(f.target, "worktree", "remove", wt);
   G(f.target, "branch", "-D", "agent/demo");
   G(f.target, "push", "-q", "origin", ":agent/demo");
-  const p = JSON.parse(driver(f, "plan").stdout);
+  const p = JSON.parse((await driver(f, "plan")).stdout);
   assert.ok(p.warnings.includes("a launch would save what an earlier run left of ticket 1, which can hand the ticket back"), p.warnings.join("\n"));
-  const r = driver(f, "implement", "1");
+  const r = await driver(f, "implement", "1");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /kept ticket 1's earlier attempt as agent\/demo\.wip-1-1/);
   assert.deepEqual([dispatches(r), statusOf(r).tickets.closed], [["1"], [1]]);
@@ -89,11 +89,11 @@ const foreignCopy = (f: ReturnType<typeof driverFixture>): string => {
   return other;
 };
 
-test("a stuck attempt stays local when origin holds another machine's work, and status.json and the PR say where and why", () => {
+test("a stuck attempt stays local when origin holds another machine's work, and status.json and the PR say where and why", async () => {
   const f = github({ number: 1 }, { number: 3 });
   script(f, "implementer", STUCK_3);
   const other = foreignCopy(f);
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   const why = "agent/demo.wip-3 on origin holds other work (" + other + ")";
   const s = statusOf(r);
   assert.deepEqual([s.tickets, s.pr, s.handed], [{ closed: [1], stuck: [{ ticket: 3, branch: "agent/demo.wip-3-3" }], remaining: [3] }, 7, false], r.stderr);
@@ -105,21 +105,21 @@ test("a stuck attempt stays local when origin holds another machine's work, and 
   assert.equal(onOrigin(f, "agent/demo.wip-3"), other);
 });
 
-test("a stuck attempt whose push is refused stays local, and the PR is filed all the same", () => {
+test("a stuck attempt whose push is refused stays local, and the PR is filed all the same", async () => {
   const f = github({ number: 1 }, { number: 3 });
   script(f, "implementer", STUCK_3);
   refusePushes(f, "no copies here", "refs/heads/agent/demo.wip-*");
-  const s = statusOf(driver(f, "auto"));
+  const s = statusOf(await driver(f, "auto"));
   assert.deepEqual([s.pr, s.tickets.stuck], [7, [{ ticket: 3, branch: "agent/demo.wip-3-3" }]]);
   assert.match(s.attention[1], /^kept agent\/demo\.wip-3-3 local: could not push it to agent\/demo\.wip-3: [^]*no copies here[^]*hook declined/);
 });
 
-test("a push of agent/demo refused with a 401 leaves the PR out of date, and an earlier run's stuck work is still named", () => {
+test("a push of agent/demo refused with a 401 leaves the PR out of date, and an earlier run's stuck work is still named", async () => {
   const f = github({ number: 1 }, { number: 3, blockedBy: [1] });
   withWork(f);
   for (const k of [1, 2]) G(f.target, "branch", "agent/demo.wip-3-" + k, "agent/demo");
   refusePushes(f, "401 unauthorized");
-  const s = statusOf(driver(f, "auto"));
+  const s = statusOf(await driver(f, "auto"));
   assert.deepEqual(s.tickets, { closed: [], stuck: [{ ticket: 3, branch: "agent/demo.wip-3-2" }], remaining: [1, 3] });
   assert.equal(s.attention.length, 1);
   assert.match(s.attention[0], /^Could not file the partial PR: push hit a systemic fault: [^]*401 unauthorized/);
@@ -127,10 +127,10 @@ test("a push of agent/demo refused with a 401 leaves the PR out of date, and an 
   assert.deepEqual([s.outcome.result, s.outcome.exitCode], ["stopped", 1]);
 });
 
-test("an attempt that cannot be saved is reported, and the session's fault stays the reason", () => {
+test("an attempt that cannot be saved is reported, and the session's fault stays the reason", async () => {
   const f = github({ number: 1 }, { number: 3 });
   script(f, "implementer", LANDS.replace("done_", '[ "$n" = 3 ] && { echo left > left.txt; touch "$(git rev-parse --git-dir)/index.lock"; result "API Error: 401 unauthorized"; exit 1; }; done_'));
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   const s = statusOf(r);
   assert.deepEqual(s.tickets, { closed: [1], stuck: [], remaining: [3] }, r.stderr);
   assert.equal(s.attention.length, 1, s.attention.join("\n"));
@@ -138,21 +138,21 @@ test("an attempt that cannot be saved is reported, and the session's fault stays
   assert.match(s.outcome.reason, /^Incomplete: implementer-3 hit a systemic fault: /);
 });
 
-test("a ticket whose work landed is not stuck, though an earlier attempt was saved and its close fails", () => {
+test("a ticket whose work landed is not stuck, though an earlier attempt was saved and its close fails", async () => {
   const f = github({ number: 1 });
   script(f, "implementer", 'if [ -f "$STUB_DIR/again" ]; then ' + LANDS + '\nelse touch "$STUB_DIR/again"; ' + LANDS.replace("done_", "echo left > left.txt; done_") + "\nfi");
   flag(f, "close-fails");
-  const s = statusOf(driver(f, "auto"));
+  const s = statusOf(await driver(f, "auto"));
   assert.deepEqual([s.tickets, s.attention], [{ closed: [], stuck: [], remaining: [1] }, [CLOSE_403]]);
   assert.deepEqual(stuckWork(f), []);
   assert.deepEqual(saved(f.target), ["agent/demo.wip-1-1"], "its copy stays while the issue is open");
 });
 
-test("a local ticket whose push failed counts as closed by the push that later publishes it: the run's last, or a relaunch's", () => {
+test("a local ticket whose push failed counts as closed by the push that later publishes it: the run's last, or a relaunch's", async () => {
   let f = localQueue();
   script(f, "implementer", CLOSES);
   writeFileSync(path.join(f.root, "origin.git/hooks/pre-receive"), "#!/bin/sh\n[ -f pushed-once ] && exit 0\ntouch pushed-once\necho 401 unauthorized >&2\nexit 1\n", { mode: 0o755 });
-  let r = driver(f, "auto");
+  let r = await driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   assert.deepEqual([statusOf(r).tickets.closed, statusOf(r).tickets.remaining], [[1], [2]]);
   assert.match(readFileSync(path.join(f.stub, "prompt.composer"), "utf8"), /\*\*REMAINING\*\*[^\n]*: `\[\{"number":2,/);
@@ -160,86 +160,86 @@ test("a local ticket whose push failed counts as closed by the push that later p
   f = localQueue();
   script(f, "implementer", CLOSES);
   refusePushes(f, "401 unauthorized");
-  r = driver(f, "implement", "1");
+  r = await driver(f, "implement", "1");
   assert.deepEqual([r.status, statusOf(r).tickets.closed], [1, []], r.stderr);
   allowPushes(f);
-  r = driver(f, "implement", "1");
+  r = await driver(f, "implement", "1");
   assert.deepEqual([r.status, dispatches(r), statusOf(r).tickets.closed], [0, [], [1]], r.stderr);
 });
 
-test("a failed implement also tries again to set the PR's label", () => {
+test("a failed implement also tries again to set the PR's label", async () => {
   const f = github({ number: 1 });
   withWork(f);
   flag(f, "pr.json", JSON.stringify({ labels: ["needs-info"] }));
   flag(f, "pr-edit-fails");
   script(f, "implementer", 'rm "$STUB_DIR/pr-edit-fails"\n' + LANDS.replace("done_", "echo left > left.txt; done_"));
-  const r = driver(f, "implement", "1");
+  const r = await driver(f, "implement", "1");
   assert.equal(r.status, 2, r.stderr);
   assert.deepEqual([statusOf(r).attention, labelsOf(f)], [[], ["needs-info", "spec:demo"]]);
 });
 
-test("a line of .to-done/secrets that cannot be parsed is reported by number, never by its text", () => {
+test("a line of .to-done/secrets that cannot be parsed is reported by number, never by its text", async () => {
   const f = github({ number: 1 });
   put(f.target, ".to-done/secrets", readFileSync(path.join(f.target, ".to-done/secrets"), "utf8") + "s3cret line\n");
-  const s = statusOf(driver(f, "plan"));
+  const s = statusOf(await driver(f, "plan"));
   assert.deepEqual(s.attention, ["Warning: ignoring unparseable line 4 in " + path.join(f.target, ".to-done/secrets")]);
 });
 
-test("a success lists what is left over: a closed ticket's copy that origin's other work keeps", () => {
+test("a success lists what is left over: a closed ticket's copy that origin's other work keeps", async () => {
   const f = github({ number: 3 });
   script(f, "implementer", 'if [ -f "$STUB_DIR/again" ]; then ' + LANDS + '\nelse touch "$STUB_DIR/again"; ' + STUCK_3 + "\nfi");
   const other = foreignCopy(f);
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   const s = statusOf(r);
   assert.deepEqual([s.tickets, s.pr, s.handed, s.outcome], [{ closed: [3], stuck: [], remaining: [] }, 7, true, { result: "finished", exitCode: 0, reason: "" }], r.stderr);
   assert.deepEqual(s.attention, ["kept agent/demo.wip-3-1: ticket 3 is closed, but agent/demo.wip-3 on origin holds other work (" + other + ")"]);
 });
 
-test("a run stopped early keeps its reason when no PR was opened; what is missing is attention", () => {
+test("a run stopped early keeps its reason when no PR was opened; what is missing is attention", async () => {
   const f = github({ number: 1 }, { number: 3 });
   script(f, "implementer", STUCK_3);
   script(f, "composer", "hooks; init; transcript; done_");
-  const s = statusOf(driver(f, "auto"));
+  const s = statusOf(await driver(f, "auto"));
   assert.match(s.outcome.reason, /none workable/);
   assert.equal(s.attention.at(-1), "no open pull request for agent/demo");
   assert.equal(s.pr, null);
 });
 
-test("a run stopped early whose PR cannot be labelled says so, and does not claim the stalled label", () => {
+test("a run stopped early whose PR cannot be labelled says so, and does not claim the stalled label", async () => {
   const f = github({ number: 1 }, { number: 3 });
   script(f, "implementer", STUCK_3);
   flag(f, "pr-edit-fails");
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   assert.match(statusOf(r).outcome.reason, /none workable/);
   assert.equal(statusOf(r).attention.at(-1), "PR #7 is missing the `spec:demo` label and the `needs-info` label");
   assert.match(r.stderr, /^Stopped early\. PR #7 could not be confirmed at `needs-info`\.$/m);
 });
 
-test("a handed-back ticket is named when the wall-time limit ends the run", () => {
+test("a handed-back ticket is named when the wall-time limit ends the run", async () => {
   const f = github({ number: 1 }, { number: 2 });
   lateOnceTouched(f);
   script(f, "implementer", "hooks; init; transcript; touch \"$STUB_DIR/late\"; done_ '<outcome>{\"result\":\"bailed\",\"reason\":\"which format?\"}</outcome>'");
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   assert.match(statusOf(r).outcome.reason, /^Incomplete: wall-time limit of 6h reached after 1 attempt\(s\)$/);
   assert.deepEqual(statusOf(r).attention, ["ticket 1 was handed back; leaving it for a human"]);
 });
 
-test("nobody to hand the PR to is reported, and the hand-over goes on", () => {
+test("nobody to hand the PR to is reported, and the hand-over goes on", async () => {
   const f = github({ number: 1 });
   const gh = path.join(f.stub, "bin/gh");
   writeFileSync(gh, readFileSync(gh, "utf8").replace('console.log("me");', 'refuse("HTTP 500");'));
-  const s = statusOf(driver(f, "auto"));
+  const s = statusOf(await driver(f, "auto"));
   assert.equal(s.handed, true);
   assert.match(s.attention.join("\n"), /^could not resolve who to hand the PR to: [^]*HTTP 500$/);
 });
 
-test("a local ticket closed only on an unpublished agent/demo keeps its copies", () => {
+test("a local ticket closed only on an unpublished agent/demo keeps its copies", async () => {
   const f = localQueue();
   G(f.target, "branch", "agent/demo.wip-1-1", "agent/demo");
   script(f, "implementer", CLOSES);
   writeFileSync(path.join(f.root, "origin.git/hooks/update"), '#!/bin/sh\n[ "$1" = refs/heads/agent/demo ] || exit 0\necho 401 unauthorized >&2\nexit 1\n', { mode: 0o755 });
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /push hit a systemic fault/);
   assert.match(G(f.target, "show", "agent/demo:" + TICKET_1), /^Status: closed$/m);
@@ -259,10 +259,10 @@ const recorded = (f: ReturnType<typeof localQueue>): void => {
 };
 const dispatched = (r: { stderr: string }): string[] => [...r.stderr.matchAll(/^→ ticket (\d+)/gm)].map((m) => m[1]!);
 
-test("local, auto: a handed-back ticket is recorded, the rest is worked, and only an answer dispatches it again", () => {
+test("local, auto: a handed-back ticket is recorded, the rest is worked, and only an answer dispatches it again", async () => {
   const f = localQueue();
   script(f, "implementer", ASKS_OR_CLOSES);
-  let r = driver(f, "auto");
+  let r = await driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   recorded(f);
   assert.deepEqual(statusOf(r).attention, ["ticket 1 was handed back; leaving it for a human"]);
@@ -270,13 +270,13 @@ test("local, auto: a handed-back ticket is recorded, the rest is worked, and onl
   assert.deepEqual(dispatched(r), ["1", "2"]);
   assert.match(readFileSync(path.join(f.stub, "prompt.implementer"), "utf8"), /`waiting`/, "the implementer is given the repo's own label");
 
-  r = driver(f, "auto", "--force");
+  r = await driver(f, "auto", "--force");
   assert.deepEqual([r.status, dispatched(r)], [1, []], r.stderr);
   assert.doesNotMatch(r.stderr, /disagree/, "the loop's own changes to the tickets are no local edit");
 
   const copy = readFileSync(path.join(f.target, TICKET_1), "utf8");
   put(f.target, TICKET_1, copy + "\nUse ISO dates.\n");
-  r = driver(f, "plan");
+  r = await driver(f, "plan");
   assert.match(r.stderr, /Warning: your working tree and agent\/demo disagree on 01-a\.md\. /);
   put(f.target, TICKET_1, copy);
 
@@ -287,24 +287,24 @@ test("local, auto: a handed-back ticket is recorded, the rest is worked, and onl
   G(wt, "push", "-q", "origin", "agent/demo");
   G(f.target, "worktree", "remove", wt);
   script(f, "implementer", CLOSES);
-  r = driver(f, "implement", "1");
+  r = await driver(f, "implement", "1");
   assert.equal(r.status, 0, r.stderr);
 });
 
-test("local, implement: a handed-back ticket is recorded", () => {
+test("local, implement: a handed-back ticket is recorded", async () => {
   const f = localQueue();
   script(f, "implementer", ASKS(BAILS));
-  const r = driver(f, "implement", "1");
+  const r = await driver(f, "implement", "1");
   assert.equal(r.status, 2, r.stderr);
   assert.deepEqual([statusOf(r).attention, statusOf(r).tickets.stuck], [["ticket 1 was handed back; leaving it for a human"], [{ ticket: 1, branch: "agent/demo.wip-1-1" }]]);
   recorded(f);
 });
 
 for (const command of [["auto"], ["implement", "1"]]) {
-  test("local, " + command[0] + " stopped by a systemic fault after the hand-back: it is recorded", () => {
+  test("local, " + command[0] + " stopped by a systemic fault after the hand-back: it is recorded", async () => {
     const f = localQueue();
     script(f, "implementer", ASKS('result "API Error: 401 unauthorized"; exit 1'));
-    const r = driver(f, ...command);
+    const r = await driver(f, ...command);
     assert.equal(r.status, 1, r.stderr);
     assert.match(statusOf(r).outcome.reason, /^Incomplete: implementer-1 hit a systemic fault: [^]*401 unauthorized/);
     recorded(f);
@@ -320,7 +320,7 @@ for (const command of [["auto"], ["implement", "1"]]) {
     await new Promise((r) => child.once("exit", r));
     await reap(f.tag);
     script(f, "implementer", ASKS_OR_CLOSES);
-    const r = driver(f, ...command);
+    const r = await driver(f, ...command);
     recorded(f);
     assert.deepEqual(dispatched(r), command[0] === "auto" ? ["2"] : [], r.stderr);
     if (command[0] === "implement") assert.match(statusOf(r).outcome.reason, /ticket 1 is not workable: it is not agent-ready/);

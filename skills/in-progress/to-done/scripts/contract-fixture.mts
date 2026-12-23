@@ -1,12 +1,18 @@
 // What the contract tests share: a target repo with the stub agent tools, a
 // driver run against it, and the scripts and reads more than one of them uses.
-import { after } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+const cases: [name: string, fn: () => Promise<void>][] = [];
+/** A test that runs beside its file's others: each has a target and stubs of its own, and nearly all its time is a child's. */
+export const test = (name: string, fn: () => unknown): void => void cases.push([name, async () => void (await fn())]);
+setImmediate(() => cases.length > 0 && describe(path.basename(process.argv[1]!), { concurrency: Math.min(8, availableParallelism()) }, () => cases.forEach((c) => it(...c))));
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LOOP = path.join(HERE, "loop.mts");
@@ -106,9 +112,18 @@ export async function heldDriver(f: ReturnType<typeof driverFixture>, ...args: s
   return child;
 }
 
+/** Runs node to its end, or for `timeout` ms; status is null when a signal ended it. */
+export const runNode = async (args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv; timeout: number }) => {
+  const child = spawn("node", args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+  const r = { status: null as number | null, stdout: "", stderr: "" };
+  for (const out of ["stdout", "stderr"] as const) child[out].setEncoding("utf8").on("data", (d: string) => void (r[out] += d));
+  [r.status] = await once(child, "close");
+  return r;
+};
+
 /** A foreground run to its end. In every run, no attention line is also the reason, and each was printed. */
-export const driver = (f: ReturnType<typeof driverFixture>, ...args: string[]) => {
-  const r = spawnSync("node", [LOOP, "demo", ...args, "skills=worktree"], { cwd: f.target, env: f.env, encoding: "utf8", timeout: 180_000 });
+export const driver = async (f: ReturnType<typeof driverFixture>, ...args: string[]) => {
+  const r = await runNode([LOOP, "demo", ...args, "skills=worktree"], { cwd: f.target, env: f.env, timeout: 180_000 });
   if (r.status === null) return r;
   const { attention, outcome } = statusOf(r);
   for (const line of attention) {

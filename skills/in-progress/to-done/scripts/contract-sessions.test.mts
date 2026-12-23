@@ -2,7 +2,6 @@
 // session sees and leaves behind, and what the driver does with a violation, a
 // kill and a signal. Each session case runs in its own child process, this file
 // started again with CONTRACT_CASE.
-import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -27,10 +26,12 @@ import {
   PLANS,
   put,
   reap,
+  runNode,
   script,
   sleep,
   statusOf,
   stubs,
+  test,
   trash,
   withWork,
 } from "./contract-fixture.mts";
@@ -244,14 +245,10 @@ function sessionRoot(): { root: string; env: NodeJS.ProcessEnv } {
   return { root, env: { ...process.env, HOME: home, STUB_DIR: stub, PATH: bin + ":" + process.env.PATH } };
 }
 
-function runCase(name: string): any {
+async function runCase(name: string): Promise<any> {
   const { root, env } = sessionRoot();
   trash.push(root);
-  const r = spawnSync("node", [fileURLToPath(import.meta.url)], {
-    env: { ...env, CONTRACT_CASE: JSON.stringify({ name, root }) },
-    encoding: "utf8",
-    timeout: 120_000,
-  });
+  const r = await runNode([fileURLToPath(import.meta.url)], { env: { ...env, CONTRACT_CASE: JSON.stringify({ name, root }) }, timeout: 120_000 });
   const last = r.stdout.trim().split("\n").at(-1) ?? "";
   try {
     return { ...JSON.parse(last), root, status: r.status, stderr: r.stderr };
@@ -266,8 +263,8 @@ if (process.env.CONTRACT_CASE) {
   process.exit(0);
 }
 
-test("a default session: nothing under HOME changes, git writes go to the run, the transcript is found in place", () => {
-  const c = runCase("default");
+test("a default session: nothing under HOME changes, git writes go to the run, the transcript is found in place", async () => {
+  const c = await runCase("default");
   assert.equal(c.r.ok, true, c.stderr);
   assert.equal(c.homeSame, true);
   assert.match(c.git, /safe/);
@@ -278,41 +275,41 @@ test("a default session: nothing under HOME changes, git writes go to the run, t
   assert.equal(c.left, false, "no process of the session is left");
 });
 
-test("a driver ending through fail() while a session's group lives leaves no process", () => {
-  const c = runCase("fail-mid-session");
+test("a driver ending through fail() while a session's group lives leaves no process", async () => {
+  const c = await runCase("fail-mid-session");
   assert.equal(c.started, true, c.stderr);
   assert.equal(c.status, 2);
   assert.equal(alive(c.tag), false);
 });
 
-test("a structured-output retry: both invocations are checked", () => {
-  const c = runCase("retry");
+test("a structured-output retry: both invocations are checked", async () => {
+  const c = await runCase("retry");
   assert.equal(c.ok.ok, true, JSON.stringify(c.ok) + c.stderr);
   assert.deepEqual(c.calls.slice(0, 2), ["session mode=auto", "session-retry mode=auto"]);
   assert.equal(c.noInit.violation, "an agent invocation of the t session reported no init event, so its permission mode is unverified");
 });
 
-test("a session reporting another mode is stopped at once", () => {
-  const c = runCase("default-mode");
+test("a session reporting another mode is stopped at once", async () => {
+  const c = await runCase("default-mode");
   assert.equal(c.r.ok, false);
   assert.equal(c.r.contract, true);
   assert.equal(c.r.violation, "the s session started in permission mode default, not auto. Claude Code starts in Manual mode when auto mode is unavailable to this account or model.");
   assert.equal(c.marker, false, "the rest of the stub never ran");
 });
 
-test("no init, or an event before it, is a violation", () => {
-  assert.equal(runCase("exit-early").violation, "an agent invocation of the s session reported no init event, so its permission mode is unverified");
-  assert.equal(runCase("acts-first").violation, "an agent invocation of the s session reported a assistant event before its init event, so its permission mode is unverified");
+test("no init, or an event before it, is a violation", async () => {
+  assert.equal((await runCase("exit-early")).violation, "an agent invocation of the s session reported no init event, so its permission mode is unverified");
+  assert.equal((await runCase("acts-first")).violation, "an agent invocation of the s session reported a assistant event before its init event, so its permission mode is unverified");
 });
 
-test("an idle session's background process ends with it", () => {
-  const c = runCase("idle");
+test("an idle session's background process ends with it", async () => {
+  const c = await runCase("idle");
   assert.equal(c.r.ok, false);
   assert.equal(c.left, false);
 });
 
-test("the worktree check: uncommitted, ignored, shadowing or escaping Claude config; dependencies never count", () => {
-  const c = runCase("worktree");
+test("the worktree check: uncommitted, ignored, shadowing or escaping Claude config; dependencies never count", async () => {
+  const c = await runCase("worktree");
   assert.equal(c.dirty.violation, "the dirty worktree has uncommitted Claude configuration: .claude/settings.json");
   assert.equal(c.shadow.violation, "the target repo's .claude/skills/implement shadows the run's skill implement; rename one of them");
   assert.equal(c.ignored.violation, "the ignored worktree has uncommitted Claude configuration: .claude/ignored/settings.json");
@@ -322,23 +319,23 @@ test("the worktree check: uncommitted, ignored, shadowing or escaping Claude con
   assert.deepEqual(c.calls, ["session mode=auto"], "claude started only for the clean worktree");
 });
 
-test(".sandcastle/.env never reaches a session", () => {
-  const c = runCase("dotenv");
+test(".sandcastle/.env never reaches a session", async () => {
+  const c = await runCase("dotenv");
   assert.doesNotMatch(c.env, /^ROGUE=/m);
   assert.match(c.env, /^GH_TOKEN=tok-1$/m);
 });
 
-test("a process that survives SIGKILL is reported, and run() settles", () => {
-  const c = runCase("survivor");
+test("a process that survives SIGKILL is reported, and run() settles", async () => {
+  const c = await runCase("survivor");
   assert.equal(c.r.ok, true, JSON.stringify(c.r) + c.stderr);
   assert.ok(c.warnings.some((w: string) => /^Warning: process group \d+ of the s session survived SIGKILL/.test(w)), c.warnings.join("\n"));
 });
 
-test("a planner reporting another mode ends the run as a systemic fault", () => {
+test("a planner reporting another mode ends the run as a systemic fault", async () => {
   const f = driverFixture();
   withWork(f);
   script(f, "planner", 'git rev-parse HEAD > "$STUB_DIR/before"; hooks; init default; sleep 2; echo p > p.txt; git add -A; git commit -q -m planner; done_');
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /Incomplete: planner hit a systemic fault: the planner session started in permission mode default, not auto\./);
   assert.ok(!calls(f.stub).some((c) => c.startsWith("implementer")), "no implementer session");
@@ -347,24 +344,24 @@ test("a planner reporting another mode ends the run as a systemic fault", () => 
   composed(f, /planner hit a systemic fault/);
 });
 
-test("a standalone phase stopped by a systemic fault records its reason in status.json", () => {
+test("a standalone phase stopped by a systemic fault records its reason in status.json", async () => {
   const f = driverFixture();
   script(f, "planner", "hooks; init default; sleep 2; done_");
   G(f.target, "push", "-q", "origin", "main:refs/heads/agent/demo");
   G(f.target, "fetch", "-q", "origin", "agent/demo:agent/demo");
-  const r = driver(f, "plan");
+  const r = await driver(f, "plan");
   assert.equal(r.status, 1, r.stderr);
   const status = statusOf(r);
   assert.equal(status.outcome.result, "stopped");
   assert.match(status.outcome.reason, /^Incomplete: planner hit a systemic fault: the planner session started in permission mode default/);
 });
 
-test("an implementer reporting another mode: its work is saved, nothing lands, exit 1", () => {
+test("an implementer reporting another mode: its work is saved, nothing lands, exit 1", async () => {
   const f = driverFixture();
   script(f, "planner", PLANS);
   script(f, "implementer", "echo half > half.txt; git add -A; git commit -q -m half; echo dirty > dirty.txt; hooks; init default; sleep 2; echo late > late.txt; git add -A; git commit -q -m late; done_");
   const before = withWork(f);
-  const r = driver(f, "auto");
+  const r = await driver(f, "auto");
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /Incomplete: implementer-1 hit a systemic fault: the implementer-1 session started in permission mode default/);
   assert.equal(calls(f.stub).filter((c) => c.startsWith("implementer")).length, 1, "no implementer session after it");
@@ -376,16 +373,16 @@ test("an implementer reporting another mode: its work is saved, nothing lands, e
   composed(f, /implementer-1 hit a systemic fault/);
 });
 
-test("a tag named like a ticket branch refuses the start before anything is cut", () => {
+test("a tag named like a ticket branch refuses the start before anything is cut", async () => {
   const f = driverFixture();
   G(f.target, "tag", "agent/demo.1", "main");
-  const r = driver(f, "implement", "1");
+  const r = await driver(f, "implement", "1");
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /Refusing to start: tag agent\/demo\.1 has the name of a branch of spec demo, which git and sandcastle would read in its place; rename it, or delete it: git tag -d agent\/demo\.1/);
   assert.equal(calls(f.stub).length, 0, "no session started");
 });
 
-test("a tag that exists only on the remote is never fetched into the spec's names", () => {
+test("a tag that exists only on the remote is never fetched into the spec's names", async () => {
   const f = driverFixture();
   // A commit the target has not fetched yet, tagged on the remote: what tag auto-following would bring along.
   const origin = f.root + "/origin.git";
@@ -393,22 +390,22 @@ test("a tag that exists only on the remote is never fetched into the spec's name
   G(origin, "update-ref", "refs/heads/main", next);
   G(origin, "tag", "agent/demo.1", next);
   script(f, "implementer", CLOSES);
-  const r = driver(f, "implement", "1");
+  const r = await driver(f, "implement", "1");
   assert.equal(r.status, 0, r.stderr);
   assert.equal(G(f.target, "tag", "-l", "agent/demo.1"), "", "the remote tag stayed remote");
   assert.match(G(f.target, "log", "-1", "--format=%s", "agent/demo"), /^close /);
 });
 
-test("the standalone implement exits 2 on a violation, its work saved, and the next implement starts afresh", () => {
+test("the standalone implement exits 2 on a violation, its work saved, and the next implement starts afresh", async () => {
   const f = driverFixture();
   script(f, "implementer", "echo half > half.txt; git add -A; git commit -q -m half; echo dirty > dirty.txt; hooks; init default; sleep 2; done_");
-  let r = driver(f, "implement", "1");
+  let r = await driver(f, "implement", "1");
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /the implementer-1 session started in permission mode default/);
   assert.equal(G(f.target, "show", "agent/demo.wip-1-1:dirty.txt"), "dirty");
   assert.equal(G(f.target, "log", "-1", "--format=%s", "agent/demo.wip-1-1~1"), "half");
   script(f, "implementer", CLOSES);
-  r = driver(f, "implement", "1");
+  r = await driver(f, "implement", "1");
   assert.equal(r.status, 0, r.stderr);
   assert.equal(G(f.target, "ls-tree", "--name-only", "agent/demo", "half.txt"), "", "nothing of it landed");
 });
@@ -437,7 +434,7 @@ test("a driver killed mid-ticket: the relaunch saves the attempt before recuttin
   G(f.target, "fetch", "-q", "origin", "agent/demo:agent/demo");
   await killMidTicket(f);
   assert.equal(G(f.target, "rev-parse", "agent/demo"), G(f.root + "/origin.git", "rev-parse", "agent/demo"), "agent/demo is level with origin");
-  savedAttempt(f, driver(f, "implement", "1"));
+  savedAttempt(f, await driver(f, "implement", "1"));
 });
 
 for (const space of [false, true]) {
@@ -445,7 +442,7 @@ for (const space of [false, true]) {
     const f = driverFixture({ fresh: true, space });
     await killMidTicket(f);
     G(f.root + "/origin.git", "update-ref", "-d", "refs/heads/agent/demo"); // as if killed before the seed was pushed
-    const r = driver(f, "implement", "1");
+    const r = await driver(f, "implement", "1");
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /^   published agent\/demo: 1 commit an earlier run left$/m);
     savedAttempt(f, r);
