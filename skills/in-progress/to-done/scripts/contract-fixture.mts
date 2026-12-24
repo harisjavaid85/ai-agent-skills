@@ -8,6 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runDirFor } from "./run.mts";
 import { tmp } from "./tmp-fixture.mts";
 
 const cases: [name: string, fn: () => Promise<void>][] = [];
@@ -16,7 +17,7 @@ export const test = (name: string, fn: () => unknown): void => void cases.push([
 setImmediate(() => cases.length > 0 && describe(path.basename(process.argv[1]!), { concurrency: Math.min(8, availableParallelism()) }, () => cases.forEach((c) => it(...c))));
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
-const LOOP = path.join(HERE, "loop.mts");
+export const LOOP = path.join(HERE, "loop.mts");
 
 export const G = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -99,12 +100,19 @@ export function driverFixture({ space = true, fresh = false, issues, labels = {}
   return { root, target, stub, tag, env: { ...process.env, HOME: home, STUB_DIR: stub, PATH: bin + ":" + process.env.PATH, NODE_OPTIONS: "--import=" + pathToFileURL(path.join(HERE, "stubs/retry-waits.mjs")).href } };
 }
 
-/** Spawns a foreground driver and waits for <stub>/started. */
+/** Waits until the held command touches <stub>/started, or the driver exits. */
+export async function awaitStarted(f: { stub: string }, child: ChildProcess): Promise<void> {
+  for (let i = 0; i < 300 && !existsSync(path.join(f.stub, "started")) && child.exitCode === null; i++) await sleep(100);
+}
+
+/** Spawns a driver with run= as the skill's launch does, so the child is the loop, and waits for <stub>/started. */
 export async function heldDriver(f: ReturnType<typeof driverFixture>, ...args: string[]): Promise<ChildProcess> {
-  const child = spawn("node", [LOOP, "demo", ...args, "skills=worktree"], { cwd: f.target, env: f.env, stdio: ["ignore", "ignore", "pipe"] });
+  const run = runDirFor(f.target, "demo", process.pid, new Date());
+  mkdirSync(run, { recursive: true, mode: 0o700 });
+  const child = spawn("node", [LOOP, "demo", ...args, "skills=worktree", "run=" + run], { cwd: f.target, env: f.env, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   child.stderr!.on("data", (d) => void (stderr += d));
-  for (let i = 0; i < 300 && !existsSync(path.join(f.stub, "started")) && child.exitCode === null; i++) await sleep(100);
+  await awaitStarted(f, child);
   assert.ok(existsSync(path.join(f.stub, "started")), "the held command started:\n" + stderr);
   return child;
 }

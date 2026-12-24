@@ -260,6 +260,9 @@ export function teardownAll(): void {
   for (const g of endGroups(groups, teardownKill, syncSleep) as number[]) told.warn(survived(g, openGroups.get(g)!));
 }
 
+/** The signals that end a driver, which tears its sessions down first. */
+export const ENDING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
 /** What the process tells its driver: the signal that ends it, before the exit, and each warning. */
 const told = { signal: (_name: string): void => {}, warn: (line: string): void => console.error(line) };
 
@@ -268,7 +271,7 @@ export function installHandlers(tell: Partial<typeof told> = {}): void {
   Object.assign(told, tell);
   if (handlersInstalled) return;
   handlersInstalled = true;
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  for (const signal of ENDING_SIGNALS) {
     process.on(signal, () => {
       teardownAll();
       told.signal(signal);

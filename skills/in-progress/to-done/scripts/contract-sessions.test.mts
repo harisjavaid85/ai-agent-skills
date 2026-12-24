@@ -3,8 +3,8 @@
 // kill and a signal. Each session case runs in its own child process, this file
 // started again with CONTRACT_CASE.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run, Output, type SandboxProvider, type BindMountSandboxHandle } from "@ai-hero/sandcastle";
@@ -12,8 +12,10 @@ import { z } from "zod";
 import { boundary, hostProvider, RUNTIMES } from "./runtime.mts";
 import { REGISTRY, registryOf, withArgs } from "./tools.mts";
 import { ContractError } from "./failures.mts";
+import { runsDir } from "./run.mts";
 import {
   alive,
+  awaitStarted,
   calls,
   CLOSES,
   composed,
@@ -22,6 +24,7 @@ import {
   G,
   heldDriver,
   HERE,
+  LOOP,
   PLANS,
   put,
   reap,
@@ -352,6 +355,25 @@ test("a standalone phase stopped by a systemic fault records its reason in statu
   const status = statusOf(r);
   assert.equal(status.outcome.result, "stopped");
   assert.match(status.outcome.reason, /^Incomplete: planner hit a systemic fault: the planner session started in permission mode default/);
+});
+
+test("a driver started without run= names its run directory: the process run.pid records carries run=<dir>", async () => {
+  const f = driverFixture();
+  script(f, "planner", 'hooks; init; transcript; touch "$STUB_DIR/started"; exec -a ' + f.tag + "-held sleep 60");
+  G(f.target, "push", "-q", "origin", "main:refs/heads/agent/demo");
+  G(f.target, "fetch", "-q", "origin", "agent/demo:agent/demo");
+  const child = spawn("node", [LOOP, "demo", "plan", "skills=worktree"], { cwd: f.target, env: f.env, stdio: "ignore" });
+  await awaitStarted(f, child);
+  const runs = runsDir(f.target);
+  const dirs = readdirSync(runs);
+  assert.equal(dirs.length, 1);
+  const pid = readFileSync(path.join(runs, dirs[0]!, "run.pid"), "utf8").trim();
+  const named = readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0").find((a) => a.startsWith("run="));
+  assert.ok(named, "the loop's argv names a run directory");
+  assert.equal(realpathSync(named.slice(4)), realpathSync(path.join(runs, dirs[0]!)));
+  child.kill("SIGTERM");
+  assert.equal(await new Promise((r) => child.once("exit", (c) => r(c))), 143, "the signal reaches the loop and its code comes back");
+  await reap(f.tag);
 });
 
 test("an implementer reporting another mode: its work is saved, nothing lands, exit 1", async () => {

@@ -7,7 +7,9 @@ import {
   type RunOptions,
   type RunResult,
 } from "@ai-hero/sandcastle";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { constants as osConstants } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +48,7 @@ import {
 } from "./snapshot.mts";import {
   boundary,
   contractOf,
+  ENDING_SIGNALS,
   installHandlers,
   probeEnvironments,
   probeScript,
@@ -133,12 +136,37 @@ const registry = registryOf(REGISTRY);
 const { slug, phase, phaseArg, force, keywords, usage } = parseArgs(process.argv.slice(2));
 const explicitBase = keywords.base;
 
-const RUN_DIR = keywords.run !== undefined ? path.resolve(keywords.run) : runDirFor(TARGET, slug, process.pid, new Date());
+/**
+ * Without run=, makes the run directory and runs the loop again naming it, then
+ * exits as that loop does. So every loop process carries run=<its directory>,
+ * which is how a supervisor tells a live run from a reused pid.
+ */
+async function relaunch(): Promise<never> {
+  const dir = runDirFor(TARGET, slug, process.pid, new Date());
+  try {
+    createRun(dir);
+  } catch (e) {
+    refuse(e);
+  }
+  const loop = spawn(process.execPath, [...process.execArgv, LOOP_PATH, ...process.argv.slice(2), `run=${dir}`], { stdio: "inherit" });
+  // The loop records why it stopped; this process only passes the signal on.
+  for (const signal of ENDING_SIGNALS) {
+    process.removeAllListeners(signal);
+    process.on(signal, () => loop.kill(signal));
+  }
+  const [code, signal] = (await once(loop, "exit")) as [number | null, NodeJS.Signals | null];
+  if (signal) {
+    for (const s of ENDING_SIGNALS) process.removeAllListeners(s);
+    process.kill(process.pid, signal);
+  }
+  return process.exit(code ?? 128 + osConstants.signals[signal!]);
+}
+
+const RUN_DIR = path.resolve(keywords.run ?? (await relaunch()));
 const LOG_DIR = path.join(RUN_DIR, "logs");
 // First, so every later exit, a refusal included, leaves its outcome in the run directory.
 try {
-  if (keywords.run !== undefined) adoptRun(runsDir(TARGET), RUN_DIR);
-  else createRun(RUN_DIR);
+  adoptRun(runsDir(TARGET), RUN_DIR);
 } catch (e) {
   refuse(e);
 }

@@ -99,7 +99,7 @@ export const runsDir = (target: string): string => path.join(target, ".to-done",
 export const runDirFor = (target: string, slug: string, pid: number, now: Date): string =>
   path.join(runsDir(target), `${slug}-${stamp(now)}-${pid}`);
 
-/** A foreground run's own directory, made atomically. */
+/** A run's own directory, made atomically. */
 export function createRun(dir: string): void {
   mkdirSync(path.dirname(dir), { recursive: true });
   try {
@@ -112,7 +112,7 @@ export function createRun(dir: string): void {
   }
 }
 
-/** The directory the skill's launch made: directly under <runs>, a real directory of ours, 0700, holding only console.log. */
+/** The directory a launch made (the skill's, or the loop's own relaunch): directly under <runs>, a real directory of ours, 0700, holding only console.log. */
 export function adoptRun(runs: string, dir: string): void {
   const refuse = () =>
     new Refusal(`run=${dir} must be a fresh directory under ${runs}, mode 0700, holding only console.log; the skill's launch creates it.`);
