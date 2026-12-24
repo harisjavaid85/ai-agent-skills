@@ -1,13 +1,14 @@
 // What the contract tests share: a target repo with the stub agent tools, a
 // driver run against it, and the scripts and reads more than one of them uses.
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { tmp } from "./tmp-fixture.mts";
 
 const cases: [name: string, fn: () => Promise<void>][] = [];
 /** A test that runs beside its file's others: each has a target and stubs of its own, and nearly all its time is a child's. */
@@ -52,9 +53,6 @@ export const waits = (f: { stub: string }): number[] => (existsSync(path.join(f.
 export const calls = (stub: string): string[] =>
   existsSync(path.join(stub, "calls")) ? readFileSync(path.join(stub, "calls"), "utf8").trim().split("\n") : [];
 
-export const trash: string[] = [];
-after(() => trash.forEach((d) => rmSync(d, { recursive: true, force: true })));
-
 // ---------------------------------------------------------------------------
 // Driver cases: node loop.mts in a child process against a local queue.
 // ---------------------------------------------------------------------------
@@ -70,8 +68,7 @@ export type Issue = { number: number; blockedBy?: number[]; body?: string };
  * The waits between retries are cut short, each recorded in <stub>/retry-waits.
  */
 export function driverFixture({ space = true, fresh = false, issues, labels = {} }: { space?: boolean; fresh?: boolean; issues?: Issue[]; labels?: Record<string, string> } = {}): { root: string; target: string; stub: string; tag: string; env: NodeJS.ProcessEnv } {
-  const root = mkdtempSync(path.join(tmpdir(), space ? "to-done driver-" : "to-done-driver-"));
-  trash.push(root);
+  const root = tmp(space ? "to-done driver-" : "to-done-driver-");
   const target = path.join(root, space ? "target repo" : "target");
   const home = path.join(root, "home");
   mkdirSync(home);

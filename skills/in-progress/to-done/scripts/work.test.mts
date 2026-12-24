@@ -1,29 +1,18 @@
 // A spec owns its names, and no removal loses work.
-import { test, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { branchExists, worktreeFor } from "./branches.mts";
 import { IncompleteError } from "./failures.mts";
 import { clearTicket, saveBailOut, type SaveCtx } from "./save.mts";
 import { REGISTRY } from "./tools.mts";
+import { tmp } from "./tmp-fixture.mts";
 
 // The run's command-line git config, as every git call of a run sees it.
 Object.assign(process.env, REGISTRY.find((t) => t.name === "git")!.config("/nonexistent-run"));
 
-const cwd0 = process.cwd();
-const trash: string[] = [];
-after(() => {
-  process.chdir(cwd0);
-  trash.forEach((d) => rmSync(d, { recursive: true, force: true }));
-});
-const tmp = (prefix: string): string => {
-  const d = mkdtempSync(path.join(tmpdir(), prefix));
-  trash.push(d);
-  return d;
-};
 const G = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }).trim();
 const status = { attend: () => {}, settle: () => {} };

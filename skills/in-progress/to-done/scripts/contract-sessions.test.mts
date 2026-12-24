@@ -4,8 +4,7 @@
 // started again with CONTRACT_CASE.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run, Output, type SandboxProvider, type BindMountSandboxHandle } from "@ai-hero/sandcastle";
@@ -32,9 +31,9 @@ import {
   statusOf,
   stubs,
   test,
-  trash,
   withWork,
 } from "./contract-fixture.mts";
+import { tmp } from "./tmp-fixture.mts";
 
 const REPO = path.resolve(HERE, "../../../..");
 const SCC = path.join(REPO, "skills/productivity/setup-claude-code");
@@ -223,7 +222,7 @@ function listing(dir: string): string {
 
 /** A target repo (with a bare origin), a temp HOME and the stubs, under one root whose path holds a space. */
 function sessionRoot(): { root: string; env: NodeJS.ProcessEnv } {
-  const root = mkdtempSync(path.join(tmpdir(), "to-done contract-"));
+  const root = tmp("to-done contract-");
   const target = path.join(root, "target");
   const home = path.join(root, "home");
   mkdirSync(home);
@@ -247,7 +246,6 @@ function sessionRoot(): { root: string; env: NodeJS.ProcessEnv } {
 
 async function runCase(name: string): Promise<any> {
   const { root, env } = sessionRoot();
-  trash.push(root);
   const r = await runNode([fileURLToPath(import.meta.url)], { env: { ...env, CONTRACT_CASE: JSON.stringify({ name, root }) }, timeout: 120_000 });
   const last = r.stdout.trim().split("\n").at(-1) ?? "";
   try {

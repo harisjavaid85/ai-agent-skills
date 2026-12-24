@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { RunStatus, type Status } from "./status.mts";
+import { tmp } from "./tmp-fixture.mts";
 
 const read = (dir: string): Status => JSON.parse(readFileSync(path.join(dir, "status.json"), "utf8"));
 const run = () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "status-"));
+  const dir = tmp("status-");
   const status = new RunStatus(42);
   return { dir, status };
 };

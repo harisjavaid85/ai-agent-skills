@@ -1,8 +1,7 @@
-import { test, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeCode } from "@ai-hero/sandcastle";
@@ -18,15 +17,9 @@ import {
   type Profile,
   type ResolveInputs,
 } from "./tools.mts";
+import { tmp } from "./tmp-fixture.mts";
 
 const SCC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../productivity/setup-claude-code");
-const trash: string[] = [];
-after(() => trash.forEach((d) => rmSync(d, { recursive: true, force: true })));
-const tmp = (prefix: string): string => {
-  const d = mkdtempSync(path.join(tmpdir(), prefix));
-  trash.push(d);
-  return d;
-};
 const registry = registryOf(REGISTRY);
 const HOST: Profile = { additionalDirectories: ["~/.claude/skills"], deny: ["Read(./.env)"], ask: ["Bash(npm publish:*)"], allow: ["Bash(gh:*)", "Bash(git push:*)"] };
 const GUARD: Profile = { additionalDirectories: [], deny: [], ask: [], allow: [] };

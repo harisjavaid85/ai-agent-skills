@@ -1,17 +1,12 @@
-import { test, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, execSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isAncestor, isSlug, namespaceTags, refExists, reviewBranch, reviewSlot, specBranchPattern, ticketBranch, wipBranch, wipSlot } from "./branches.mts";
+import { tmp } from "./tmp-fixture.mts";
 
-const cwd0 = process.cwd();
-const repo = mkdtempSync(path.join(tmpdir(), "to-done-branches-"));
-after(() => {
-  process.chdir(cwd0);
-  rmSync(repo, { recursive: true, force: true });
-});
+const repo = tmp("to-done-branches-");
 
 test("refExists: an absent ref is false, a present one true, an unreadable one throws", () => {
   const G = (cmd: string) => execSync("git -C " + repo + " " + cmd, { stdio: "ignore" });
