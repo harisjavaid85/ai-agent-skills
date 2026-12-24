@@ -12,7 +12,7 @@ Reach for it once per repo, before the issue-lifecycle skills. [to-spec](https:/
 
 ## What it writes
 
-Everything lands in reviewable files, not hidden state: the agent guide gains operating-mode and verify sections, and `docs/agents/` gains the config the skills consume at runtime. The agent guide tells agents that the glossary and ADRs are **records** the code conforms to, never edited to match it, and that every other written fact describes the code and is fixed when the code changes. All of it is yours to edit afterwards; re-running the skill updates in place rather than clobbering.
+Everything lands in reviewable files, not hidden state: the agent guide gains operating-mode and verify sections, and `docs/agents/` gains the config the skills consume at runtime. The agent guide answers each question in one place: **Producing code & docs** holds the rules that bind every change, **Before you…** says what to follow at a given moment, such as committing or merging a branch, **Where things go** gives everything worth recording a home, and **Verify** says which quality gates to run and when. A repo adds its own rows and changes the homes to match its docs layout; a layout already in use is picked up at setup. The guide also tells agents that the glossary and ADRs are **records** the code conforms to, never edited to match it, and that every other written fact describes the code and is fixed when the code changes. All of it is yours to edit afterwards; re-running the skill updates in place rather than clobbering.
 
 ## Common questions
 
@@ -20,7 +20,7 @@ Everything lands in reviewable files, not hidden state: the agent guide gains op
 `setup-repo-skills` replaces it. The old skill is kept under `deprecated/` as a record and is no longer installed.
 
 **Do I re-run it after the skills update?**
-Yes, when the text it seeds has changed. A re-run merges rather than regenerates: rule prose comes from the new seed, and your decisions (repo mode, tracker, labels, tags, verify commands) stay as your files have them.
+Yes, when the text it seeds has changed. A re-run merges rather than regenerates: rule prose comes from the new seed, and your decisions (repo mode, tracker, labels, tags, verify commands, doc homes, and every rule you added) stay as your files have them. If your agent guide has a different section structure, the re-run shows how its sections map onto the current one and asks before moving anything.
 
 ## It's working if
 
