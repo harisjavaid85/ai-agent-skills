@@ -202,29 +202,29 @@ _<one paragraph, opening with its name in bold, per durable rule of this repo th
 
 Follow a row when the work reaches it. Where a row names a doc, the row is only its key point: read the doc.
 
-| Before you…                                                                                                   | Follow                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| explore an area                                                                                               | `docs/agents/domain.md`: which glossary, knowledge and ADRs to read first                                                                                            |
-| write code or a comment                                                                                       | `docs/agents/coding-standards.md`, whatever the repo mode: the comment budget under **Comments**, and your language's section for its style guide and docstring form |
-| read or write an issue                                                                                        | [one-line summary of where issues are tracked]; workflow in `docs/agents/issue-tracker.md`                                                                           |
-| label an issue                                                                                                | [one-line summary of the triage-role label vocabulary]; roles in `docs/agents/triage-labels.md`                                                                      |
-| commit                                                                                                        | [the subject template, e.g. `[<tag>] <summary>`], imperative; tags in `docs/agents/commit-tags.md`                                                                   |
-| _<a kind of work this repo has a rule for, e.g. branch, push or merge; change a migration; add a debug flag>_ | _<the rule when it fits one line, else its key point, its doc, e.g. `docs/conventions/<topic>.md`, and what the doc holds>_                                          |
+| Before you… | Follow |
+| --- | --- |
+| explore an area | `docs/agents/domain.md`: which glossary, knowledge and ADRs to read first |
+| write code or a comment | `docs/agents/coding-standards.md`, whatever the repo mode: the comment budget under **Comments**, and your language's section for its style guide and docstring form |
+| read or write an issue | [one-line summary of where issues are tracked]; workflow in `docs/agents/issue-tracker.md` |
+| label an issue | [one-line summary of the triage-role label vocabulary]; roles in `docs/agents/triage-labels.md` |
+| commit | [the subject template, e.g. `[<tag>] <summary>`], imperative; tags in `docs/agents/commit-tags.md` |
+| _<a kind of work this repo has a rule for, e.g. branch, push or merge; change a migration; add a debug flag>_ | _<the rule when it fits one line, else its key point, its doc, e.g. `docs/conventions/<topic>.md`, and what the doc holds>_ |
 
 ## Where things go
 
 When you learn or decide something durable, file it by what it is, rather than dumping it in memory or the nearest open file. The table gives the home. Before you write there, read `docs/agents/domain.md`: how to tell the kinds apart, where a fact goes and each document's format (register, arrival sites, the cache gate). The first entry creates the home, and its row then names the folder.
 
-| What you have                                                | Goes to                                                                                                                                                                                                                        |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| a plan or design under way                                   | `.plans/<slug>.md` (kebab-case, topical, no date in the slug), and no other location such as `docs/design/` unless promoted for persistence                                                                                    |
-| a term: what a domain word means                             | the glossary: `GLOSSARY.md`                                                                                                                                                                                                    |
-| a decision + its tradeoffs: why this and not the alternative | an ADR in `docs/adr/`, format per `docs/agents/domain.md`                                                                                                                                                                      |
-| a rule: what code, docs or agents here must do               | a check, when a tool can enforce it; else a row in **Before you…**, when you can name the moment it applies, moved to its own doc, e.g. `docs/conventions/<topic>.md`, once it outgrows a line; else **Producing code & docs** |
-| a fact about how the system behaves                          | the code says it. What the code cannot say is a comment at its **arrival site**, the one declaration every reader of the fact passes through, or `KNOWLEDGE.md` when those readers share none                                  |
-| how the parts fit together                                   | an architecture doc, e.g. `docs/architecture/<area>.md`: the parts, their boundaries and who owns what, never the behaviour of each                                                                                            |
-| steps someone carries out                                    | a guide, e.g. `docs/guides/<task>.md`                                                                                                                                                                                          |
-| work left to do                                              | the issue tracker                                                                                                                                                                                                              |
+| What you have | Goes to |
+| --- | --- |
+| a plan or design under way | `.plans/<slug>.md` (kebab-case, topical, no date in the slug), and no other location such as `docs/design/` unless promoted for persistence |
+| a term: what a domain word means | the glossary: `GLOSSARY.md` |
+| a decision + its tradeoffs: why this and not the alternative | an ADR in `docs/adr/`, format per `docs/agents/domain.md` |
+| a rule: what code, docs or agents here must do | a check, when a tool can enforce it; else a row in **Before you…**, when you can name the moment it applies, moved to its own doc, e.g. `docs/conventions/<topic>.md`, once it outgrows a line; else **Producing code & docs** |
+| a fact about how the system behaves | the code says it. What the code cannot say is a comment at its **arrival site**, the one declaration every reader of the fact passes through, or `KNOWLEDGE.md` when those readers share none |
+| how the parts fit together | an architecture doc, e.g. `docs/architecture/<area>.md`: the parts, their boundaries and who owns what, never the behaviour of each |
+| steps someone carries out | a guide, e.g. `docs/guides/<task>.md` |
+| work left to do | <the issue tracker, e.g. a GitHub issue> |
 
 **Records and descriptions.** The glossary and ADRs are **records**: the code conforms to them, so never edit one to match the code. A rule binds the code the same way. Everything else written about the system describes the code, and there the code is the source of truth: when your change makes it false, fix it in the same change. Agent memory is **not** on this list: it holds cross-project working style, not facts about this repo.
 
@@ -232,11 +232,11 @@ Note anything you add in your summary to the user.
 
 ## Verify
 
-| Moment                                                                   | Run                                    |
-| ------------------------------------------------------------------------ | -------------------------------------- |
-| A fixup during a review round, not a coherent implementation step        | the one test covering what you touched |
-| After a coherent implementation step, and after fixing a failure         | <step commands from Section E>         |
-| Before the work is called complete, handed off, or sent for human review | <completion commands from Section E>   |
+| Moment | Run |
+| --- | --- |
+| A fixup during a review round, not a coherent implementation step | the one test covering what you touched |
+| After a coherent implementation step, and after fixing a failure | <step commands from Section E> |
+| Before the work is called complete, handed off, or sent for human review | <completion commands from Section E> |
 
 If a command cannot run, report the blocker and what remains unverified. Report what you verified, not that the work is verified. A green tier is evidence for what it covers and says nothing about what it doesn't.
 
