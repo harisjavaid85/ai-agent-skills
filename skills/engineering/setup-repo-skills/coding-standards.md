@@ -8,6 +8,8 @@ Across every language: reach for an existing helper before writing a near-duplic
 
 **Writing a language with no section below?** Add one first, using the matching row from the _Catalog defaults_ table. If the language isn't in that table either, pick its best-adopted style guide, add the section, and add a table row.
 
+This file holds style-guide bindings, the cross-language rule above and comment rules only. Any other rule goes where the agent guide sends it.
+
 ## Comments
 
 Binds every language; the sections below add the per-language docstring form.
@@ -23,7 +25,7 @@ Binds every language; the sections below add the per-language docstring form.
 
 - **Follow:** Google Python Style Guide
 - **Authoritative:** https://google.github.io/styleguide/pyguide.html (fetch when a rule is unclear)
-- **Enforced by:** `ruff` + `black`, the same commands the `## Verify` Fast tier runs
+- **Enforced by:** `ruff` + `black`
 - **Deviations:** _none_; list where this repo departs from the guide (e.g. line length 100)
 - **Emphasise:** _optional_; judgment-layer rules to weight here (e.g. Google-style docstrings on the public API)
 

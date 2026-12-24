@@ -178,7 +178,9 @@ from the glossary and ADRs. *(function)*. Keep at a conflict:
 - `domain-modeling/GLOSSARY-FORMAT.md`: the "Domain language only" rule, and the root `GLOSSARY.md`
   line in the multi-context section.
 - `setup-repo-skills/domain.md`: the `## What goes where` section. It is built around the fork's
-  arrival-site test, so a hand-merge rebuilds the section rather than lifting a block out of it.
+  arrival-site test, so a hand-merge rebuilds the section rather than lifting a block out of it. It
+  tells the kinds apart and leaves their homes to the agent guide's **Where things go** table in
+  `setup-repo-skills/SKILL.md`, so don't list homes here again.
 
 ### Records, titles and review precedence
 
