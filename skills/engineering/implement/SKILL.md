@@ -21,12 +21,13 @@ Do not search for or guess a work item. If the source is a lifecycle slug, an un
 An issue or ticket is its body plus its comments, read in order:
 
 - A human comment amends the body. Where a later human comment conflicts with the body or an earlier comment, the later one wins.
+- A comment that records what the user decided counts as a human comment, even when an agent wrote it with an AI disclaimer.
 - An **agent report**, text an agent posted to report on the work, is context, not a requirement. Use it to learn what was tried, ruled out, or already landed, so dead ends are not repeated; it never adds to or changes what to build.
 - An **agent brief**, text written as the specification for an agent to work from, is the specification itself: the body and earlier discussion are context to it, and a later human comment still amends it.
 
-An AI disclaimer, in any wording, marks text an agent wrote; whether that text is a report or a brief is its role: an account of work done, or a specification to work from. Where text carries no disclaimer, tell its author by its content.
+An AI disclaimer, in any wording, marks text an agent wrote; whether that text is a report, a brief or a record of the user's decision is its role: an account of work done, a specification to work from, or what the user decided. Where text carries no disclaimer, tell its author by its content.
 
-When the ticket belongs to a spec, also read the parent spec and its comments through the repository's documented issue-tracker workflow. The spec is context; the ticket is the work item. Where the ticket or its comments conflict with the spec, the ticket wins, and the conflict is a **Needs your decision** item in the final report. A ticket with no parent, or whose parent cannot be found, proceeds on the ticket alone.
+When the ticket belongs to a spec, also read the parent spec and its comments through the repository's documented issue-tracker workflow. The spec is context; the ticket is the work item. Where the ticket or its comments conflict with the spec as its comments amend it, the ticket wins, and the conflict is a **Needs your decision** item in the final report. A ticket with no parent, or whose parent cannot be found, proceeds on the ticket alone.
 
 When the work item has a `## Records` section, resolve the text of each entry: an entry written out in the section is its own text; an entry named by number comes from the spec it references, as that spec's human comments amend it. An entry whose text cannot be found, or whose target entry no longer reads as it did at the base commit the entry names, ends the run `BLOCKED`.
 
@@ -74,7 +75,7 @@ After remediation, re-read every line of prose the change wrote, from the files 
 - A code comment against the binding guidance from step 2: cut each one it would not have earned.
 - A doc against the format its repository guidance sets.
 - A record filed from the Records section against its entry, word for word.
-- Any other record change the work item authorizes against [ADR-FORMAT.md](../domain-modeling/ADR-FORMAT.md) or [GLOSSARY-FORMAT.md](../domain-modeling/GLOSSARY-FORMAT.md), every ADR sentence against the reversal test.
+- Any other record change the work item authorizes against its format, every ADR sentence against the reversal test: call the Skill tool with "domain-modeling" for its `ADR-FORMAT.md` or `GLOSSARY-FORMAT.md`, and run none of its workflow here.
 
 Then run the verification required by the repository's instructions, or the existing project scripts selected in step 3.
 

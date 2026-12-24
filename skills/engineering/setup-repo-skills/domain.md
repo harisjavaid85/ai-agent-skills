@@ -8,10 +8,12 @@ When you learn or decide something durable, route it rather than leaving it in a
 
 ### 1. What kind of thing is it?
 
-- a **term**, a word for a domain concept → the glossary (`GLOSSARY.md`); you write it, in the format the `domain-modeling` skill carries in its `GLOSSARY-FORMAT.md`.
-- a **decision** taken among real alternatives, and its tradeoffs → an ADR (`docs/adr/`); you write it, in the format the `domain-modeling` skill carries in its `ADR-FORMAT.md`.
-- a **rule** for how the agent should work → operational policy (`AGENTS.md` / `CLAUDE.md`); you write it, sparingly, because it loads every session.
-- a **fact** about how the system behaves → step 2; you write it.
+The agent guide (`AGENTS.md` / `CLAUDE.md`) gives each kind its home. You write it there yourself:
+
+- a **term**, a word for a domain concept, in the format the `domain-modeling` skill carries in its `GLOSSARY-FORMAT.md`.
+- a **decision** taken among real alternatives, and its tradeoffs, in the format the `domain-modeling` skill carries in its `ADR-FORMAT.md`.
+- a **rule** for how code, docs or agents here must work. It has several homes, and the agent guide says which one fits; add to the guide itself sparingly, because it loads every session.
+- a **fact** about how the system behaves → step 2.
 
 Terms and decisions are **records**: the code conforms to them. A record changes only when a meaning or a decision changes, as the work item or the user directs, and every sentence in an ADR holds until its decision is reversed. A fact is a **description** of the code (step 2).
 
@@ -19,7 +21,9 @@ Terms and decisions are **records**: the code conforms to them. A record changes
 
 - _Term vs fact._ "An **Invoice** is a request for payment sent to a customer after delivery" defines vocabulary → glossary. "An invoice renders its VAT line only if the customer's country is set before the PDF job runs; set it after and the total is silently wrong" → fact.
 - _Decision vs fact._ "Postgres backs the write model" records a choice and its tradeoffs → ADR. "The unique index on `(customer_id, idempotency_key)` is what stops a retried checkout double-charging; dropping it looks safe and isn't" → fact.
-- _Rule vs fact._ "Deploy only from a green `main`" prescribes how to work → operational policy. "The deploy loads secrets at boot, so a rotated secret needs a pod restart, and updating the secret store alone does nothing" → fact.
+- _Decision vs rule._ "Every failure line carries a machine-readable `reason`, because matching on message text broke whenever a message was reworded" records a choice → ADR. "A `reason` is written in kebab-case" can change while that choice stands → rule.
+- _Structure vs fact._ "The API owns the database; the worker reaches it only through the queue" says how the parts fit → structure. "The worker retries a job three times, then parks it" is what one part does → fact.
+- _Rule vs fact._ "Deploy only from a green `main`" prescribes how to work → rule. "The deploy loads secrets at boot, so a rotated secret needs a pod restart, and updating the secret store alone does nothing" → fact.
 
 The cut most easily missed is fact vs rule, and it is **register**: a fact _describes_ how the system behaves; rule _prescribes_ how the agent acts. One reality can throw off both, since "webhooks retry for 24h with backoff" is a fact while "make handlers idempotent" is a rule, but they are not duplicates, and a fact that also warrants a rule lives once as a fact, and is referenced instead of being copied.
 
@@ -36,7 +40,7 @@ Two readings of the same fact can differ, and the code decides which is right: w
 
 When a description and the code disagree, the code is what is true, and the change that invalidated the description updates it in the same pass, because nothing else revisits them. When the code and a record disagree, the record stands: report the contradiction rather than editing the record to match.
 
-`CLAUDE.md` loads into every session, so keep it small: stable, global policy only. `GLOSSARY.md`, `KNOWLEDGE.md`, and ADRs are distributed beside the code they describe and read only when that area is touched, so prefer them by default; even a prescriptive rule that bites in just one area belongs in that area's docs, not the always-loaded file.
+The agent guide loads into every session, so keep it small: stable, global policy only. `GLOSSARY.md`, `KNOWLEDGE.md`, and ADRs are distributed beside the code they describe and read only when that area is touched, so prefer them by default; even a prescriptive rule that bites in just one area belongs in a doc of its own once it outgrows a line, leaving its key point and a pointer in the always-loaded file.
 
 Whatever you add, state it as what **is currently true**, and note the addition in your summary so a human can review it.
 

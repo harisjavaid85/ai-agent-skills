@@ -100,7 +100,9 @@ upstream's edits to the parts it does not touch.
   work item, executed autonomously, leaving the reviewed changes uncommitted where upstream commits.
   It is **model-invoked** where upstream is user-invoked, because a user-invoked skill is unreachable
   from any orchestrating skill. Upstream's later commit-before-review (`fe3b143`) is left out:
-  `to-done` relies on the uncommitted handoff to `/commit`. Also carries the Records work below.
+  `to-done` relies on the uncommitted handoff to `/commit`. Its step 1 is the one home of how comments
+  amend an issue or spec, a recorded user decision included; `resolving-merge-conflicts`,
+  `open-pr` and `to-done`'s reviewer point to it. Also carries the Records work below.
 - **`code-review`** *(function)*. Reviews the complete working tree since a fixed point, where
   upstream reviews the diff; a spec source the caller supplies wins over discovery. Reports each
   finding as a `writing-findings` item, numbered across both axes. Also carries the
@@ -112,7 +114,8 @@ upstream's edits to the parts it does not touch.
   Records work below.
 - **`resolving-merge-conflicts`** *(function)*. Upstream deleted it (`daa01d8`); the fork keeps the
   skill, its live docs page, and its README, `plugin.json`, and `ask-author` entries. `merge` depends
-  on it. It reports in `writing-findings`' format.
+  on it. It reports in `writing-findings`' format, and takes its comment rules from `implement`'s
+  step 1.
 - **`handoff`** *(function)*. Writes to `.handoffs/` in the repo, where upstream writes to the OS temp
   directory, so a handoff survives a reboot.
 
@@ -143,13 +146,16 @@ upstream file:
   `resolving-merge-conflicts` load through the Skill tool, as `cross-check`, `to-done`, and `merge` do.
   Upstream's `implement` and `code-review` do not, so a hand-merge keeps those calls and their
   findings groups.
-- **`to-done`** *(function)* depends on `implement`'s findings groups and `BLOCKED` kinds, on `open-pr`'s
-  `base=`, `tracker=` and `spec=` arguments, on `cross-check`'s verdict line (its loop hands a PR over only on an approved one),
-  on the runtime dependencies in `package.json`, on `setup-claude-code`'s `profiles.json` and hook
-  script (its phase sessions' policy), and on `scripts/collect-skills.sh`.
+- **`to-done`** *(function)* depends on `implement`'s findings groups, `BLOCKED` kinds and comment rules
+  (step 1), on `open-pr`'s `head=`, `base=`, `tracker=` and `spec=` arguments and on its skipping the
+  push when the branch already matches `origin/<branch>`, on `cross-check`'s report header (its reviewer
+  copies it, and its loop hands a PR over only on an approved verdict), on the runtime dependencies in
+  `package.json`, on `setup-claude-code`'s `profiles.json` and hook script (its phase sessions'
+  policy), and on `scripts/collect-skills.sh`.
 - **`merge`** *(function)* depends on `resolving-merge-conflicts` and `writing-findings`.
 - **`open-pr`** *(function)* keeps its own PR body format. Upstream's model-invoked `pr` is imported
-  unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens.
+  unchanged and may load alongside it; `open-pr`'s format governs the PRs it opens. It
+  takes how comments amend the spec from `implement`'s step 1.
 
 The in-progress skills ship no docs page and no manifest entry, so they appear only in
 `skills/in-progress/README.md`.
@@ -178,7 +184,9 @@ from the glossary and ADRs. *(function)*. Keep at a conflict:
 - `domain-modeling/GLOSSARY-FORMAT.md`: the "Domain language only" rule, and the root `GLOSSARY.md`
   line in the multi-context section.
 - `setup-repo-skills/domain.md`: the `## What goes where` section. It is built around the fork's
-  arrival-site test, so a hand-merge rebuilds the section rather than lifting a block out of it.
+  arrival-site test, so a hand-merge rebuilds the section rather than lifting a block out of it. It
+  tells the kinds apart and leaves their homes to the agent guide's **Where things go** table in
+  `setup-repo-skills/SKILL.md`, so don't list homes here again.
 
 ### Records, titles and review precedence
 
@@ -200,7 +208,8 @@ Keep at a conflict:
   reason line in the acceptance-criteria rules.
 - `implement`: filing Records and the base-commit check, `## Precedence and stopping`, the prose re-read, and the report's
   findings groups from `writing-findings`.
-- `code-review`: the per-kind standards and the Spec axis's records and departures checks.
+- `code-review`: the per-kind standards, loaded through the Skill tool, and the Spec axis's records and
+  departures checks.
 
 The title line, one sentence starting "A title names the outcome", is byte-identical in `commit`,
 `open-pr`, `to-spec`, and `to-tickets`. An edit to it is an edit to all four.

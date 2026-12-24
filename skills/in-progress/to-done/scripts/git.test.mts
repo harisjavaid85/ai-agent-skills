@@ -1,10 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { commitOf, gitIn, quote, sh } from "./git.mts";
+import { tmp } from "./tmp-fixture.mts";
 
 test("quote passes any branch name to the shell as one word", () => {
   for (const name of ["dev", "@team/dev", "release/1.0=rc1", "it's", "dev;rm -rf x", "dev$(id)", "a`b`", "-dev"]) {
@@ -14,7 +12,7 @@ test("quote passes any branch name to the shell as one word", () => {
 
 /** A repository holding `n` root commits with distinct messages, made in one fast-import. */
 function repoOfCommits(n: number): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "commit-of-"));
+  const dir = tmp("commit-of-");
   gitIn(dir, ["init", "-q"]);
   let stream = "";
   for (let i = 0; i < n; i++) stream += "commit refs/heads/c" + i + "\ncommitter a <a@b> 0 +0000\ndata " + String(i).length + "\n" + i + "\n\n";

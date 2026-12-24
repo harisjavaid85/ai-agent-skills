@@ -31,6 +31,7 @@ Read the current repo to understand its starting state. Don't assume:
 - `.gitignore`: does it already ignore `.plans/`, `.handoffs/`, and `.overviews/`?
 - `GLOSSARY.md` / `GLOSSARY-MAP.md` at the root: present or absent? (For the bootstrap-glossary nudge, never to decide domain layout.)
 - `docs/agents/`: does this skill's prior output already exist?
+- The rest of `docs/`: does the repo already keep rules, architecture or how-to steps in folders of its own, and which docs there hold rules an agent must follow? (Feeds **Where things go** and **Before you…**.)
 - `package.json`: is this a JS/TS repo? (For the pre-commit nudge.)
 
 Summarise what's present and what's missing before changing anything.
@@ -69,9 +70,7 @@ For Claude Code only, `.claude/settings.json` is checked in. Write it if it does
 ```json
 {
   "permissions": {
-    "allow": [
-      "Read(./.claude/skills/**)"
-    ]
+    "allow": ["Read(./.claude/skills/**)"]
   },
   "plansDirectory": ".plans"
 }
@@ -83,7 +82,7 @@ For Codex and other agents, do not create a harness settings file.
 
 ## 3. Agent-skills wiring
 
-Walk the user through the following sections **one at a time**: one section, one answer, then the next. Lead each section with the recommended answer so the user can accept it in a word; where step 1 found this skill's prior output, the repo's current value *is* the recommended answer, not the canonical default. Assume the user doesn't know these terms; give a one-line explainer only when the choice genuinely branches, and skip a section entirely when exploration already settled it.
+Walk the user through the following sections **one at a time**: one section, one answer, then the next. Lead each section with the recommended answer so the user can accept it in a word; where step 1 found this skill's prior output, the repo's current value _is_ the recommended answer, not the canonical default. Assume the user doesn't know these terms; give a one-line explainer only when the choice genuinely branches, and skip a section entirely when exploration already settled it.
 
 **Section A: Repo mode.**
 
@@ -155,7 +154,7 @@ Standards are **referenced, never installed**. If a language's canonical linter 
 
 Show the user a draft of everything before writing; let them edit.
 
-**On a re-run, merge rather than regenerate**, the agent guide and every `docs/agents/` file alike. Prose stating a rule comes from the seed; values stating a decision come from the repo's copy.
+**On a re-run, merge rather than regenerate**, the agent guide and every `docs/agents/` file alike. Prose stating a rule comes from the seed; values stating a decision come from the repo's copy. In the agent guide's two tables that means the seed's left side, the repo's right side, and every row, bullet or paragraph the seed does not have kept word for word. The naming rule is the seed's; its examples, once the repo has any, and anything the repo adds to it, are the repo's. The `## Verify` table is the repo's in both columns once written: Section E's keep, edit or regenerate decides it, and only the prose under it merges. Any other text or structure an earlier version of this skill wrote is not a repo decision: the current seed replaces it, except a path that already holds content here, which you raise with the user. Ask when you cannot tell which it is.
 
 **Pick the file to edit:**
 
@@ -163,7 +162,7 @@ Show the user a draft of everything before writing; let them edit.
 - Else if `CLAUDE.md` exists, edit it.
 - If neither exists, create `AGENTS.md`.
 
-If the file already exists and carries its own section structure, **do not restructure it silently.** Show the user how its sections map onto the shape below and ask whether to keep their structure (adding only missing pieces), adopt this shape, or merge. Default to keeping their structure. The shape below is for a fresh file.
+If the file already exists and carries its own section structure, **do not restructure it silently.** Show the user how its sections map onto the shape below and ask whether to keep their structure (adding only missing pieces), adopt this shape, or merge. Default to keeping their structure, or to adopting this shape when theirs came from an earlier version of this skill. When adopting or merging, every line moves, reworded only to fit a row or to follow a renamed section. Cut a line only when the guide already gives every instruction in it, and show the user each cut. A line with no place in the shape is raised with the user, never dropped. The shape below is for a fresh file.
 
 Write the file as these top-level sections, in order. Include the `## Operating mode` _Memory_ paragraph **only for Claude Code**, because it has no meaning for Codex or other agents. If a section already exists, update it in place rather than appending a duplicate.
 
@@ -184,6 +183,8 @@ _(Claude Code only)_ **Memory**: the harness surfaces this project's memory inde
 
 ## Producing code & docs
 
+These rules bind every change. A rule for a moment you can name, such as merging a branch, is a row in **Before you…**.
+
 **Settled state, code comments as much as docs.** These rules govern everything you produce that carries comments or prose: inline code comments, docs, commit messages, PR text, plan files. If it needs a comment or a sentence, it needs this discipline.
 
 - Write what IS true, not how you got there. A reader who wasn't in the session shouldn't be able to tell a debate happened. No "we considered", "originally", "previously", "changed from", "after discussion".
@@ -193,37 +194,41 @@ _(Claude Code only)_ **Memory**: the harness surfaces this project's memory inde
 - Plain declarative register. State the fact and stop: one fact per sentence, stated once, calling each thing by the one name it already has. Binds at every length.
   - _Register test:_ a line true of any codebase is a maxim; a line re-framing the point just made is the same fact twice. Cut both.
 
-**Coding standards**: per-language style-guide bindings, orthogonal to Repo mode. Read the relevant section of `docs/agents/coding-standards.md` before writing code in that language; it carries the comment budget and the per-language docstring form.
+**Naming.** Read a candidate name cold. If it could name something else in this product, now or later, qualify it by what owns it: `OrderStatus`, not `Status`; "Login session" beside "Checkout session". Bare nouns are for domain concepts that can only mean one thing: `Invoice`, `Customer`. This binds every name: glossary terms, code, stored fields, routes. A UI label may drop a qualifier its screen already supplies.
 
-**Plan & design docs** go in `.plans/<slug>.md` (kebab-case, topical, no date in the slug). Don't invent other locations (`docs/design/`, etc.).
+_<one paragraph, opening with its name in bold, per durable rule of this repo that any change can break at no one moment, e.g. secrets handling>_
 
-## Issues, triage & commits
+## Before you…
 
-- **Issue tracker**: [one-line summary of where issues are tracked]. See `docs/agents/issue-tracker.md`.
-- **Triage labels**: [one-line summary of the triage-role label vocabulary]. See `docs/agents/triage-labels.md`.
-- **Commit tags**: [one-line summary of the tag vocabulary and subject format]. See `docs/agents/commit-tags.md`.
+Follow a row when the work reaches it. Where a row names a doc, the row is only its key point: read the doc.
 
-## Navigating & extending the repo
+| Before you… | Follow |
+| --- | --- |
+| explore an area | `docs/agents/domain.md`: which glossary, knowledge and ADRs to read first |
+| write code or a comment | `docs/agents/coding-standards.md`, whatever the repo mode: the comment budget under **Comments**, and your language's section for its style guide and docstring form |
+| read or write an issue | [one-line summary of where issues are tracked]; workflow in `docs/agents/issue-tracker.md` |
+| label an issue | [one-line summary of the triage-role label vocabulary]; roles in `docs/agents/triage-labels.md` |
+| commit | [the subject template, e.g. `[<tag>] <summary>`], imperative; tags in `docs/agents/commit-tags.md` |
+| _<a kind of work this repo has a rule for, e.g. branch, push or merge; change a migration; add a debug flag>_ | _<the rule when it fits one line, else its key point, its doc, e.g. `docs/conventions/<topic>.md`, and what the doc holds>_ |
 
-**Where things go.** When you learn or decide something durable, route it, rather than dumping it in memory or the nearest open file:
+## Where things go
+
+When you learn or decide something durable, file it by what it is, rather than dumping it in memory or the nearest open file. The table gives the home. Before you write there, read `docs/agents/domain.md`: how to tell the kinds apart, where a fact goes and each document's format (register, arrival sites, the cache gate). The first entry creates the home, and its row then names the folder.
 
 | What you have | Goes to |
 | --- | --- |
-| a term / domain concept | glossary: `GLOSSARY.md` |
-| a decision + its tradeoffs | an ADR in `docs/adr/`, format per `docs/agents/domain.md` |
-| a rule for how the agent should work | operational policy: this file |
-| a fact about how the system behaves | a comment at its **arrival site**: the one declaration every reader of the fact passes through |
-| the same fact but where those readers share no declaration | knowledge: `KNOWLEDGE.md` |
+| a plan or design under way | `.plans/<slug>.md` (kebab-case, topical, no date in the slug), and no other location such as `docs/design/` unless promoted for persistence |
+| a term: what a domain word means | the glossary: `GLOSSARY.md` |
+| a decision + its tradeoffs: why this and not the alternative | an ADR in `docs/adr/`, format per `docs/agents/domain.md` |
+| a rule: what code, docs or agents here must do | a check, when a tool can enforce it; else a row in **Before you…**, when you can name the moment it applies, moved to its own doc, e.g. `docs/conventions/<topic>.md`, once it outgrows a line; else **Producing code & docs** |
+| a fact about how the system behaves | the code says it. What the code cannot say is a comment at its **arrival site**, the one declaration every reader of the fact passes through, or `KNOWLEDGE.md` when those readers share none |
+| how the parts fit together | an architecture doc, e.g. `docs/architecture/<area>.md`: the parts, their boundaries and who owns what, never the behaviour of each |
+| steps someone carries out | a guide, e.g. `docs/guides/<task>.md` |
+| work left to do | <the issue tracker, e.g. a GitHub issue> |
 
-**Records and descriptions.** The glossary and ADRs are **records**: the code conforms to them, so never edit one to match the code. Everything else written about the system describes the code, and there the code is the source of truth: when your change makes it false, fix it in the same change. Rules: `docs/agents/domain.md`. Agent memory is **not** on this list: it holds cross-project working style, not facts about this repo.
+**Records and descriptions.** The glossary and ADRs are **records**: the code conforms to them, so never edit one to match the code. A rule binds the code the same way. Everything else written about the system describes the code, and there the code is the source of truth: when your change makes it false, fix it in the same change. Agent memory is **not** on this list: it holds cross-project working style, not facts about this repo.
 
-Full routing rules and each document's format (register, arrival sites, the cache gate): `docs/agents/domain.md`. Note anything you add in your summary to the user.
-
-- **Domain docs**: read before exploring: `docs/agents/domain.md`.
-
-## Repo conventions
-
-_Repo-specific: record durable local rules agents must follow (secrets handling, migration policy, branching & PR flow, debug-flag naming…). Leave empty if none yet._
+Note anything you add in your summary to the user.
 
 ## Verify
 
@@ -234,9 +239,13 @@ _Repo-specific: record durable local rules agents must follow (secrets handling,
 | Before the work is called complete, handed off, or sent for human review | <completion commands from Section E> |
 
 If a command cannot run, report the blocker and what remains unverified. Report what you verified, not that the work is verified. A green tier is evidence for what it covers and says nothing about what it doesn't.
+
+Write a gate's output to a file and read the file: rerunning a gate to see its output differently pays for the whole gate again.
 ```
 
-The `### Repo mode` prose and bullets come from the mode table below. Everything not marked for substitution (settled-state, the Navigating routing, Repo conventions) is written verbatim.
+The `### Repo mode` prose and bullets come from the mode table below. Everything not marked for substitution is written verbatim, and an _<italic>_ placeholder with nothing to fill it is left out. Omit the label row only when the repo has no `docs/agents/triage-labels.md` and this run will not write one.
+
+**The two tables are shared with the repo, by column.** The left side is this skill's: the moments and kinds every repo has. The right side is the repo's: where it keeps each one. A repo changes a home on the right, or adds rows of its own. A folder after "e.g." is an example: put the one step 1 found in its place, and leave the example where it found none. Every moment a rule doc from step 1 applies at gets a row in **Before you…** with its key point, unless a row for that moment already points to it. Two rows may point to one doc. Escape a literal `|` inside a cell, or the rest of the row disappears when rendered.
 
 **Mode content**: substitute the prose and bullets for the chosen mode verbatim.
 
@@ -295,7 +304,7 @@ Create only labels that are missing. Match names exactly; do not use a fuzzy sea
 | `wontfix`               | This will not be worked on               | `FFFFFF`      |
 | fixed `bug`             | Something isn't working                  | `D73A4A`      |
 | fixed `enhancement`     | New feature or request                   | `A2EEEF`      |
-| fixed `kind:spec`       | Identifies parent spec issues             | `EDEDED`      |
+| fixed `kind:spec`       | Identifies parent spec issues            | `EDEDED`      |
 
 For each missing label, run:
 
@@ -317,10 +326,9 @@ Suggest only the rows whose condition is met. Never run these yourself.
 
 | Condition from step 1                                                                                | Suggest                                                                               |
 | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Running in Claude Code and `~/.claude/settings.json` is missing or lacks a `_setupClaudeCode` marker | `/setup-claude-code`: global security guardrails, counterpart to this repo setup     |
-| Neither `GLOSSARY.md` nor `GLOSSARY-MAP.md` at the repo root                                           | `/bootstrap-glossary`: captures domain language; safe to re-run this skill afterwards |
-| `package.json` present                                                                               | `/setup-pre-commit`: Husky + lint-staged pre-commit hooks                            |
+| Running in Claude Code and `~/.claude/settings.json` is missing or lacks a `_setupClaudeCode` marker | `/setup-claude-code`: global security guardrails, counterpart to this repo setup      |
+| Neither `GLOSSARY.md` nor `GLOSSARY-MAP.md` at the repo root                                         | `/bootstrap-glossary`: captures domain language; safe to re-run this skill afterwards |
+| `package.json` present                                                                               | `/setup-pre-commit`: Husky + lint-staged pre-commit hooks                             |
 | A detected language's canonical linter (from its coding standard) is not configured in the repo      | Wiring that linter/formatter so the coding standard is machine-enforced               |
 
 Do not quote the conditions, marker names, or arrow syntax in your message, because those are internal.
-

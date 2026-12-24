@@ -26,6 +26,7 @@ transcript() {
   d="$CLAUDE_CONFIG_DIR/projects/$(pwd | sed 's/[^A-Za-z0-9]/-/g')"
   mkdir -p "$d"; printf '{"cwd":"%s"}\n{"type":"x"}\n' "$PWD" >>"$d/$id.jsonl"
 }
-result() { node -e 'console.log(JSON.stringify({type:"result",result:process.argv[1],session_id:process.argv[2]}))' "$1" "$id"; }
+# result <text> [<status>]: with a status, given or named in the text, it is Claude Code's report of a provider's error.
+result() { node -e 'const [text, id, given] = process.argv.slice(1); const status = given ?? text.match(/^API Error: (\d+)/)?.[1]; console.log(JSON.stringify({type:"result", ...(status && {is_error:true, api_error_status:JSON.parse(status)}), result:text, session_id:id}))' "$1" "$id" ${2+"$2"}; }
 done_() { result "${1:-}<promise>COMPLETE</promise>"; }
 if [ -f "$STUB_DIR/$role$suffix.sh" ]; then . "$STUB_DIR/$role$suffix.sh"; else hooks; init; transcript; done_ "${STUB_OUTPUT:-}"; fi

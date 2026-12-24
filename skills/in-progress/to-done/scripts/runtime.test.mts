@@ -1,8 +1,7 @@
-import { test, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BindMountSandboxHandle } from "@ai-hero/sandcastle";
@@ -21,15 +20,9 @@ import {
   worktreeViolation,
 } from "./runtime.mts";
 import { REGISTRY, registryOf, type ProbeInputs } from "./tools.mts";
+import { tmp } from "./tmp-fixture.mts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const trash: string[] = [];
-after(() => trash.forEach((d) => rmSync(d, { recursive: true, force: true })));
-const tmp = (prefix: string): string => {
-  const d = mkdtempSync(path.join(tmpdir(), prefix));
-  trash.push(d);
-  return d;
-};
 const G = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const put = (root: string, rel: string, content = rel + "\n"): void => {

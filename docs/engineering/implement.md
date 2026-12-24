@@ -38,11 +38,11 @@ The terminal report ends in `COMPLETE` or `BLOCKED` and leaves issue state, PR s
 
 **Does it read the ticket's comments?**
 
-Yes. A comment is how you change or clarify a ticket without rewriting it: a human comment amends the body, and the later of two conflicting ones wins. Comments an agent posted only tell the next run what was already tried, because a bail-out's suggested fix is an unreviewed guess and should not become a requirement. An agent brief, such as the one [triage](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/triage.md) posts, is the exception: it is the specification.
+Yes. A comment is how you change or clarify a ticket without rewriting it: a human comment amends the body, and the later of two conflicting ones wins. A comment that records what you decided counts as yours, even when an agent wrote it. An agent's report on its own work only tells the next run what was already tried, because a bail-out's suggested fix is an unreviewed guess and should not become a requirement. An agent brief, such as the one [triage](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/triage.md) posts, is the exception: it is the specification.
 
 **Does it read the parent spec?**
 
-Yes, when the ticket belongs to one. The spec is context; the ticket is the work. Where they disagree the ticket wins, as the narrower and later decision, and the report lists the conflict under **Needs your decision**. A ticket with no findable parent proceeds on its own.
+Yes, when the ticket belongs to one. The spec is context, read as its comments amend it; the ticket is the work. Where they disagree the ticket wins, because it is the work item you named, and the report lists the conflict under **Needs your decision**. A ticket with no findable parent proceeds on its own.
 
 **Why did it put the code somewhere other than the ticket said?**
 

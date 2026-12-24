@@ -23,7 +23,8 @@ pass() {
 }
 
 # Stub gh: 'repo view' prints FAKE_GH_REPO, or FAKE_ORIGIN_REPO when given a
-# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS; the paged
+# URL (me/fork for a URL naming fork.git); 'pr list' prints FAKE_PRS and
+# 'pr view' FAKE_COMMENTS; the paged
 # issues endpoint for kind:spec prints FAKE_SPECS (one issue per line), and fails
 # when it is "-", and prints no issue otherwise; 'auth
 # token' and 'auth git-credential' present FAKE_TOKEN (default GH_TOKEN), and
@@ -43,7 +44,8 @@ case "$1 ${2:-}" in
   "repo view")
     case "$3" in *example.invalid*) echo "push repository lookup failed: $3" >&2; exit 1 ;; *fork.git) echo "me/fork"; exit 0 ;; esac
     if [ "$3" != "--json" ]; then echo "${FAKE_ORIGIN_REPO:-me/smoke}"; else echo "${FAKE_GH_REPO:-me/smoke}"; fi ;;
-  "pr list") echo "${FAKE_PRS:-[]}" ;;
+  "pr list") case "$*" in *"--state merged"*) echo "[]" ;; *) echo "${FAKE_PRS:-[]}" ;; esac ;;
+  "pr view") echo "${FAKE_COMMENTS:-[]}" ;;
   "api --paginate")
     case "$3" in *kind%3Aspec*) [ "${FAKE_SPECS:-}" = "-" ] && { echo "spec lookup failed" >&2; exit 1; }; printf '%s' "${FAKE_SPECS:-}" ;; esac ;;
   *) echo "[]" ;;
@@ -111,15 +113,17 @@ holds() {
   [[ "$(cat "$TMP_ROOT/output")" == *"$1"* ]] || fail "expected output to hold:
 $1"
 }
-# The last run's status.json has outcome.result $1 and a reason holding $2.
-status_is() {
+# The last run's status.json passes the JavaScript test $1 of its state s.
+status_check() {
   local dir
   dir="$(sed -n 's/^Run: \(.*\) (pid [0-9]*)$/\1/p' "$TMP_ROOT/output")"
   node -e '
     const s = JSON.parse(require("fs").readFileSync(process.argv[1] + "/status.json", "utf8"));
-    const ok = s.slug === "demo" && s.outcome?.result === process.argv[2] && s.outcome.reason.includes(process.argv[3]);
-    if (!ok) { console.error(JSON.stringify(s, null, 2)); process.exit(1); }' "$dir" "$1" "$2" || fail "status.json: expected $1"
+    const [, , test, ...args] = process.argv;
+    if (!new Function("s", "args", "return " + test)(s, args)) { console.error(JSON.stringify(s, null, 2)); process.exit(1); }' "$dir" "$@" || fail "status.json: expected $1"
 }
+# The last run's status.json has outcome.result $1 and a reason holding $2.
+status_is() { status_check 's.slug === "demo" && s.outcome?.result === args[0] && s.outcome.reason.includes(args[1])' "$1" "$2"; }
 # $1 = expected exit, $2 = a keyword argument or '-' for none, then grep -F patterns.
 launch() {
   local want="$1" arg="$2"
@@ -128,6 +132,8 @@ launch() {
   [ "$arg" = "-" ] || args+=("$arg")
   loop "${args[@]}"
   expect "$want" "$?" "$@"
+  # In every run, no attention line is also the reason.
+  status_check 's.attention.every((line) => !s.outcome.reason.includes(line))'
 }
 
 # An open PR for agent/demo with base $1, its head in fork owner $2 (default me).
@@ -174,8 +180,13 @@ pass "a base origin lacks is refused"
 git -C "$target" commit -q --allow-empty -m local-only
 git -C "$target" branch -q -f dev HEAD
 git -C "$target" reset -q --hard origin/main
-launch 2 base=dev "Refusing to start" "dev"
-pass "a local base ahead of origin is refused"
+printf '# Two\n\nStatus: ready-for-agent\n' >"$target/.scratch/demo/issues/2.md"
+launch 0 base=dev "a launch would refuse: dev has commits origin/dev lacks; push dev first."
+loop demo implement 2 base=dev skills=worktree
+expect 2 "$?" "Refusing to start: dev has commits origin/dev lacks; push dev first."
+git -C "$target" rev-parse -q --verify refs/heads/agent/demo >/dev/null && fail "agent/demo must not be cut"
+rm "$target/.scratch/demo/issues/2.md"
+pass "a local base ahead of origin refuses the launch that would cut from it, and plan says so"
 git -C "$target" branch -q -f dev origin/dev
 
 FAKE_PRS="$(pr main)" launch 0 - "Base: main ("
@@ -200,22 +211,28 @@ grep -E "^(pr edit|label create|issue edit|api -X)" "$TMP_ROOT/gh.log" && fail "
 rm -f "$TMP_ROOT/gh.log"
 pass "plan against a PR that lacks its labels and assignee writes nothing"
 
-# A publishing phase: refused before any phase session starts, so 'pr' is safe here.
+# 'pr' for the launches refused before any phase session starts. A launch that
+# goes through runs 'review', which without an open PR stops right after it.
 refused() {
   loop demo pr skills=worktree
   [ $? = 2 ] || fail "expected exit 2"
   grep -qF "Refusing to start: $1" "$TMP_ROOT/output" || fail "expected: Refusing to start: $1"
 }
+levelled() { PHASE=review launch 2 - "No open pull request" "$@"; }
+at() { git -C "$1" rev-parse -q --verify refs/heads/agent/demo; }
+
 git -C "$target" commit -q --allow-empty -m unpublished
 git -C "$target" branch -q agent/demo HEAD
 git -C "$target" reset -q --hard origin/main
-refused "agent/demo has commits that were never published."
-status_is refused "Refusing to start: agent/demo has commits that were never published."
-pass "an unpublished agent branch with its own commits is refused, and status.json says so"
+levelled "   published agent/demo: 1 commit an earlier run left"
+status_is refused "No open pull request"
+[ "$(at "$origin")" = "$(at "$target")" ] || fail "agent/demo should be published"
+pass "an unpublished agent branch with its own commits is published"
 
-git -C "$target" push -q origin "main:refs/heads/agent/demo"
-refused "agent/demo has commits its remote lacks, left by an earlier run."
-pass "an agent branch ahead of its push remote is refused"
+git -C "$target" push -q origin "+main:refs/heads/agent/demo"
+levelled "   published agent/demo: 1 commit an earlier run left"
+[ "$(at "$origin")" = "$(at "$target")" ] || fail "agent/demo should be published"
+pass "an agent branch ahead of its push remote is published"
 
 git -C "$target" config remote.origin.pushurl "$TMP_ROOT/absent.git"
 refused "could not read agent/demo on its push remote. Check access with git ls-remote"
@@ -223,47 +240,73 @@ grep -qF "absent.git" "$TMP_ROOT/output" && fail "the refusal must not print the
 pass "an unreadable push remote is refused, not taken as unpublished"
 
 git init -q --bare -b main "$TMP_ROOT/push.git"
-git -C "$target" push -q "$TMP_ROOT/push.git" "main:refs/heads/main" "agent/demo:refs/heads/agent/demo"
+git -C "$target" push -q "$TMP_ROOT/push.git" "main:refs/heads/main" "main:refs/heads/agent/demo"
 git -C "$target" config remote.origin.pushurl "$TMP_ROOT/push.git"
-git -C "$target" push -q "$origin" "agent/demo:refs/heads/agent/demo"
-git -C "$TMP_ROOT/push.git" update-ref refs/heads/agent/demo "$(git -C "$target" rev-parse main)"
-refused "agent/demo has commits its remote lacks, left by an earlier run."
+levelled "   published agent/demo: 1 commit an earlier run left"
+[ "$(at "$TMP_ROOT/push.git")" = "$(at "$target")" ] || fail "agent/demo should be published to the push remote"
 pass "the push remote decides, not the fetch remote"
 git -C "$target" config --unset remote.origin.pushurl
 
-# Behind or missing locally: refused with the command that levels it; nothing is moved.
 git -C "$target" commit -q --allow-empty -m published-elsewhere
 git -C "$target" push -q origin "+HEAD:refs/heads/agent/demo"
 remote_tip="$(git -C "$target" rev-parse HEAD)"
 git -C "$target" reset -q --hard origin/main
+local_tip="$(at "$target")"
+refused "agent/demo and its remote have diverged: each has commits the other lacks."
+[ "$(at "$target") $(at "$origin")" = "$local_tip $remote_tip" ] || fail "neither side must move"
+pass "an agent branch that diverged from its push remote is refused, and neither side moves"
+
 git -C "$target" branch -q -f agent/demo origin/main
-local_tip="$(git -C "$target" rev-parse agent/demo)"
-refused "agent/demo is behind its remote. Bring it level first: git fetch \"\$(git remote get-url --push origin)\" 'agent/demo:agent/demo'"
-[ "$(git -C "$target" rev-parse agent/demo)" = "$local_tip" ] || fail "agent/demo must not move"
-pass "a local agent branch behind its push remote is refused, not levelled"
+levelled "   fetched agent/demo: 1 commit from origin"
+[ "$(at "$target")" = "$remote_tip" ] || fail "agent/demo should be at the remote tip"
+pass "a local agent branch behind its push remote is fetched"
 
 git -C "$target" branch -q -D agent/demo
-refused "agent/demo exists on its remote but is missing locally. Fetch it first: git fetch \"\$(git remote get-url --push origin)\" 'agent/demo:agent/demo'"
-git -C "$target" rev-parse -q --verify refs/heads/agent/demo >/dev/null && fail "agent/demo must not be created"
-pass "a missing local agent branch is refused, not created"
+levelled "   fetched agent/demo: 1 commit from origin"
+[ "$(at "$target")" = "$remote_tip" ] || fail "agent/demo should be at the remote tip"
+pass "a missing local agent branch is fetched"
 
-# 'review' with no open PR stops right after the guard: a level branch passes it.
-git -C "$target" fetch -q origin "agent/demo:agent/demo"
-PHASE=review launch 2 - "No open pull request"
-[ "$(git -C "$target" rev-parse agent/demo)" = "$remote_tip" ] || fail "agent/demo should be at the remote tip"
+levelled
+grep -qE "^   (published|fetched) agent/demo" "$TMP_ROOT/output" && fail "a level branch needs nothing"
 pass "a local agent branch level with its push remote starts"
 
+# since=approved goes with the review phase only, and takes no other value.
+usage="Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review [since=approved]]"
+for phase in auto plan "implement 1" pr; do
+  loop demo $phase since=approved skills=worktree
+  expect 2 "$?" "since=approved goes with the review phase only" "$usage"
+done
+loop demo since=approved skills=worktree
+expect 2 "$?" "since=approved goes with the review phase only"
+PHASE=review launch 2 since=main "since= must be approved" "$usage"
+PHASE=review launch 2 since= "since= needs a value"
+PHASE=review launch 2 since=approved "No open pull request"
+pass "since= takes only approved, with the review phase only"
+
+# A drained queue on agent/demo, so the review gets past the PR's state to its credentials.
+drained() {
+  export GIT_INDEX_FILE="$TMP_ROOT/drained-index"
+  git -C "$target" read-tree "$remote_tip"
+  blob="$(printf -- '---\nstatus: closed\nlabels: [ready-for-agent]\n---\n# A ticket\n' | git -C "$target" hash-object -w --stdin)"
+  git -C "$target" update-index --add --cacheinfo "100644,$blob,.scratch/demo/issues/1.md"
+  git -C "$target" commit-tree "$(git -C "$target" write-tree)" -p "$remote_tip" -m drained
+}
+drained_tip="$(drained)"
+git -C "$target" update-ref refs/heads/agent/demo "$drained_tip"
+git -C "$target" push -q origin agent/demo
+
 # The review refuses without a usable codex, naming the command that reruns it.
-FAKE_BROKEN=codex FAKE_PRS="$(PR_HEAD="$remote_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)" \
+FAKE_BROKEN=codex FAKE_PRS="$(PR_HEAD="$drained_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)" \
   PHASE=review launch 2 - \
   "Warning: codex is not usable in the host runtime: codex: broken." \
   "The review phase will refuse to start." \
   "Cannot review PR #7: codex is not usable in the host runtime: codex: broken." \
   "Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
+status_check '!s.attention.some((line) => line.startsWith("Warning: codex is not usable"))'
 pass "an unusable codex warns at startup and refuses the review with its rerun command"
 
 # Review-time checks with a usable codex: the reviewer sandbox, then the bound login itself.
-review_pr="$(PR_HEAD="$remote_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)"
+review_pr="$(PR_HEAD="$drained_tip" PR_LABELS='[{"name":"needs-info"},{"name":"spec:demo"}]' PR_ASSIGNEES='[{"login":"me"}]' pr main)"
 FAKE_PRS="$review_pr" FAKE_SANDBOX_ERROR="sandbox: bwrap: No permissions to create a new namespace" PHASE=review launch 2 -
 holds "Cannot review PR #7: Codex's reviewer sandbox cannot start here: sandbox: bwrap: No permissions to create a new namespace.
 Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
@@ -276,6 +319,18 @@ holds "Cannot review PR #7: $TMP_ROOT/no-login.json does not exist; run \`codex 
 Fix that, then run the review on its own: node $LOOP demo review skills=worktree"
 cp "$TMP_ROOT/secrets.keep" "$target/.to-done/secrets"
 pass "the review refuses a Codex login that is not usable, with its rerun command"
+
+# A review since the last approval: refused without one, before the credentials are looked at; with one, its rerun command keeps since=approved.
+FAKE_PRS="$review_pr" FAKE_BROKEN=codex PHASE=review launch 2 since=approved \
+  "Not reviewing: PR #7 has no approved commit to review from. Run a full review: node $LOOP demo review skills=worktree"
+grep -qF "Cannot review" "$TMP_ROOT/output" && fail "the refusal comes before the reviewer's credentials"
+fork="$(git -C "$target" merge-base origin/main "$drained_tip")"
+approval='[{"id":"v1","viewerDidAuthor":true,"body":"<!-- to-done:reviewed -->\nCross-check: approved\nReviewed: '"$fork..$remote_tip"'"}]'
+FAKE_COMMENTS="$approval" FAKE_PRS="$review_pr" FAKE_BROKEN=codex PHASE=review launch 2 since=approved \
+  "Fix that, then run the review on its own: node $LOOP demo review since=approved skills=worktree"
+pass "a review since the last approval refuses without one, and its rerun command keeps since=approved"
+git -C "$target" update-ref refs/heads/agent/demo "$remote_tip"
+git -C "$target" push -q origin "+agent/demo"
 
 git -C "$target" config remote.origin.pushurl "https://user:s3cret@example.invalid/x.git"
 refused "origin's push URL carries credentials (https://***@example.invalid/x.git). A run reaches GitHub with GH_TOKEN only; remove them: git remote set-url --push origin https://example.invalid/x.git"
@@ -369,6 +424,7 @@ pass "a runs/ rule only in the global ignore file is refused"
 mkdir -p "$target/.sandcastle"
 printf 'ROGUE=1\n' >"$target/.sandcastle/.env"
 launch 0 - "Warning: $target/.sandcastle/.env is ignored; a run's environment comes only from .to-done/secrets, .to-done/config and the launching environment."
+status_check 's.attention.length === 1 && s.attention[0].startsWith("Warning: ")'
 rm -rf "$target/.sandcastle"
 pass "a .sandcastle/.env warns and the run starts"
 
@@ -420,6 +476,7 @@ pass "an unusable jq is refused"
 FAKE_SANDBOX_ERROR="sandbox: bwrap: No permissions to create a new namespace" launch 0 -
 holds "Warning: Codex's reviewer sandbox cannot start here: sandbox: bwrap: No permissions to create a new namespace.
   The review phase will refuse to start."
+status_check 's.attention.length === 1 && s.attention[0].startsWith("Warning: Codex")'
 pass "a reviewer sandbox that cannot start warns and the run starts"
 
 # A node first on PATH that reports another ABI to the probe and runs the real node otherwise.
@@ -432,8 +489,8 @@ EOF
 chmod +x "$TMP_ROOT/bin/node"
 launch 0 - "node ABI $((host_abi + 1))"
 holds "Warning: this host builds native modules for Node ABI $host_abi; the host runtime runs ABI $((host_abi + 1)).
-  node_modules is copied from here into every worktree, so any dependency with an
-  ABI-bound binary will fail to load in phase sessions. N-API packages are unaffected.
+  node_modules is copied from here for the implementer and the reviewer, so any dependency
+  with an ABI-bound binary will fail to load in their sessions. N-API packages are unaffected.
   Rebuild the ones that are not, from TO_DONE_SETUP: \`pnpm rebuild <pkg>\`."
 rm "$TMP_ROOT/bin/node"
 pass "a runtime node with another ABI warns and the run starts"
@@ -562,6 +619,33 @@ expect 2 "$?" "$target/.to-done/secrets is tracked; untrack it: git -C $target r
 git -C "$target" rm -q --cached .to-done/secrets
 git -C "$target" worktree remove --force "$linked"
 pass "a linked-worktree launch checks the main worktree's secrets for ignore rules and tracking"
+
+# A killed run's leftover that holds a hand-back is recorded before the queue is read, so nothing is dispatched.
+cp "$target/docs/agents/triage-labels.md" "$TMP_ROOT/labels.keep"
+sed -i 's/| `needs-info` |$/| `waiting on us` |/' "$target/docs/agents/triage-labels.md"
+git -C "$target" worktree prune
+for b in $(git -C "$target" for-each-ref --format='%(refname)' refs/heads/agent/); do git -C "$target" update-ref -d "$b"; done
+seat="$TMP_ROOT/seat"
+git -C "$target" worktree add -q -b agent/demo "$seat" origin/main
+mkdir -p "$seat/.scratch/demo/issues"
+printf '# Two\n\nStatus: ready-for-agent\n' >"$seat/.scratch/demo/issues/2.md"
+git -C "$seat" add -A
+git -C "$seat" commit -q -m queue
+git -C "$target" push -q origin +agent/demo
+queue_tip="$(git -C "$target" rev-parse agent/demo)"
+git -C "$seat" checkout -q -b agent/demo.2
+printf '# Two\n\nStatus: waiting on us\n\n## Comments\n\nWhich date format?\n' >"$seat/.scratch/demo/issues/2.md"
+echo half >"$seat/half.txt"
+printf '#!/bin/sh\n[ "$1" = "--version" ] && { echo "claude 9.9.9"; exit 0; }\nexit 1\n' >"$TMP_ROOT/bin/claude"
+PHASE=auto launch 1 - "kept ticket 2's earlier attempt as agent/demo.wip-2-1" "1 ticket(s) remain, none workable: 1 handed back (2)"
+status_check 's.attention.includes("ticket 2 was handed back; leaving it for a human")'
+grep -q "^→ ticket" "$TMP_ROOT/output" && fail "a handed-back ticket was dispatched"
+[ "$(git -C "$origin" rev-parse agent/demo~1)" = "$queue_tip" ] || fail "the hand-back is one published commit"
+[ "$(git -C "$origin" diff --name-only "$queue_tip" agent/demo)" = .scratch/demo/issues/2.md ] || fail "the hand-back commit touches only the ticket file"
+[ "$(git -C "$target" show agent/demo.wip-2-1:half.txt)" = half ] || fail "the attempt's code is saved"
+cp "$TMP_ROOT/labels.keep" "$target/docs/agents/triage-labels.md"
+git -C "$target" push -q origin :refs/heads/agent/demo
+pass "a relaunch records a killed run's hand-back before reading the queue, and does not dispatch it"
 
 # A GitHub queue's parent spec: more than one, or a failed lookup, refuses rather than reading as none.
 git -C "$target" update-ref -d refs/heads/agent/demo

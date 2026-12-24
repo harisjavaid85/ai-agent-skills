@@ -1,6 +1,6 @@
 ## What it does
 
-`open-pr` pushes the current branch and opens (or updates) its GitHub pull request in a standard format: a tagged title, a summary, and a curated change list. It is idempotent: re-running pushes new commits and refreshes the same PR rather than opening a duplicate. The title names the outcome in plain words, and a branch that adds or amends an ADR or a glossary term lists each change under Notes, so a reviewer sees every decision the branch records.
+`open-pr` pushes a branch, the current one by default, and opens (or updates) its GitHub pull request in a standard format: a tagged title, a summary, and a curated change list. It is idempotent: re-running pushes new commits and refreshes the same PR rather than opening a duplicate. The title names the outcome in plain words, and a branch that adds or amends an ADR or a glossary term lists each change under Notes, so a reviewer sees every decision the branch records.
 
 The defining constraint is that it **only opens the PR**: it never commits and never merges. A dirty working tree stays dirty; what exists on the branch is what gets proposed. Nor does it push new commits onto a branch other PRs merge into: those need their own branch and PR.
 
@@ -8,11 +8,11 @@ The defining constraint is that it **only opens the PR**: it never commits and n
 
 Type `/open-pr`, or the agent reaches for it automatically when a task fits.
 
-Reach for it when a branch is ready for review. Plain `/open-pr` composes title and body and waits for approval; `/open-pr auto` pushes and creates or updates without blocking, the path an agent driving the loop takes. Optional arguments cover drafts, base-branch overrides, and slug enrichment.
+Reach for it when a branch is ready for review. Plain `/open-pr` composes title and body and waits for approval; `/open-pr auto` pushes and creates or updates without blocking, the path an agent driving the loop takes. Optional arguments cover drafts, the branch the PR is for (`head=`, which need not be checked out), base-branch overrides, and slug enrichment.
 
 ## Slug enrichment
 
-Passed a `<slug>`, the skill adds the parent spec and all its completed tickets to the PR, keeping the lifecycle traceable from ticket to merge. A slug with no spec, a queue of tickets alone, still gets its completed tickets with `Closes #n`. It probes the slug rather than the repo's configuration: any issue carrying `spec:<slug>` on GitHub, or a `.scratch/<slug>/` directory committed on the branch. The tracker is a property of the slug, so a repo wired to GitHub can still carry a local queue for one feature, and a local spec is linked by commit permalink, since those files exist only on the branch until the PR merges. A caller that has already resolved the slug, such as the to-done loop, passes `tracker=` and `spec=`, and the skill uses them instead of probing. Without a slug, the PR stands on its own: tagged title, summary, change list.
+Passed a `<slug>`, the skill adds the parent spec and all its completed tickets to the PR, keeping the lifecycle traceable from ticket to merge. A slug with no spec, a queue of tickets alone, still gets its completed tickets with `Closes #n`. It probes the slug rather than the repo's configuration: any issue carrying `spec:<slug>` on GitHub, or a `.scratch/<slug>/` directory committed on the branch. The tracker is a property of the slug, so a repo wired to GitHub can still carry a local queue for one feature, and a local spec is linked by commit permalink, since those files exist only on the branch until the PR merges. A caller that has already resolved the slug, such as the to-done loop, passes `tracker=` and `spec=`, and the skill uses them instead of probing. It reads the spec as its comments amend it, by the same rule as `/implement`, so a change you settled in a comment is not reported as a deviation. Without a slug, the PR stands on its own: tagged title, summary, change list.
 
 ## PR stacks
 

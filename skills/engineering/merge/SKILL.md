@@ -19,8 +19,9 @@ Parsed loosely from the request:
 
 - **Base** (required): the branch to merge into.
 - **Head** (optional): the branch to merge. Defaults to the current branch.
+- **Approved commit** (optional), `approved=<sha>`: the one commit of the head the user approved, as a full 40-character SHA. Stop on anything else, a shortened SHA included.
 
-`merge release main` reads as head `release`, base `main`; `merge this into main` reads as head `<current branch>`, base `main`.
+`merge release main` reads as head `release`, base `main`; `merge this into main` reads as head `<current branch>`, base `main`; `merge my-branch into main approved=<sha>` reads as head `my-branch`, base `main`, approved commit `<sha>`.
 
 ## Long-lived branch
 
@@ -35,7 +36,16 @@ Every other branch is short-lived. A long-lived branch never takes new commits b
 
 ## Tracked head
 
-The run tracks one head SHA. It records it once the PR is open in step 2, from `git ls-remote origin refs/heads/<head>`; re-records it after each push the run makes (`git rev-parse HEAD`); and re-reads it with `git ls-remote` when the user says in the conversation that they pushed. Every write to the remote head lands only while it still equals the tracked SHA: a push only after `git ls-remote` shows it there, and as a fast-forward of it; the merge matched to it (`--match-head-commit`); and the deletion leased on it (`--force-with-lease=<head>:<tracked SHA>`). A refused write or any other difference means the head moved: stop and report the SHAs.
+The run lands what the user approved, plus its own commits on top, and nothing else. The user approves the head as they have it, local commits included, by naming the branch, or one commit by giving `approved=`. The run tracks one head SHA:
+
+- **Set** in step 2, from the approval:
+  - **A branch**: once the PR is open, the remote head (`git ls-remote origin refs/heads/<head>`).
+  - **A commit**: the given SHA, before the run looks for a PR. The remote head, or the local head when the branch is unpublished, must be that SHA, and a local head must hold no commit beyond it (`git log <sha>..refs/heads/<head>` is empty).
+- **Moved** by each push the run makes, to `git rev-parse HEAD`, and by a renewed approval, when the user says in the conversation that they pushed:
+  - **A branch**: re-read the remote head.
+  - **A commit**: take the new full SHA from the user, asking when they gave none. The remote head must be that SHA.
+
+Once the PR is open, every write to the remote head lands only while it still equals the tracked SHA: a push only after `git ls-remote` shows it there, and as a fast-forward of it; the merge matched to it (`--match-head-commit`); and the deletion leased on it (`--force-with-lease=<head>:<tracked SHA>`). A refused write, or a head that is not where this section says it must be, means the head moved: stop and report the SHAs.
 
 ## Check out
 
@@ -46,7 +56,7 @@ Every branch switch the run makes needs a clean working tree (no tracked change,
 The run writes only to a short-lived head. Every write starts from a **Check out** of the head and ends in its **Push**:
 
 - **Commit**: the local head must equal the tracked SHA; `git merge --ff-only <tracked SHA>` brings a behind head level, and a head that is ahead or cannot fast-forward means the head moved. Then write the commit, in the repo's commit convention.
-- **Push**: run the project's automated checks on the checked-out head, found from its agent instructions, then its scripts; a `RESOLVED` report from `resolving-merge-conflicts` is that run for the commits it made. A failing check, or a `BLOCKED` report, stops the run unpushed: `STOPPED at <step>: <check> fails` or the resolver's `BLOCKED` reason, with the output. Then `git push origin <head>` and re-record the tracked SHA.
+- **Push**: run the project's automated checks on the checked-out head, found from its agent instructions, then its scripts; a `RESOLVED` report from `resolving-merge-conflicts` is that run for the commits it made. A failing check, or a `BLOCKED` report, stops the run unpushed: `STOPPED at <step>: <check> fails` or the resolver's `BLOCKED` reason, with the output. Then `git push origin <head>` and move the tracked head.
 
 ## Mergeability
 
@@ -94,11 +104,13 @@ Run `git fetch origin`, record where the run starts (its branch, or the commit o
 
 ### 2. Find or open the PR
 
+With `approved=`, set the tracked head per **Tracked head**.
+
 Look for an open PR: `gh pr list --head <head> --base <base> --state open --json number,isDraft`.
 
-**No PR.** **Check out** the head. For a long-lived head, bring it level with `git pull --ff-only`, and stop if that fails; for a short-lived head, run the checks as for a push. Then call the Skill tool with "open-pr", passing `auto base=<base>`. When it opens no PR (nothing ahead of the base, a long-lived head with new commits, or a failed push), stop and pass on its reason; when it opens one, record the tracked head.
+**No PR.** **Check out** the head. For a long-lived head, bring it level with `git pull --ff-only`, and stop if that fails; for a short-lived head, run the checks as for a push. Then call the Skill tool with "open-pr", passing `auto base=<base>`. When it opens no PR (nothing ahead of the base, a long-lived head with new commits, or a failed push), stop and pass on its reason; when it opens one, set the tracked head if `approved=` was not given.
 
-**PR exists.** Leave its title and body alone, and record the tracked head. Compare the local head (when one exists) with `origin/<head>`:
+**PR exists.** Leave its title and body alone, and set the tracked head if `approved=` was not given. Compare the local head (when one exists) with `origin/<head>`:
 
 | Local vs remote | Action |
 | --- | --- |
@@ -140,7 +152,7 @@ Sync the **Conflict report**, writing it when the sync changed it. When it holds
 The answer settles every item open when it was given, and is recorded in the conflict report:
 
 - **Go ahead**: every open item is approved.
-- **Override**: the items named are overridden and the rest approved. An override is a resolution: its commit carries a **record** in `resolving-merge-conflicts`' format, the user's decision governing each overridden item. Write the change and its record in one commit per **Writes to the head**; when the user says they pushed the change instead, re-record the tracked head and write the record in an empty commit on top (`git commit --allow-empty`).
+- **Override**: the items named are overridden and the rest approved. An override is a resolution: its commit carries a **record** in `resolving-merge-conflicts`' format, the user's decision governing each overridden item. Write the change and its record in one commit per **Writes to the head**; when the user says they pushed the change instead, move the tracked head per their renewed approval (**Tracked head**) and write the record in an empty commit on top (`git commit --allow-empty`).
 - **A question**: answer it, then ask again.
 - **Hold**: stop and report the open decisions.
 
@@ -207,6 +219,7 @@ Print the report below.
 Status: MERGED | STOPPED at <step>: <reason>
 Next: <what the user does next, when the run stopped>
 PR: #<n> <title> (<head> → <base>)
+Approved: <sha>, merged <tracked SHA> | <sha>, not merged: remote at <sha>, local at <sha>
 Merge commit: <sha>
 
 <the conflict report as step 4 last synced it; when the run stopped before pushing, synced per **Sync** with the checked-out head in place of the tracked SHA>
@@ -230,4 +243,4 @@ Merge commit: <sha>
 - <warning>
 ```
 
-Omit any section with nothing in it.
+Omit any section with nothing in it. **Approved** appears only in an `approved=` run, with the SHA as last renewed.

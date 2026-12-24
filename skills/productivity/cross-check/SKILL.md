@@ -37,12 +37,12 @@ Defaults:
 - The Reviewer's harness is the other harness from yours: a Claude Code Requester gets `codex`, a Codex Requester gets `claude`. Use the same harness only when the user asks for it.
 - The Reviewer's model and effort are the script's defaults for that harness, which `<skill-dir>/scripts/review.sh --help` lists.
 - Revisions are allowed for artifacts whose Author is `requester`.
-- The review budget is 5 rounds.
+- The review budget is 10 rounds.
 - Stop early when both blocking issue counters are zero.
 - "Review only" means no revisions and a budget of one round.
-- An explicit review budget may be 1 through 5; never exceed 5.
+- An explicit review budget may be 1 through 10; never exceed 10.
 
-Revision permission and review budget are independent. With a one-round budget, you may revise accepted findings when permitted, but must report the result as revised and not re-reviewed.
+Revision permission and review budget are independent. With a one-round budget, you may revise accepted findings when permitted, but the result is then never `approved`, because nothing re-reviewed the revision.
 
 ## Workflow
 
@@ -175,21 +175,49 @@ When the budget is exhausted with unresolved findings, each disagreement becomes
 
 A reviewer sandbox that cannot start, or a review that changed the repository, is not an operational retry: report it as the blocker. The script has already undone any such change and lists it.
 
-If the Reviewer fails twice because of authentication, command failure, timeout, or malformed output, preserve the failure record and report the blocker. You may still present the artifact, clearly marked as not cross-checked.
+If the Reviewer fails twice because of authentication, command failure, timeout, or malformed output, preserve the failure record and report the blocker. You may still present the artifact, with the verdict beside it.
 
-Call the Skill tool with "writing-findings", then report in this shape, giving each participant from `.review-state` as the review format describes:
+Call the Skill tool with "writing-findings", then report in this shape, taking `Rounds:`, `Requester:` and `Reviewer:` from `.review-state` as the review format describes:
 
 ```text
-Cross-check: approved after 2 reviews.
-
-Requester: claude / claude-opus-5-5 / effort unknown
-Reviewer: codex / gpt-6.3-astra / effort high
-Verification: pnpm verify:fast passed
+Cross-check: <verdict>
+Artifact: <kind> <where>
+Rounds: <n>
+Requester: <harness> / <model> / effort <effort>
+Reviewer: <harness> / <model> / effort <effort>
+Verification: <commands and outcomes, or not applicable>
 Audit record: .cross-checks/<review-slug>/
 
 <findings groups>
 ```
 
-The verdict line says whether the review approved, and when the last revision was not re-reviewed. Below the header, the findings groups, each item titled with the Reviewer's own title. A finding is still open while a decision on it is pending, while the Reviewer holds it as blocking after seeing your last response on it, or while you have accepted it but not revised; every request or constraint risk (`cross-check R<k>`) is open too. The Reviewer's classifications stay in the audit record; the group follows the call that settled the finding. Non-blocking notes, and findings the Reviewer withdrew with no rejection from you, stay in the audit record too. For pre-response reviews, disclose the review outcome and number of rounds in the final answer.
+`Cross-check:` and `Artifact:` are always there. Leave out any other line that has no value: when the first round fails there may be no `.review-state`, so no `Rounds:`, `Requester:` or `Reviewer:`.
+
+**The verdict** is one of these, with nothing after it on the line, not even a full stop, because tools match it. The reason is for people, in a few words.
+
+| Verdict | When |
+| --- | --- |
+| `approved` | the last round left no blocking finding, and nothing was revised after it |
+| `not approved (<reason>)` | at least one round completed, but the review is not approved: `1 decision pending`, `budget spent`, `last revision not re-reviewed` |
+| `unavailable (<reason>)` | no round completed: `codex is not logged in` |
+
+A request or constraint risk does not block approval, so an `approved` report can still hold **Needs your decision** items. When a failure ended the review, put the blocker and its fix right under the header.
+
+**The artifact** is its kind, then where it is. The most specific kind wins: a plan saved as a file is `plan`, not `document`.
+
+| Kind | Covers | Example |
+| --- | --- | --- |
+| `plan` | an implementation plan | `plan .plans/csv-export.md, .plans/csv-import.md` |
+| `spec` | a spec | `spec #41 and tickets #42-#47` |
+| `tickets` | one or more tickets | `tickets #42, #45, #47` |
+| `PR` | a pull request | `PR #12` |
+| `code` | any change not reviewed as a PR: uncommitted, commits or a branch | `code 3f2a91c..uncommitted` |
+| `document` | everything else: a design, a diagnosis, an ADR, docs | `document docs/adr/` |
+
+- Where is a path, a tracker reference, a commit range, or `in conversation`.
+- A comma separates items of one kind, and `and` separates kinds. Name a folder reviewed whole once, and tickets in an unbroken run as a range.
+- `code` takes `<start>..<end>` in short commit ids, never branch names, because branches move. `<start>` is the commit the change under review starts from: HEAD when only uncommitted changes are reviewed. `<end>` is `uncommitted` when local changes are included.
+
+Below the header go the findings groups, each item titled with the Reviewer's own title. A finding is still open while a decision on it is pending, while the Reviewer holds it as blocking after seeing your last response on it, or while you have accepted it but not revised; every request or constraint risk (`cross-check R<k>`) is open too. The Reviewer's classifications stay in the audit record; the group follows the call that settled the finding. Non-blocking notes, and findings the Reviewer withdrew with no rejection from you, stay in the audit record too. When the review ran before your answer to the user, that answer carries the `Cross-check:` and `Rounds:` lines.
 
 **Complete when:** the report is delivered in this shape.

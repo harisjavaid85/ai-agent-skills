@@ -1,10 +1,9 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Refusal } from "./failures.mts";
@@ -21,19 +20,11 @@ import {
   specOf,
   takeLock,
 } from "./run.mts";
+import { tmp } from "./tmp-fixture.mts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const trash: string[] = [];
 const children: ChildProcess[] = [];
-after(() => {
-  children.forEach((c) => c.kill("SIGKILL"));
-  trash.forEach((d) => rmSync(d, { recursive: true, force: true }));
-});
-const tmp = (prefix: string): string => {
-  const d = mkdtempSync(path.join(tmpdir(), prefix));
-  trash.push(d);
-  return d;
-};
+after(() => children.forEach((c) => c.kill("SIGKILL")));
 const G = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const refusal = (fn: () => unknown): string => {
@@ -153,6 +144,7 @@ test("rerunCommand carries keyword and environment values, not config ones, and 
   const conf = resolveSettings({}, {}, { TO_DONE_RUNTIME: "sandbox" });
   assert.equal(rerunCommand(loop, "demo", "review", conf), "node /s/loop.mts demo review");
   assert.equal(rerunCommand(loop, "demo", "plan", conf, "my base"), "node /s/loop.mts demo plan 'base=my base'");
+  assert.equal(rerunCommand(loop, "demo", "review", kw, "dev", "approved"), "node /s/loop.mts demo review since=approved base=dev runtime=sandbox");
 });
 
 test("settings follow keyword, environment, config, default", () => {
