@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { git, gitIn, message, quote, said, sh, shInput, word } from "./git.mts";
+import { explain, git, gitIn, message, quote, said, sh, shInput, word } from "./git.mts";
 import { IncompleteError } from "./failures.mts";
 
 // The names a spec owns, and the branch, ref, and worktree queries shared by
@@ -147,19 +147,282 @@ export function moveBranch(branch: string, to: string | undefined, from: string 
   }
 }
 
+/** One record of `git worktree list --porcelain`. */
+export type Worktree = { path: string; branch?: string; detached: boolean; bare: boolean; prunable: boolean };
+
+const WORKTREE_KEYS = new Set(["worktree", "HEAD", "branch", "detached", "bare", "locked", "prunable"]);
+
 /**
- * Commits onto a branch at `tip` by plumbing, not a checkout, so no working
- * tree or index moves. `stage` runs git commands against a private index that
- * starts as the tip's tree. False when the branch has left `tip` (moveBranch).
+ * The records of a `git worktree list --porcelain` listing, by their keys. A
+ * record that does not parse (a path holding a newline, which only `-z` can
+ * carry) is unreadable, never no checkout.
  */
-export function commitOnto(branch: string, tip: string, commitMessage: string, stage: (staged: (args: string) => string) => void): boolean {
+export function parseWorktrees(listing: string): { records: Worktree[]; unreadable: string[] } {
+  const records: Worktree[] = [];
+  const unreadable: string[] = [];
+  for (const text of listing.split(/\n\n+/).filter((t) => t.trim())) {
+    const record: Worktree = { path: "", detached: false, bare: false, prunable: false };
+    const fields = text.split("\n");
+    const ok = fields.every((field, i) => {
+      const [key, value] = [field.split(" ", 1)[0]!, field.slice(field.indexOf(" ") + 1)];
+      if (!WORKTREE_KEYS.has(key) || (key === "worktree") !== (i === 0)) return false;
+      if (key === "worktree") record.path = value;
+      if (key === "branch") record.branch = value;
+      if (key === "detached") record.detached = true;
+      if (key === "bare") record.bare = true;
+      if (key === "prunable") record.prunable = true;
+      return true;
+    });
+    if (ok && record.path.startsWith("/")) records.push(record);
+    else unreadable.push(`the worktree record that starts ${JSON.stringify(fields[0])}`);
+  }
+  return { records, unreadable };
+}
+
+/**
+ * The checkouts of a branch: `holders`, on it, and `rebasing`, detached by a
+ * rebase of it, which git still counts as holding it. Without `-z`, which git
+ * 2.32, the oldest the skill supports, lacks. A folder that is gone (prunable)
+ * holds nothing; a record or rebase state that cannot be read is in `unreadable`.
+ */
+export function checkoutsOf(branch: string): { holders: string[]; rebasing: string[]; unreadable: string[] } {
+  const ref = `refs/heads/${branch}`;
+  const { records, unreadable } = parseWorktrees(git("worktree list --porcelain"));
+  const holders: string[] = [];
+  const rebasing: string[] = [];
+  for (const wt of records) {
+    if (wt.prunable || wt.bare) continue;
+    if (wt.branch === ref) holders.push(wt.path);
+    if (!wt.detached) continue;
+    try {
+      const rebased = ["rebase-merge/head-name", "rebase-apply/head-name"].some((name) => {
+        const file = gitIn(wt.path, ["rev-parse", "--path-format=absolute", "--git-path", name]);
+        return existsSync(file) && readFileSync(file, "utf8").trim() === ref;
+      });
+      if (rebased) rebasing.push(wt.path);
+    } catch (e) {
+      unreadable.push(`the rebase state of ${wt.path}: ${explain(e)}`);
+    }
+  }
+  return { holders, rebasing, unreadable };
+}
+
+/** Where a move's lines about checkouts go: RunStatus.attend, through a closure. */
+export type Report = (line: string, key?: string) => void;
+/** A checkout taken off the branch in step 1, at the commit it showed, and what step 3 staged there. */
+type Holder = { wt: string; c: string; staged: { mode: string; blob: string; path: string }[] };
+
+const short = (id: string): string => id.slice(0, 12);
+const oneLine = (s: string): string => s.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
+const failed = (e: unknown): number | undefined => (e as { status?: number }).status;
+
+/** The ref a checkout's HEAD names, undefined when it is detached. */
+function symbolicHead(wt: string): string | undefined {
+  try {
+    return gitIn(wt, ["symbolic-ref", "-q", "HEAD"]);
+  } catch (e) {
+    if (failed(e) === 1) return undefined;
+    throw e;
+  }
+}
+
+/**
+ * loop.mts rule 8: moves the shared branch as moveBranch does, and every
+ * checkout of it with it, in five steps: 1 detach each checkout at the commit
+ * it shows; 2 move the branch; 3 stage the untracked files the move adds that
+ * the switch would only confirm; 4 switch each checkout back onto the branch;
+ * 5 report each one left off it, and each rebasing one. A checkout git cannot switch without losing an edit, a staged change
+ * or a file, or that changes meanwhile, keeps its files and index, is left
+ * detached at the commit it shows, and is reported with the way back. After the
+ * move, no checkout's error is the move's: each is caught and reported.
+ * `at` runs before each step, with the checkout it acts on ("" for the move), for tests.
+ */
+export function moveShared(branch: string, to: string, from: string | undefined, report: Report, at: (step: 1 | 2 | 3 | 4, worktree: string) => void = () => {}): boolean {
+  const ref = `refs/heads/${branch}`;
+  const key = (wt: string): string => `checkout ${wt}`;
+  const back = (wt: string): string => `git -C ${quote(wt)} switch --no-overwrite-ignore --ignore-other-worktrees ${word(branch)}`;
+  const lagging = "it lags the branch from now on: do not commit there, make a new checkout";
+  const lags = `if it holds ${branch}, ${lagging}`;
+
+  let found: ReturnType<typeof checkoutsOf> = { holders: [], rebasing: [], unreadable: [] };
+  try {
+    found = checkoutsOf(branch);
+  } catch (e) {
+    report(`   could not list this repository's checkouts: ${explain(e)}; ${lags}`, "checkouts");
+  }
+  for (const record of found.unreadable) report(`   could not read ${record}; ${lags}`, key(record));
+
+  /** Still detached at the commit step 1 left it at: a branch switched to at that commit is the user's. */
+  const ours = (h: Holder): boolean => symbolicHead(h.wt) === undefined && gitIn(h.wt, ["rev-parse", "HEAD"]) === h.c;
+  /** Step 3's entries, while the index still holds each as staged. */
+  const stagedStill = (h: Holder): boolean => {
+    if (h.staged.length === 0) return true;
+    const listed = gitIn(h.wt, ["--literal-pathspecs", "ls-files", "-s", "-z", "--", ...h.staged.map((s) => s.path)], { trim: false }).split("\0").filter(Boolean);
+    return h.staged.every((s) => listed.includes(`${s.mode} ${s.blob} 0\t${s.path}`));
+  };
+  const loopStaged = (h: Holder): string => `the files the loop staged there to follow (${h.staged.map((s) => JSON.stringify(s.path)).join(", ")})`;
+
+  /** Step 5 for a checkout that changed while the loop moved the branch: left as it is. */
+  const changed = (h: Holder): void => {
+    let now: string;
+    const name = symbolicHead(h.wt);
+    if (name !== undefined) now = `it is on ${name.replace(/^refs\/heads\//, "")} now`;
+    else {
+      const shows = gitIn(h.wt, ["rev-parse", "HEAD"]);
+      now = isAncestor(h.c, shows)
+        ? `it has ${short(shows)}, committed there off ${branch}: bring that onto the branch, for example with git cherry-pick ${shows} after ${back(h.wt)}`
+        : `it is at ${short(shows)} now`;
+    }
+    const staged = h.staged.length === 0 ? "" : `; ${loopStaged(h)} ${stagedStill(h) ? "are still in its index" : "have changed in its index since"}`;
+    report(`   left the checkout at ${h.wt} as it is: it changed while the loop moved ${branch}, and ${now}${staged}`, key(h.wt));
+  };
+
+  /** Step 3: stages the untracked files the move adds that the switch would only confirm, so they do not block it. */
+  const stage = (h: Holder, target: string): void => {
+    const raw = gitIn(h.wt, ["diff-tree", "-r", "-z", "--no-renames", "--diff-filter=A", h.c, target], { trim: false }).split("\0");
+    const candidates: Holder["staged"] = [];
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const [, mode, , blob] = raw[i]!.slice(1).split(" ");
+      const p = raw[i + 1]!;
+      let st: ReturnType<typeof lstatSync> | undefined;
+      try {
+        st = lstatSync(path.join(h.wt, p));
+      } catch (e) {
+        const code = (e as { code?: string }).code;
+        if (code === "ENOENT" || code === "ENOTDIR") continue;
+        throw e;
+      }
+      const here = st.isSymbolicLink()
+        ? { mode: "120000", blob: gitIn(h.wt, ["hash-object", "--stdin"], { input: readlinkSync(path.join(h.wt, p)) }) }
+        : st.isFile()
+          ? { mode: st.mode & 0o100 ? "100755" : "100644", blob: gitIn(h.wt, ["hash-object", "--", p]) }
+          : undefined;
+      if (here?.mode !== mode || here.blob !== blob) continue;
+      try {
+        gitIn(h.wt, ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", p]);
+        continue; // in the index already: the switch decides
+      } catch (e) {
+        if (failed(e) !== 1) throw e;
+      }
+      candidates.push({ mode: mode!, blob: blob!, path: p });
+    }
+    if (candidates.length === 0) return;
+    gitIn(h.wt, ["--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: candidates.map((s) => s.path).join("\0") });
+    h.staged = candidates;
+  };
+
+  /** Step 4: the switch, retried while another git holds the index. Undefined once on the branch. */
+  const switchOnto = (h: Holder): { changed: true } | { refused: string } | undefined => {
+    const until = Date.now() + 3000;
+    for (;;) {
+      if (!ours(h)) return { changed: true };
+      try {
+        gitIn(h.wt, ["-c", "core.hooksPath=/dev/null", "switch", "--quiet", "--no-guess", "--no-overwrite-ignore", "--ignore-other-worktrees", branch]);
+        return undefined;
+      } catch (e) {
+        if (!/index\.lock/.test(said(e)) || Date.now() >= until) return { refused: oneLine(explain(e)) };
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      }
+    }
+  };
+
+  /** Steps 3 to 5 for one checkout, from its commit to `target`. Every error is this checkout's. */
+  const follow = (h: Holder, target: string): void => {
+    let why: string;
+    try {
+      if (!ours(h)) return changed(h);
+      at(3, h.wt);
+      stage(h, target);
+      at(4, h.wt);
+      const result = switchOnto(h);
+      if (result === undefined) return;
+      if ("changed" in result) return changed(h);
+      why = result.refused;
+    } catch (e) {
+      why = oneLine(explain(e));
+    }
+    let undo = "";
+    if (h.staged.length > 0) {
+      try {
+        if (!ours(h) || !stagedStill(h)) undo = `; ${loopStaged(h)} changed since and stay in its index as they are`;
+        else gitIn(h.wt, ["--literal-pathspecs", "rm", "--cached", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: h.staged.map((s) => s.path).join("\0") });
+      } catch (e) {
+        undo = `; ${loopStaged(h)} could not be unstaged: ${oneLine(explain(e))}`;
+      }
+    }
+    const kept = undo ? "" : ", its files and index as they were,";
+    report(`   left the checkout at ${h.wt} detached at ${short(h.c)}${kept} when ${branch} moved to ${short(target)}: ${why.replace(/\.+$/, "")}${undo}. Once that is settled, go back with: ${back(h.wt)}`, key(h.wt));
+  };
+
+  // Step 1: each holder off the branch at the commit it shows, while it still shows the branch.
+  const detached: Holder[] = [];
+  for (const wt of found.holders) {
+    let c: string | undefined;
+    try {
+      at(1, wt);
+      if (symbolicHead(wt) !== ref) continue;
+      c = gitIn(wt, ["rev-parse", "--verify", "HEAD"]);
+      gitIn(wt, ["update-ref", "--no-deref", "HEAD", c, c]);
+      detached.push({ wt, c, staged: [] });
+    } catch (e) {
+      // A commit made meanwhile is the user's, and the move refuses for it; any other failure leaves this one behind.
+      try {
+        if (symbolicHead(wt) === ref && (c === undefined || gitIn(wt, ["rev-parse", "HEAD"]) === c)) report(`   could not take the checkout at ${wt} off ${branch} to move it with the branch: ${oneLine(explain(e))}; ${lagging}`, key(wt));
+      } catch {
+        report(`   could not read the checkout at ${wt}: ${oneLine(explain(e))}; ${lags}`, key(wt));
+      }
+    }
+  }
+
+  // Step 2, and when it does not move the branch, each holder back as the branch now is.
+  const putBack = (): void => {
+    for (const h of detached) {
+      try {
+        if (!ours(h)) changed(h);
+        else {
+          const now = tipOf(branch);
+          if (now === h.c) gitIn(h.wt, ["symbolic-ref", "HEAD", ref]);
+          else if (now === undefined) report(`   left the checkout at ${h.wt} detached at ${short(h.c)}: ${branch} was deleted while the loop moved it`, key(h.wt));
+          else follow(h, now);
+        }
+      } catch (e) {
+        report(`   left the checkout at ${h.wt} detached at ${short(h.c)}: ${oneLine(explain(e))}. Go back with: ${back(h.wt)}`, key(h.wt));
+      }
+    }
+  };
+  let moved: boolean;
+  try {
+    at(2, "");
+    moved = moveBranch(branch, to, from);
+  } catch (e) {
+    putBack();
+    throw e;
+  }
+  if (!moved) {
+    putBack();
+    return false;
+  }
+  for (const h of detached) follow(h, to);
+  // Step 5 for a rebase of the branch: it cannot follow.
+  for (const wt of found.rebasing) {
+    report(`   a rebase of ${branch} is in progress at ${wt}, and the loop moved the branch to ${short(to)} meanwhile: git rebase --abort would move ${branch} back past the loop's work, and git rebase --continue cannot update it, leaving the rebased commits detached there; bring them onto ${branch} by hand`, key(wt));
+  }
+  return true;
+}
+
+/**
+ * Commits onto the shared branch at `tip` by plumbing, with a private index
+ * that starts as the tip's tree, then moves it and its checkouts (moveShared).
+ * `stage` runs git commands against that index. False when the branch has left `tip`.
+ */
+export function commitOnto(branch: string, tip: string, commitMessage: string, stage: (staged: (args: string) => string) => void, report: Report): boolean {
   const dir = mkdtempSync(path.join(tmpdir(), "to-done-index-"));
   const staged = (args: string): string => sh(`GIT_INDEX_FILE=${quote(path.join(dir, "index"))} git ${args}`);
   try {
     staged(`read-tree ${tip}`);
     stage(staged);
     const commit = shInput(`git commit-tree ${staged("write-tree")} -p ${tip} -F -`, commitMessage);
-    return moveBranch(branch, commit, tip);
+    return moveShared(branch, commit, tip, report);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

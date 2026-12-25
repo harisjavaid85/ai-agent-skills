@@ -38,7 +38,7 @@ For more work than a comment holds, publish another ticket with the slug's label
 
 ## Tickets left open
 
-**A handed-back ticket** carries the `needs-info` label and a note with the question, and is not dispatched again until someone answers and sets it back to `ready-for-agent`. Answering is the user's. On `github`, they answer in a comment and swap the labels. On `local`, they do both in the ticket's file on `agent/<slug>`, in a temporary worktree as **The shared branch** in `SKILL.md` says: answer under `## Comments`, set the `Status:` line to the repo's `ready-for-agent` label, commit, and push. Then relaunch.
+**A handed-back ticket** carries the `needs-info` label and a note with the question, and is not dispatched again until someone answers and sets it back to `ready-for-agent`. Answering is the user's. On `github`, they answer in a comment and swap the labels. On `local`, they do both in the ticket's file on `agent/<slug>`, in their checkout of it or a temporary worktree, as **The shared branch** in `SKILL.md` says: answer under `## Comments`, set the `Status:` line to the repo's `ready-for-agent` label, commit, and push. Then relaunch.
 
 **A ticket skipped for its blockers**: `attention` says why they could not be established. The first line that opens with `Blocked by`, whatever Markdown is around it, declares them, on that line or as a list below it. There each blocker starts with its number, and commas, semicolons and `and` separate blockers, so a title that holds one goes in parentheses: `#12 (Login, logout and expiry), #14`. A part without a number makes the line unreadable. On `github`, an open blocker named there needs the dependency link too.
 
@@ -62,3 +62,8 @@ A copy someone has committed to or checked out is theirs: it is not deleted, and
 - A reviewer killed right after it approved may have left an edit outside its branch, on a detached HEAD. The next launch does not see that edit and hands the PR over without it. The approval still covers every commit on the PR.
 - A reviewer session stopped for its permission mode after it posted an approval ends that run without a hand-over, but the next launch accepts the approval. To have the PR reviewed again, run `review` instead of relaunching.
 - Deleting the local `agent/<slug>` also deletes the record of when the last review began. If that review ended without a verdict, an earlier approval of the same commit counts again. Run `review` after deleting the branch.
+- A run killed while it moves `agent/<slug>` can leave a checkout of it detached with no `attention` line, and, killed later in the move, with the files the move adds staged there. Nothing is lost: the checkout is at a commit the branch already holds. Go back with `git -C <dir> switch --no-overwrite-ignore --ignore-other-worktrees agent/<slug>`.
+- A merge in progress in a checkout of `agent/<slug>` when the loop moves the branch finishes on a detached HEAD: bring its commit onto the branch by hand.
+- A rebase of `agent/<slug>` in progress when the loop moves the branch cannot follow, and `git rebase --abort` would move the branch back past the loop's work. Its `attention` line says so; bring the rebased commits onto the branch by hand.
+- A checkout left stale by an earlier version of the skill stays stale (**The shared branch** in `SKILL.md`).
+- Unsaved edits in an editor are outside git, so the loop cannot keep them; how the editor reacts to a file changed on disk is up to the editor.

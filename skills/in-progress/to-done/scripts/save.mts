@@ -152,7 +152,7 @@ async function recordHandBack(ctx: SaveCtx, branch: string, ticket: number): Pro
     for (;;) {
       const tip = tipOf(ctx.shared)!;
       if (treeEntries(tip, before.path)[0]?.id !== before.id) return;
-      if (commitOnto(ctx.shared, tip, text, (staged) => staged(`update-index --cacheinfo ${quote(`${after.mode},${after.id},${after.path}`)}`))) break;
+      if (commitOnto(ctx.shared, tip, text, (staged) => staged(`update-index --cacheinfo ${quote(`${after.mode},${after.id},${after.path}`)}`), (line, key) => ctx.status.attend(line, key))) break;
     }
     await publish();
   } catch (e) {

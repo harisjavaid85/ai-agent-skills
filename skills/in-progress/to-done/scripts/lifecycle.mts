@@ -73,7 +73,7 @@
 //    is cut again; an empty one is dropped.
 
 import { compareToOrigin, prBaseFailure, targetsBase } from "./base.mts";
-import { isAncestor, moveBranch, PUSH_URL, remoteTip, tipOf, type RemoteBranch } from "./branches.mts";
+import { isAncestor, moveShared, PUSH_URL, remoteTip, tipOf, type RemoteBranch, type Report } from "./branches.mts";
 import { RemoteError } from "./failures.mts";
 import { git, quote, said, sh } from "./git.mts";
 import { unfinishedReviews } from "./save.mts";
@@ -579,8 +579,8 @@ function verdictLines(body: string): { outcome?: string; reviewed?: string } {
   return { outcome: second?.match(/^Cross-check:\s*(.+)$/)?.[1]?.trim(), reviewed };
 }
 
-/** The real Host: gh and git on this machine. `repo` is the loop's one repository (owner/name, lowercased), resolved once at startup. */
-export function shellHost(cfg: Config, remaining: () => number, repo: string): Host {
+/** The real Host: gh and git on this machine. `repo` is the loop's one repository (owner/name, lowercased), resolved once at startup; `report` takes the lines about checkouts a move leaves. */
+export function shellHost(cfg: Config, remaining: () => number, repo: string, report: Report): Host {
   const branchRef = quote("refs/heads/" + cfg.branch);
   const reviewKey = quote("branch." + cfg.branch + ".toDoneReview");
   type Listed = {
@@ -642,7 +642,7 @@ export function shellHost(cfg: Config, remaining: () => number, repo: string): H
     baseTip: () => git("rev-parse " + quote("refs/remotes/origin/" + cfg.base)),
     isAncestor,
     ahead: (to, from) => Number(git("rev-list --count " + quote(from) + ".." + quote(to))),
-    moveLocal: (to, from) => moveBranch(cfg.branch, to, from),
+    moveLocal: (to, from) => moveShared(cfg.branch, to, from, report),
     mergedPrs() {
       const listed = JSON.parse(
         sh(

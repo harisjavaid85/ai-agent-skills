@@ -58,24 +58,36 @@ test("the planner, the composer and the reviewer each work on agent/demo.review,
   assert.deepEqual([branches(f), worktrees(f).match(/^worktree /gm)?.length], [["agent/demo"], 1]);
 });
 
-test("a run with agent/demo checked out and edited elsewhere finishes, and leaves that checkout as it was", async () => {
+test("a run with agent/demo checked out and edited elsewhere finishes, and that checkout follows the branch with its edits kept", async () => {
   const f = github({ number: 1 }, { number: 2 });
   withWork(f);
   const seat = path.join(f.root, "seat");
   G(f.target, "worktree", "add", "-q", seat, "agent/demo");
   put(seat, "work.txt", "mine\n");
   put(seat, "new.txt", "mine\n");
-  const index = G(seat, "ls-files", "-s");
   const r = await driver(f, "auto");
-  assert.deepEqual([r.status, statusOf(r).handed, statusOf(r).tickets.closed], [0, true, [1, 2]], r.stderr);
+  assert.deepEqual([r.status, statusOf(r).handed, statusOf(r).tickets.closed, statusOf(r).attention], [0, true, [1, 2], []], r.stderr);
   assert.doesNotMatch(r.stderr, /planner fell back/);
-  assert.deepEqual([G(seat, "ls-files", "-s"), readFileSync(path.join(seat, "work.txt"), "utf8"), readFileSync(path.join(seat, "new.txt"), "utf8"), G(seat, "branch", "--show-current")], [index, "mine\n", "mine\n", "agent/demo"]);
+  assert.deepEqual(
+    [G(seat, "branch", "--show-current"), G(seat, "rev-parse", "HEAD"), G(seat, "diff", "--cached", "--name-only"), G(seat, "status", "--porcelain"), readFileSync(path.join(seat, "work.txt"), "utf8"), readFileSync(path.join(seat, "new.txt"), "utf8"), readFileSync(path.join(seat, "work-2.txt"), "utf8")],
+    ["agent/demo", G(f.target, "rev-parse", "agent/demo"), "", "M work.txt\n?? new.txt", "mine\n", "mine\n", "2\n"],
+  );
 });
 
-test("a stale checkout of agent/demo that an earlier version left is never opened, reused or removed", async () => {
+test("a stale checkout of agent/demo that an earlier version left follows the branch, keeps its staged differences, and is never opened, reused or removed", async () => {
   const f = github({ number: 1 }, { number: 2 }, { number: 3 });
   withWork(f);
   const stale = checkout(f, "agent/demo");
+  // Stale as an earlier version left it: the branch moved without it.
+  const ahead = path.join(f.root, "ahead");
+  G(f.target, "worktree", "add", "-q", "--detach", ahead, "agent/demo");
+  put(ahead, "stale.txt");
+  G(ahead, "add", "-A");
+  G(ahead, "commit", "-q", "-m", "moved without the checkout");
+  G(f.target, "update-ref", "refs/heads/agent/demo", G(ahead, "rev-parse", "HEAD"));
+  G(f.target, "worktree", "remove", "--force", ahead);
+  const differences = G(stale, "diff", "--cached");
+  assert.match(differences, /stale\.txt/);
   script(f, "planner", SEEN("planner") + PLANS.replace("1,2", "1,2,3"));
   script(f, "implementer", LANDS_RULE);
   script(f, "composer", SEEN("composer") + 'ls > "$STUB_DIR/ls"; ' + OPENS_PR);
@@ -84,6 +96,7 @@ test("a stale checkout of agent/demo that an earlier version left is never opene
   assert.deepEqual([noted(f, "seen.planner"), noted(f, "seen.composer")], ["agent/demo.review\nagent/demo.review", "agent/demo.review"], "no session sees landed work as deleted");
   assert.deepEqual(noted(f, "ls").match(/^work-\d\.txt$/gm), ["work-1.txt", "work-2.txt", "work-3.txt"]);
   assert.ok(worktrees(f).includes("worktree " + stale + "\n"));
+  assert.deepEqual([G(stale, "branch", "--show-current"), G(stale, "rev-parse", "HEAD"), G(stale, "diff", "--cached"), statusOf(r).attention], ["agent/demo", G(f.target, "rev-parse", "agent/demo"), differences, []]);
 });
 
 test("a run killed while its planner worked leaves the next runs nothing stale", async () => {

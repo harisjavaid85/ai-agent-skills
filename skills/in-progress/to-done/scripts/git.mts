@@ -13,9 +13,9 @@ export const shInput = (command: string, input: string): string =>
 
 export const git = (args: string): string => sh(`git ${args}`);
 
-/** git in `dir` with an argument list, no shell. Trimmed, unless `trim: false` keeps porcelain whose first column may be a space. */
-export const gitIn = (dir: string, args: string[], opts: { env?: NodeJS.ProcessEnv; trim?: boolean } = {}): string => {
-  const out = execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: opts.env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 30 });
+/** git in `dir` with an argument list, no shell, `input` on its stdin. Trimmed, unless `trim: false` keeps porcelain whose first column may be a space. */
+export const gitIn = (dir: string, args: string[], opts: { env?: NodeJS.ProcessEnv; trim?: boolean; input?: string } = {}): string => {
+  const out = execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: opts.env, input: opts.input, stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 1 << 30 });
   return opts.trim === false ? out : out.trim();
 };
 

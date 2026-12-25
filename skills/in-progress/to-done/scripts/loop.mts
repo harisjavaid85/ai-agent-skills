@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { commitOf, explain, git, message, quote, sh, word } from "./git.mts";
 import { causes, classify, ContractError, IncompleteError, isServiceFault, Refusal, RemoteError, SessionError } from "./failures.mts";
-import { branchExists, commitOnto, isAncestor, isSlug, moveBranch, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf } from "./branches.mts";
+import { branchExists, commitOnto, isAncestor, isSlug, moveBranch, moveShared, namespaceTags, reviewBranch, ticketBranch, ticketBranches, tipOf } from "./branches.mts";
 import { clearReview, clearTicket, dropReviewCopies, holder, holdsWork, INTERRUPTED, publishStuckBranches, saveBailOut, stuckTickets, type BranchSession, type SaveCtx, type StuckBranch } from "./save.mts";
 import { baseRefusal, compareToOrigin, resolveBase } from "./base.mts";
 import { blockFor, Diverged, Lifecycle, PrMismatch, SETTLE_MS, SETTLE_STEP_MS, shellHost, type Config as LifecycleConfig, type Standing } from "./lifecycle.mts";
@@ -71,6 +71,8 @@ import { checkRemote, gitUser, REGISTRY, registryOf, withArgs, type Probe, type 
 
 // Up here, like fail: every milestone and the exit go through it (status.mts).
 const STATUS = new RunStatus(process.pid);
+// A closure: attend reads a private field, so the bare method throws when passed.
+const attend = (line: string, key?: string): void => STATUS.attend(line, key);
 process.on("exit", (code) => STATUS.end(code));
 installHandlers({
   signal: (name) => STATUS.say(`stopped by ${name}`, undefined, { reason: true }),
@@ -429,7 +431,7 @@ const LAUNCH = resolveLaunchBase();
 const ASSIGNEE = tokenOwner();
 const BASE = LAUNCH.base;
 // Every push, label and hand-over goes through here (lifecycle.mts).
-const lc = new Lifecycle(shellHost(lifecycleConfig(BASE), handOverRemaining, LAUNCH.repo), lifecycleConfig(BASE), LAUNCH.pr, (pr) =>
+const lc = new Lifecycle(shellHost(lifecycleConfig(BASE), handOverRemaining, LAUNCH.repo, attend), lifecycleConfig(BASE), LAUNCH.pr, (pr) =>
   STATUS.update((s) => {
     s.pr = pr;
   }),
@@ -892,7 +894,7 @@ function ticketFilesAt(at: string | null): string[] {
  */
 function seedQueue(): void {
   const seed = (): boolean =>
-    commitOnto(BRANCH, tipOf(BRANCH)!, `[Chore] Seed the ${slug} ticket queue\n\n${DISCLAIMER}`, (staged) => staged(`add --force -- ${SCRATCH_DIR}`));
+    commitOnto(BRANCH, tipOf(BRANCH)!, `[Chore] Seed the ${slug} ticket queue\n\n${DISCLAIMER}`, (staged) => staged(`add --force -- ${SCRATCH_DIR}`), attend);
   while (!seed()); // the branch moved meanwhile: onto its new tip
 }
 
@@ -1172,13 +1174,13 @@ function storeBase(): void {
 }
 
 /**
- * Advances the shared branch to a commit without a checkout, so the host's tree
- * is not ours to move. Only as a fast-forward from the commit it is at now:
- * false when the branch holds commits `to` was not built on.
+ * Advances the shared branch to a commit, and its checkouts with it (moveShared).
+ * Only as a fast-forward from the commit it is at now: false when the branch
+ * holds commits `to` was not built on.
  */
 function fastForwardShared(to: string): boolean {
   const at = tipOf(BRANCH)!;
-  return isAncestor(at, to) && moveBranch(BRANCH, git(`rev-parse ${quote(to)}`), at);
+  return isAncestor(at, to) && moveShared(BRANCH, git(`rev-parse ${quote(to)}`), at, attend);
 }
 
 /** Lifecycle invariant 13: before a cut, whatever an earlier try left is saved (save.mts). */
@@ -2104,7 +2106,7 @@ function resolveLaunchBase(): { base: string; pr?: number; repo: string; unpushe
   let pr: { number: number; baseRefName: string } | undefined;
   try {
     // Base-free: listing the branch's PRs does not depend on the base being resolved.
-    pr = new Lifecycle(shellHost(lifecycleConfig(""), () => 0, fetched), lifecycleConfig("")).find();
+    pr = new Lifecycle(shellHost(lifecycleConfig(""), () => 0, fetched, attend), lifecycleConfig("")).find();
   } catch (e) {
     fail(`Could not check for an open pull request: ${message(e)}`);
   }
