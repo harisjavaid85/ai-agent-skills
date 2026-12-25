@@ -56,6 +56,7 @@ H_SRC="Do not install from this source by any other means."
 H_NPX="Run it with npx, or add it to the project as a dependency."
 H_HOOKS="Run it with git hooks enabled; if a git hook fails, fix the problem it reports. Do not skip or disable git hooks by any other means."
 H_GHGET="If this is a read, add -X GET."
+H_COMMENT="To edit an issue or PR comment, make this the whole call, with no quotes or shell variables: gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<file>."
 H_LITERAL="The hook cannot resolve shell variables other than \$HOME, command substitutions, or this cd; name the target as a literal path under the working directory or under /tmp/<name>."
 H_XARGS="The hook cannot see targets that xargs reads from its input; name each target as a literal path under the working directory or under /tmp/<name>."
 H_FINDOP="Pass {} on its own as the rm operand, or name the target as a literal path under the working directory or under /tmp/<name>."
@@ -1055,6 +1056,8 @@ rule_gh() {
         *) method=${method:+other} ;;
       esac
       shopt -u nocasematch
+      [ "$method" = PATCH ] && [[ "${WT[${OW_OPS[1]:-$AW}]}" =~ (^|/)issues/comments/[^/]*$ ]] \
+        && block "gh api REST write (PATCH)" "$H_COMMENT"
       [ "$method" = other ] || [ -z "$method" ] || block "gh api REST write ($method)"
       [ -z "$method" ] && [ "$field" = 1 ] \
         && block "gh api with field arguments and no -X GET (an implicit POST)" "$H_GHGET"

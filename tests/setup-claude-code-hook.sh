@@ -374,6 +374,17 @@ assert_hint H_HOOKS 'git commit -n -m x' \
   'Run it with git hooks enabled; if a git hook fails, fix the problem it reports. Do not skip or disable git hooks by any other means.'
 assert_hint H_GHGET 'gh api repos/a/b/issues/1/comments -f body=hi' \
   'If this is a read, add -X GET.'
+COMMENT_HINT='To edit an issue or PR comment, make this the whole call, with no quotes or shell variables: gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<file>.'
+assert_hint H_COMMENT 'gh api -X PATCH "repos/{owner}/{repo}/issues/comments/$ID" -F body=@r.md' "$COMMENT_HINT"
+assert_hint H_COMMENT "gh api -X PATCH 'repos/a/b/issues/comments/1' -F body=@r.md" "$COMMENT_HINT"
+assert_hint H_COMMENT 'git fetch && gh api repos/a/b/issues/comments/1 --method patch -F body=@r.md' "$COMMENT_HINT"
+for c in 'gh api -X PATCH repos/a/b/pulls/1 -f state=closed' \
+  'gh api -X PATCH repos/a/b/issues/comments/1/reactions -f content=heart' \
+  'gh api -X DELETE repos/a/b/issues/comments/1' 'gh api -X PATCH'; do
+  msg=$(block_msg "$c")
+  [[ "$msg" == *"$DENIED" ]] || fail "a write with no safe route got a hint: $msg"
+  pass "no comment-edit hint for: $c"
+done
 assert_hint H_LITERAL 'rm -rf $P' \
   'The hook cannot resolve shell variables other than $HOME, command substitutions, or this cd; name the target as a literal path under the working directory or under /tmp/<name>.'
 assert_hint H_XARGS 'ls | xargs rm -rf' \
