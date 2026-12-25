@@ -68,6 +68,31 @@ import { checkRemote, gitUser, REGISTRY, registryOf, withArgs, type Probe, type 
 // one contract (runtime.mts, tools.mts). Agents own the tracker mutations that
 // carry content; this script owns the verdicts, limits, branch sequencing, and
 // closing a GitHub ticket, plus any tracker state no agent is there to set.
+//
+// Rules. In parentheses, what carries each: lifecycle.mts invariants, or a function.
+// 1. Only the loop moves the shared branch; every session works on a branch of
+//    its own (5, 13).
+// 2. Every try starts like the first: it reads the facts, saves what an earlier
+//    one left, cuts its branch new, and runs. Nothing is retried in place, and
+//    nothing finished is done again (13).
+// 3. A fault belongs to what caused it: a ticket pays only for its own
+//    failures, and the reason a run gives is the real one (6).
+// 4. Decide from facts that outlive the run: git, the tracker, the PR and its
+//    comments. So a run and a relaunch give the same answer (9, 11).
+// 5. Absent is an answer; unreadable is not: what cannot be read never counts
+//    as a yes, a no or a none (4, 11). Known gap: gitOrUndefined reads every git
+//    error as absent, the stored base and the local refs included.
+// 6. Each fact has one home (12).
+// 7. The loop does every mechanical step, one that needs no judgement and no
+//    consent; SKILL.md keeps the judgement calls, what needs the user's
+//    consent, and what depends on the harness. On purpose in SKILL.md: the
+//    sandbox image build and the credentials setup (relaunch(): the launch).
+// 8. A checkout of the shared branch shows the branch: when the loop moves it,
+//    every checkout follows. One that would lose an edit, a staged change or a
+//    file, that git cannot switch, or that changes meanwhile, keeps its files
+//    and index, is detached at the commit it shows, and is reported with the way
+//    back. A checkout rebasing the branch is already off it, and is reported
+//    (moveShared in branches.mts).
 
 // Up here, like fail: every milestone and the exit go through it (status.mts).
 const STATUS = new RunStatus(process.pid);
