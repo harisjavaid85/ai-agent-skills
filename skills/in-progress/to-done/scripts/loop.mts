@@ -10,7 +10,7 @@ import {
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants as osConstants } from "node:os";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -115,7 +115,7 @@ const refuseAll = (items: string[]): void => {
 };
 
 const USAGE =
-  "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review [since=approved]] [base=<branch>] [runtime=host|sandbox] [skills=<ref>|worktree] [--force] [run=<dir>]";
+  "Usage: loop.mts <slug> [auto | plan | implement <ticket> | pr | review [since=approved]] [base=<branch>] [runtime=host|sandbox] [skills=<ref>|worktree] [--force] [--background] [run=<dir>]";
 
 // The target is the repository in the working directory: variables that point
 // git at another repository or index are not honored, from the first git call on.
@@ -133,13 +133,15 @@ const registry = registryOf(REGISTRY);
 // Startup, step 1: resolve. Local only; nothing visible changes.
 // ---------------------------------------------------------------------------
 
-const { slug, phase, phaseArg, force, keywords, usage } = parseArgs(process.argv.slice(2));
+const { slug, phase, phaseArg, force, background, keywords, usage } = parseArgs(process.argv.slice(2));
 const explicitBase = keywords.base;
 
 /**
- * Without run=, makes the run directory and runs the loop again naming it, then
- * exits as that loop does. So every loop process carries run=<its directory>,
- * which is how a supervisor tells a live run from a reused pid.
+ * Without run=, makes the run directory and runs the loop again naming it. So
+ * every loop process carries run=<its directory>, which is how a supervisor
+ * tells a live run from a reused pid. With --background the loop gets a session
+ * of its own, so it outlives the caller's, and this process prints the
+ * directory once the loop has started; otherwise it exits as that loop does.
  */
 async function relaunch(): Promise<never> {
   const dir = runDirFor(TARGET, slug, process.pid, new Date());
@@ -148,7 +150,20 @@ async function relaunch(): Promise<never> {
   } catch (e) {
     refuse(e);
   }
-  const loop = spawn(process.execPath, [...process.execArgv, LOOP_PATH, ...process.argv.slice(2), `run=${dir}`], { stdio: "inherit" });
+  const args = [...process.execArgv, LOOP_PATH, ...process.argv.slice(2).filter((a) => a !== "--background"), `run=${dir}`];
+  if (background) {
+    const log = openSync(path.join(dir, "console.log"), "a", 0o600);
+    const loop = spawn(process.execPath, args, { detached: true, stdio: ["ignore", log, log] });
+    try {
+      await once(loop, "spawn");
+    } catch (e) {
+      fail(`Refusing to start: could not run ${process.execPath}: ${message(e)}`);
+    }
+    loop.unref();
+    console.log(dir);
+    return process.exit(0);
+  }
+  const loop = spawn(process.execPath, args, { stdio: "inherit" });
   // The loop records why it stopped; this process only passes the signal on.
   for (const signal of ENDING_SIGNALS) {
     process.removeAllListeners(signal);
@@ -2009,6 +2024,7 @@ function parseArgs(all: string[]): {
   phase: string;
   phaseArg?: string;
   force: boolean;
+  background: boolean;
   keywords: Partial<Record<Keyword, string>>;
   usage?: string;
 } {
@@ -2041,8 +2057,10 @@ function parseArgs(all: string[]): {
     problems.push(`runtime= must be one of ${RUNTIME_NAMES.join(", ")}\n${USAGE}`);
   }
   const force = all.includes("--force");
-  const unknown = all.filter((a) => a.startsWith("--") && a !== "--force");
+  const background = all.includes("--background");
+  const unknown = all.filter((a) => a.startsWith("--") && a !== "--force" && a !== "--background");
   if (unknown.length > 0) problems.push(`Unknown option: ${unknown[0]}\n${USAGE}`);
+  if (background && keywords.run !== undefined) problems.push(`--background goes without run=: run= means the caller launched the loop\n${USAGE}`);
   if (!["auto", "plan", "implement", "pr", "review"].includes(phase)) {
     problems.push(`Unknown phase: ${phase}\n${USAGE}`);
   }
@@ -2051,7 +2069,7 @@ function parseArgs(all: string[]): {
   if (phase === "implement" && !Number.isFinite(Number(phaseArg))) {
     problems.push("Usage: loop.mts <slug> implement <ticket>");
   }
-  return { slug, phase, phaseArg, force, keywords, usage: problems[0] };
+  return { slug, phase, phaseArg, force, background, keywords, usage: problems[0] };
 }
 
 // Declarations, not consts: resolveLaunchBase() runs at module scope, past a const's TDZ.

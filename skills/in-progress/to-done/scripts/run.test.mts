@@ -58,7 +58,14 @@ test("createRun makes a 0700 directory and refuses an existing path", () => {
   assert.equal(refusal(() => createRun(dir)), `${dir} already exists; every invocation gets its own run directory.`);
 });
 
-test("adoptRun accepts what the launch snippet makes and refuses anything else", () => {
+test("createRun refuses, naming the error, a directory it cannot make", () => {
+  const runs = path.join(tmp("to-done-runs-"), "runs");
+  writeFileSync(runs, "");
+  const dir = path.join(runs, "x");
+  assert.match(refusal(() => createRun(dir)), new RegExp(`^could not create ${dir}: EEXIST: .*'${runs}'`));
+});
+
+test("adoptRun accepts what the loop's launch makes and refuses anything else", () => {
   const runs = path.join(tmp("to-done-adopt-"), "runs");
   mkdirSync(runs);
   const make = (name: string, mode = 0o700): string => {
@@ -69,7 +76,7 @@ test("adoptRun accepts what the launch snippet makes and refuses anything else",
     return d;
   };
   adoptRun(runs, make("good"));
-  const msg = (d: string) => `run=${d} must be a fresh directory under ${runs}, mode 0700, holding only console.log; the skill's launch creates it.`;
+  const msg = (d: string) => `run=${d} must be a fresh directory under ${runs}, mode 0700, holding only console.log; the loop's launch creates it.`;
   const tools = make("tools");
   mkdirSync(path.join(tools, "tools"));
   assert.equal(refusal(() => adoptRun(runs, tools)), msg(tools));

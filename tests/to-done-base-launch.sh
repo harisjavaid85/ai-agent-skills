@@ -519,30 +519,49 @@ rm "$target/.to-done/config"
 rm "$TMP_ROOT/bin/docker"
 pass "the sandbox image refusal names the image from .to-done/config"
 
-# --- the launch snippet, the run directory, and the lock ------------------------
-snippet() {
-  (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" bash -c '
-    mkdir -p .to-done/runs
-    run=".to-done/runs/demo-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-    [ -n "${PRE_EXISTING:-}" ] && mkdir -p "$run"
-    if (umask 077 && mkdir "$run"); then
-      setsid node "$0" demo "$@" "run=$run" \
-        > "$run/console.log" 2>&1 < /dev/null &
-      echo "$run"
-    else
-      echo "could not create $run" >&2
-    fi' "$LOOP" "$@")
+# --- the background launch, the run directory, and the lock ------------------------
+# The skill's launch, from the target root: prints the run directory.
+background() {
+  (cd "$target" && PATH="$TMP_ROOT/bin:$PATH" node "$LOOP" demo --background "$@")
+}
+# Waits until the run in directory $1 has recorded its outcome.
+ended() {
+  for _ in $(seq 1 100); do grep -q '"outcome": {' "$1/status.json" 2>/dev/null && break; sleep 0.1; done
 }
 
-held="$(snippet plan skills=worktree)"
-for _ in $(seq 1 100); do grep -q '^Base:' "$target/$held/console.log" 2>/dev/null && break; sleep 0.1; done
-[ "$(stat -c %a "$target/$held")" = 700 ] || fail "the snippet's run directory is private"
-grep -qF "Run: $target/$held (pid $(cat "$target/$held/run.pid"))" "$target/$held/console.log" || fail "console.log names the run and run.pid holds its pid"
-pass "the launch snippet makes a private run directory the driver adopts"
+held="$(background plan skills=worktree)"
+[[ "$held" = /* ]] || fail "--background prints an absolute directory, got: $held"
+ended "$held"
+[ "$(stat -c %a "$held")" = 700 ] || fail "the run directory is private"
+[ "$(head -n 1 "$held/console.log")" = "Run: $held (pid $(cat "$held/run.pid"))" ] || fail "console.log starts with the Run: line, and run.pid holds its pid"
+pass "--background prints a private run directory the loop adopts"
 
-out="$(PRE_EXISTING=1 snippet plan skills=worktree 2>&1)"
-case "$out" in *"could not create"*) ;; *) fail "expected could not create, got: $out" ;; esac
-pass "the snippet starts nothing when its run directory exists"
+cp "$held/status.json" "$TMP_ROOT/held-status"
+loop demo plan skills=worktree "run=$held"
+expect 2 "$?" "Refusing to start: run=$held must be a fresh directory under $target/.to-done/runs, mode 0700, holding only console.log; the loop's launch creates it."
+cmp -s "$held/status.json" "$TMP_ROOT/held-status" || fail "the refused launch rewrote the earlier run's status.json"
+pass "run= naming an earlier run's directory is refused, and that run's record is kept"
+
+mkdir -m 700 "$target/.to-done/runs/demo-both"
+touch "$target/.to-done/runs/demo-both/console.log"
+loop demo plan skills=worktree --background run=.to-done/runs/demo-both
+expect 2 "$?" "--background goes without run=" "$usage"
+status_is refused "--background goes without run="
+pass "--background with run= is a usage error"
+
+chmod 500 "$target/.to-done/runs"
+out="$(background plan skills=worktree 2>"$TMP_ROOT/output")"
+code=$?
+chmod 700 "$target/.to-done/runs"
+expect 2 "$code" "Refusing to start: could not create $target/.to-done/runs/demo-"
+[ -z "$out" ] || fail "a launch that made no run printed: $out"
+pass "--background refuses, printing nothing, when the run directory cannot be created"
+
+printf 'process.execPath = "/nonexistent/node";\n' >"$TMP_ROOT/no-node.mjs"
+out="$(NODE_OPTIONS="--import=$TMP_ROOT/no-node.mjs" background plan skills=worktree 2>"$TMP_ROOT/output")"
+expect 2 "$?" "Refusing to start: could not run /nonexistent/node: spawn /nonexistent/node ENOENT"
+[ -z "$out" ] || fail "a launch whose loop never started printed: $out"
+pass "--background refuses, printing nothing, when the loop cannot be spawned"
 
 # With run=, the run directory is located without the slug: a malformed one is refused into status.json.
 mkdir -m 700 "$target/.to-done/runs/bad-slug"
@@ -558,7 +577,7 @@ pass "run= with a malformed slug leaves status.json refused"
 mkdir -m 700 "$target/.to-done/runs/demo-x"
 touch "$target/.to-done/runs/demo-x/other"
 loop demo plan skills=worktree run=.to-done/runs/demo-x
-expect 2 "$?" "Refusing to start: run=$target/.to-done/runs/demo-x must be a fresh directory under $target/.to-done/runs, mode 0700, holding only console.log; the skill's launch creates it."
+expect 2 "$?" "Refusing to start: run=$target/.to-done/runs/demo-x must be a fresh directory under $target/.to-done/runs, mode 0700, holding only console.log; the loop's launch creates it."
 pass "run= naming a directory that holds another file is refused"
 
 # A driver held in a phase session by a sleeping claude holds the spec's lock.
@@ -572,12 +591,34 @@ chmod +x "$TMP_ROOT/bin/claude"
 git -C "$target" update-ref -d refs/heads/agent/demo
 git -C "$target" push -q origin :refs/heads/agent/demo
 printf '# Two\n\nStatus: ready-for-agent\n' >"$target/.scratch/demo/issues/2.md"
-first="$(snippet implement 2 skills=worktree)"
+# Launched from a shell in a session of its own, which stays until it is killed.
+setsid bash -c 'echo $$ >"$4/shell"; cd "$1" && PATH="$2:$PATH" node "$3" demo --background implement 2 skills=worktree >"$4/first"; exec sleep 60' \
+  _ "$target" "$TMP_ROOT/bin" "$LOOP" "$TMP_ROOT" &
+launcher=$!
 for _ in $(seq 1 150); do pgrep -f "$TMP_ROOT/bin/claude --print" >/dev/null && break; sleep 0.1; done
-pgrep -f "$TMP_ROOT/bin/claude --print" >/dev/null || { cat "$target/$first/console.log"; fail "the first run never reached its session"; }
-pid="$(cat "$target/$first/run.pid")"
-launch 2 - "Refusing to start: another to-done run of demo is running in this repository: pid $pid, run $target/$first. Wait for it, or stop it: kill $pid"
+first="$(cat "$TMP_ROOT/first")"
+pgrep -f "$TMP_ROOT/bin/claude --print" >/dev/null || { cat "$first/console.log"; fail "the first run never reached its session"; }
+pid="$(cat "$first/run.pid")"
+[ "$(ps -o sid= -p "$pid" | tr -d ' ')" = "$pid" ] || fail "the loop leads a session of its own"
+tr '\0' '\n' <"/proc/$pid/cmdline" | grep -qxF "run=$first" || fail "the loop's argv names its run directory"
+tr '\0' '\n' <"/proc/$pid/cmdline" | grep -qxF -- --background && fail "the loop's argv still carries --background"
+shell="$(cat "$TMP_ROOT/shell")"
+kill -KILL -- "-$shell"
+wait "$launcher" 2>/dev/null
+for _ in $(seq 1 50); do kill -0 "$shell" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$shell" 2>/dev/null && fail "the launching shell did not stop"
+kill -0 "$pid" 2>/dev/null || fail "the run died with the shell that launched it"
+pgrep -f "$TMP_ROOT/bin/claude --print" >/dev/null || fail "the run's session died with the shell that launched it"
+pass "--background returns while the loop runs in a session of its own, named by run=, and the run outlives its shell"
+
+launch 2 - "Refusing to start: another to-done run of demo is running in this repository: pid $pid, run $first. Wait for it, or stop it: kill $pid"
 pass "a second launch of the spec is refused, naming the holder"
+
+second="$(background implement 2 skills=worktree)"
+ended "$second"
+cp "$second/console.log" "$TMP_ROOT/output"
+status_is refused "another to-done run of demo is running in this repository: pid $pid"
+pass "a refusal of a background launch lands in its status.json"
 
 kill "$pid"
 for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done

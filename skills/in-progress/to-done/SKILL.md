@@ -94,20 +94,12 @@ So a queue edited after the run starts is ignored, and the next launch warns of 
 Run from the target repo's root. Substitute this skill's base directory for `<skill-dir>`; Node 22.18 or newer runs the `.mts` file with no build step.
 
 ```sh
-mkdir -p .to-done/runs
-run=".to-done/runs/<slug>-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-if (umask 077 && mkdir "$run"); then
-  setsid node <skill-dir>/scripts/loop.mts <slug> <every other argument the user gave, as given> "run=$run" \
-    > "$run/console.log" 2>&1 < /dev/null &
-  echo "$run"
-else
-  echo "could not create $run" >&2
-fi
+node <skill-dir>/scripts/loop.mts <slug> <every other argument the user gave, as given> --background
 ```
 
-Pass exactly the arguments the user gave, unchanged and in order, and add none. The directory is created before anything starts, so a launch that prints `could not create` started nothing: report it and stop.
+Pass exactly the arguments the user gave, unchanged and in order, plus `--background`, the launch's own flag, and add nothing else. `--background` starts the loop in a session of its own, so the run, which lasts hours, outlives the agent session that launched it, and prints the run's directory, `<run>` below, once the loop has started. A launch that prints no directory started nothing: report what it said and stop.
 
-`setsid` is load-bearing. The run lasts hours, and a plain background job is killed with the shell that started it, so a run launched from an agent session would die mid-ticket the moment that session ends. Nothing is then watching stdout, hence the redirect. `$run` is the run's directory: `console.log` is its narrative, whose first line names the directory and the driver's pid; `status.json` is its state as data (§3); `run.pid` holds that pid; the phase-session logs land under `logs/`. Report the directory. Stop a run with `kill <pid>`.
+`<run>` holds the run: `console.log` is its narrative, whose first line names the directory and the driver's pid; `status.json` is its state as data (§3); `run.pid` holds that pid; the phase-session logs land under `logs/`. Report the directory. Stop a run with `kill <pid>`.
 
 A launch first finishes what an earlier run left: it brings the branch level, completes the PR's labels and assignee, closes GitHub tickets whose work had landed, and saves unfinished work. What `auto` does next depends on the queue:
 
@@ -119,15 +111,15 @@ A launch **refuses to start** when going on would build on something wrong, or w
 
 One refusal is yours to fix: a sandbox image that is missing or was built from other Dockerfiles. Run the `scripts/build-image.sh` command it names from the target repo's root, let it finish, then launch again.
 
-To inspect without launching, run `node <skill-dir>/scripts/loop.mts <slug> plan [base=<branch>]` in the foreground instead of the block above. It prints the `base`, `workable`, `remaining`, `excluded`, and `warnings`, which say what a launch would push, fetch, close, save, hand over or refuse. It reads the queue at the commit a launch would work from, changes nothing on the tracker or on any existing branch, and leaves a run directory of its own.
+To inspect without launching, run `node <skill-dir>/scripts/loop.mts <slug> plan [base=<branch>]` in the foreground instead of the launch above. It prints the `base`, `workable`, `remaining`, `excluded`, and `warnings`, which say what a launch would push, fetch, close, save, hand over or refuse. It reads the queue at the commit a launch would work from, changes nothing on the tracker or on any existing branch, and leaves a run directory of its own.
 
-If your harness allows, watch `$run/console.log` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `is missing`, `Stopped early`, `Handed PR`) and the pid in `run.pid` ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
+If your harness allows, watch `<run>/console.log` for milestone lines (`→ ticket`, `✓ ticket`, `did not close`, `is missing`, `Stopped early`, `Handed PR`) and the pid in `run.pid` ending. Give the user a one-line status on each, plus anything they asked you to watch for. Never act on what you see. Re-arm quietly when the watch expires, resuming at the last line read. When the process ends, do §3.
 
-**Complete when:** the loop is running detached, the user has the run directory, and the run is being watched if your harness allows.
+**Complete when:** the loop is running in the background, the user has the run directory, and the run is being watched if your harness allows.
 
 ## 3. Report the outcome
 
-Read the outcome from `$run/status.json`, which the loop rewrites at every milestone and at exit:
+Read the outcome from `<run>/status.json`, which the loop rewrites at every milestone and at exit:
 
 - `outcome`: `result` is `finished` (exit `0`), `stopped`, or `refused` (it ended before any phase session started), with `exitCode` and `reason`: why the run ended, or why the PR was not handed over.
 - `attention`: what else needs a person, one line each, never repeating the reason. Not always empty after a success.

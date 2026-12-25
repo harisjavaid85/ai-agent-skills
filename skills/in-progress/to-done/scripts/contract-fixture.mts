@@ -105,7 +105,7 @@ export async function awaitStarted(f: { stub: string }, child: ChildProcess): Pr
   for (let i = 0; i < 300 && !existsSync(path.join(f.stub, "started")) && child.exitCode === null; i++) await sleep(100);
 }
 
-/** Spawns a driver with run= as the skill's launch does, so the child is the loop, and waits for <stub>/started. */
+/** Spawns a driver with run=, as the loop's launch spawns its loop, so the child is the loop, and waits for <stub>/started. */
 export async function heldDriver(f: ReturnType<typeof driverFixture>, ...args: string[]): Promise<ChildProcess> {
   const run = runDirFor(f.target, "demo", process.pid, new Date());
   mkdirSync(run, { recursive: true, mode: 0o700 });

@@ -101,21 +101,25 @@ export const runDirFor = (target: string, slug: string, pid: number, now: Date):
 
 /** A run's own directory, made atomically. */
 export function createRun(dir: string): void {
-  mkdirSync(path.dirname(dir), { recursive: true });
+  try {
+    mkdirSync(path.dirname(dir), { recursive: true });
+  } catch (e) {
+    throw new Refusal(`could not create ${dir}: ${(e as Error).message}`);
+  }
   try {
     mkdirSync(dir, { mode: 0o700 });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") {
       throw new Refusal(`${dir} already exists; every invocation gets its own run directory.`);
     }
-    throw e;
+    throw new Refusal(`could not create ${dir}: ${(e as Error).message}`);
   }
 }
 
-/** The directory a launch made (the skill's, or the loop's own relaunch): directly under <runs>, a real directory of ours, 0700, holding only console.log. */
+/** The directory a launch made (the loop's own, or a caller's passing run=): directly under <runs>, a real directory of ours, 0700, holding only console.log. */
 export function adoptRun(runs: string, dir: string): void {
   const refuse = () =>
-    new Refusal(`run=${dir} must be a fresh directory under ${runs}, mode 0700, holding only console.log; the skill's launch creates it.`);
+    new Refusal(`run=${dir} must be a fresh directory under ${runs}, mode 0700, holding only console.log; the loop's launch creates it.`);
   try {
     const stat = lstatSync(dir);
     const ok =
