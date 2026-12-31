@@ -40,6 +40,7 @@ Each group opens with its label in bold on its own line, then its items: `**Need
 - `comment <id>`, `ticket <ref>`, `spec <ref>`, with the reference in the tracker's own form (`ticket #831`).
 - `work item`: a work source with no reference of its own.
 - `conflict <path>:<line>[, <path>:<line> ...]`: a merge conflict, naming every place it touched. It has no key of its own, so its title is what stays stable.
+- `run <id>`: a workflow run.
 - A check of an artifact names the artifact.
 - Several keys chain outermost first, comma-separated. A **carried** item, copied from one report into another, puts the carrier's source in front of its own: `(ticket #832, Standards: CODING_STANDARDS.md naming)`.
 

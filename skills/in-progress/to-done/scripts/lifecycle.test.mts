@@ -159,10 +159,12 @@ const pr = (over: Partial<Pr> = {}): Pr => ({
 });
 
 const RANGE = { start: b0, end: c1 };
+/** What stands between a verdict's marker and its lines. */
+const HEADING = "\n## Cross-check report\n\n";
 
 const verdict = (id: string, line: string, { mine = true, range = RANGE, header = "" } = {}): Posted => ({
   id,
-  body: cfg.marker + "\nCross-check: " + line + "\nReviewed: " + range.start + ".." + range.end + header + "\n\nbody",
+  body: cfg.marker + HEADING + "Status: " + line + "\nReviewed: " + range.start + ".." + range.end + header + "\n\n## Branch review\n\nbody",
   viewerDidAuthor: mine,
 });
 
@@ -540,25 +542,42 @@ test("handOver ignores a copied approval posted by someone else", () => {
 });
 
 test("handOver ignores a comment quoting the marker mid-text", () => {
-  const quoted = { id: "v2", body: "see\n" + cfg.marker + "\nCross-check: approved", viewerDidAuthor: true };
+  const quoted = { id: "v2", body: "see\n" + cfg.marker + HEADING + "Status: approved", viewerDidAuthor: true };
   stalledFor(reviewed({}, [quoted]), /a verdict comment/);
 });
 
 test("handOver ignores an indented marker", () => {
-  stalledFor(reviewed({}, [{ id: "v2", body: "  " + cfg.marker + "\nCross-check: approved", viewerDidAuthor: true }]), /a verdict comment/);
+  stalledFor(reviewed({}, [{ id: "v2", body: "  " + cfg.marker + HEADING + "Status: approved", viewerDidAuthor: true }]), /a verdict comment/);
 });
 
-test("handOver reads the outcome only from the line under the marker", () => {
-  stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + " note\nCross-check: approved", viewerDidAuthor: true }]), /a verdict comment/);
-  stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nnote\nCross-check: approved", viewerDidAuthor: true }]), /a .Cross-check:. line/);
+test("handOver takes a marker with more on its line for no marker", () => {
+  stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + " note" + HEADING + "Status: approved", viewerDidAuthor: true }]), /a verdict comment/);
+});
+
+for (const [label, body] of [
+  ["has no heading", "\nStatus: approved"],
+  ["has something else before the heading", "\nnote" + HEADING + "Status: approved"],
+  ["has another heading", "\n## Branch review\n\nStatus: approved"],
+  ["has no Status line", HEADING + "no line"],
+  ["has an empty Status line", HEADING + "Status:"],
+  ["has its Status line only below the next heading", HEADING + "Artifact: PR #7\n\n## Branch review\n\nStatus: approved"],
+  ["has the old line", "\nCross-check: approved\nReviewed: " + RANGE.start + ".." + RANGE.end],
+] as const) {
+  test("handOver keeps the PR stalled when the verdict " + label, () => {
+    stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + body, viewerDidAuthor: true }]), /a .Status:. line in the verdict's .## Cross-check report./);
+  });
+}
+
+test("handOver finds the verdict's lines by name, whatever blank lines and other lines stand between", () => {
+  const range = "Reviewed: " + RANGE.start + ".." + RANGE.end;
+  for (const body of ["\n## Cross-check report\nStatus: approved\n" + range, "\n\n## Cross-check report\n\n\nArtifact: PR #7\n\nStatus: approved  \n\n" + range]) {
+    const { lc, at } = reviewed({}, [{ id: "v2", body: cfg.marker + body, viewerDidAuthor: true }]);
+    assert.equal(lc.handOver(7, ...at, "owner"), undefined, body);
+  }
 });
 
 test("handOver keeps a PR with review work left over stalled", () => {
   stalledFor(reviewed({ left: ["agent/s.review", "agent/s.review-1"] }), /missing a review that settles the unfinished work in agent\/s\.review, agent\/s\.review-1,/);
-});
-
-test("handOver needs a Cross-check line", () => {
-  stalledFor(reviewed({}, [{ id: "v2", body: cfg.marker + "\nno line", viewerDidAuthor: true }]), /a .Cross-check:. line/);
 });
 
 const START = "0".repeat(39) + "a";
@@ -570,10 +589,10 @@ for (const [label, line] of [
   ["is shortened", "Reviewed: " + START.slice(0, 7) + ".." + END.slice(0, 7)],
   ["has another start", "Reviewed: " + OTHER + ".." + END],
   ["has another end", "Reviewed: " + START + ".." + OTHER],
-  ["is not directly under the Cross-check line", "\nReviewed: " + START + ".." + END],
+  ["stands only below the next heading", "\n## Branch review\n\nReviewed: " + START + ".." + END],
 ] as const) {
   test("handOver keeps the PR stalled when the Reviewed line " + label, () => {
-    const comment = { id: "v2", body: cfg.marker + "\nCross-check: approved\n" + line + "\n\nbody", viewerDidAuthor: true };
+    const comment = { id: "v2", body: cfg.marker + HEADING + "Status: approved\n" + line + "\n\nbody", viewerDidAuthor: true };
     const r = reviewed({ prs: [pr({ headRefOid: END })], local: END }, [comment], { start: START, end: END });
     stalledFor(r, new RegExp("an approval of " + START + "\\.\\." + END + " \\(the last verdict names " + (line.startsWith("Reviewed") ? "`" + line + "`" : "no range") + "\\)"));
   });
@@ -678,13 +697,13 @@ for (const [label, comments, expected] of [
   ["a partial review is unavailable", [full, verdict("v2", "unavailable (no login)", range(A, B))], { commit: A, verdict: "v1" }],
   ["a verdict carries the cross-check's other header lines, after one without them", [full, verdict("v2", "approved", { header: REPORT_HEADER, ...range(A, B) })], { commit: B, verdict: "v2" }],
   ["there is no verdict", [human("h1")], NONE],
-  ["the verdict has no Reviewed line", [{ id: "v1", body: cfg.marker + "\nCross-check: approved\n\nbody", viewerDidAuthor: true }], NONE],
+  ["the verdict has no Reviewed line", [{ id: "v1", body: cfg.marker + HEADING + "Status: approved\n\nbody", viewerDidAuthor: true }], NONE],
   ["the verdict's range is shortened", [verdict("v1", "approved", range(FORK.slice(0, 7), A.slice(0, 7)))], NONE],
-  ["a later verdict has no Cross-check line", [full, { ...verdict("v2", "x"), body: cfg.marker + "\nReviewed: " + FORK + ".." + B }], NONE],
-  ["a later verdict has no Reviewed line", [full, partial, { id: "v3", body: cfg.marker + "\nCross-check: not approved (x)", viewerDidAuthor: true }], NONE],
+  ["a later verdict has no Status line", [full, { ...verdict("v2", "x"), body: cfg.marker + HEADING + "Reviewed: " + FORK + ".." + B }], NONE],
+  ["a later verdict has no Reviewed line", [full, partial, { id: "v3", body: cfg.marker + HEADING + "Status: not approved (x)", viewerDidAuthor: true }], NONE],
   ["a full review approves after a verdict that cannot be read", [full, { id: "v2", body: cfg.marker, viewerDidAuthor: true }, verdict("v3", "approved", range(FORK, B))], { commit: B, verdict: "v3" }],
   ["a partial review approves after a verdict that cannot be read", [full, { id: "v2", body: cfg.marker, viewerDidAuthor: true }, partial], NONE],
-  ["an unavailable verdict has no Reviewed line", [full, { id: "v2", body: cfg.marker + "\nCross-check: unavailable (no login)", viewerDidAuthor: true }], { commit: A, verdict: "v1" }],
+  ["an unavailable verdict has no Reviewed line", [full, { id: "v2", body: cfg.marker + HEADING + "Status: unavailable (no login)", viewerDidAuthor: true }], { commit: A, verdict: "v1" }],
   ["someone else posted the verdict", [verdict("v1", "approved", { mine: false, ...range(FORK, A) })], NONE],
 ] as [string, Posted[], unknown][]) {
   test("the approved commit when " + label, () => {
@@ -733,7 +752,7 @@ for (const [situation, over, missing] of [
   ["the review approved it and left nothing", {}, undefined],
   ["the review ended unavailable", { comments: [UNAVAILABLE] }, "an independent cross-check: unavailable (no login)"],
   ["the review did not approve", { comments: [verdict("v1", "not approved (x)", range(FORK, A))] }, "an independent cross-check: not approved (x)"],
-  ["the verdict is malformed", { comments: [{ id: "v1", body: cfg.marker + "\nno line", viewerDidAuthor: true }] }, "a `Cross-check:` line under the verdict's marker"],
+  ["the verdict is malformed", { comments: [{ id: "v1", body: cfg.marker + "\nno line", viewerDidAuthor: true }] }, "a `Status:` line in the verdict's `## Cross-check report`"],
   ["the review left unfinished work", { left: ["agent/s.review-1"] }, "a review that settles the unfinished work in agent/s.review-1"],
   ["a commit came since the approval", { local: B, prs: [pr({ headRefOid: B })] }, "an approval of " + FORK + ".." + B + " (the last verdict names `Reviewed: " + FORK + ".." + A + "`)"],
   ["a comment came since the approval", { comments: [full, human("h1")] }, "a review of the PR comment h1, posted at " + second(1) + " after the approval"],

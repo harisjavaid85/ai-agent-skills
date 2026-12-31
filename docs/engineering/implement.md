@@ -2,7 +2,7 @@
 
 `implement` turns one concrete work item into reviewed, verified code and leaves the result uncommitted for a separate commit step. Its source is the exact issue or path you name, or the settled current conversation when you supply no argument; it never selects work from a lifecycle or ticket collection.
 
-It executes autonomously once invoked. Ordinary gaps and conflicts get a decision and an item under **Needs your decision**, so an unattended run keeps going; it stops with a structured `BLOCKED` result only for a **decision** you never made, which continuing would build on, or a **fault** it cannot get past, such as infrastructure that is down.
+It executes autonomously once invoked. Ordinary gaps and conflicts get a decision and an item under **Needs your decision**, so an unattended run keeps going; it ends `stopped`, with the reason, only for a **decision** you never made, which continuing would build on, or a **fault** it cannot get past, such as infrastructure that is down.
 
 ## When to reach for it
 
@@ -26,13 +26,13 @@ Existing patterns and compatibility resolve ordinary ambiguity without reopening
 
 The work source decides **what** gets delivered: its outcome, its acceptance criteria, and every **contract**, meaning anything outside the ticket depends on it (a public interface, a schema, a name other tickets use). Everything else a ticket names, such as which file a helper lives in, is a **route**, and a route yields to the repo's standards unless the ticket gives a reason for it. A ticket that contradicts an ADR or the glossary loses to the record and the conflict is listed for you.
 
-The glossary and ADRs are **records**: the code conforms to them. When a work item files a record, `implement` copies the entry's text word for word: from the work item itself when the entry is written out there (a plan doc, an agent brief, a ticket with no parent spec), or from the parent spec when the ticket names it by number. The decision is written by the session that made it, not reconstructed from the diff. An entry that amends or removes a record names the commit it was written against; if the record has changed since, `implement` ends `BLOCKED` for your decision rather than overwrite the other change.
+The glossary and ADRs are **records**: the code conforms to them. When a work item files a record, `implement` copies the entry's text word for word: from the work item itself when the entry is written out there (a plan doc, an agent brief, a ticket with no parent spec), or from the parent spec when the ticket names it by number. The decision is written by the session that made it, not reconstructed from the diff. An entry that amends or removes a record names the commit it was written against; if the record has changed since, `implement` ends `stopped` for your decision rather than overwrite the other change.
 
 ## One review, clean handoff
 
 After implementation, `implement` runs [code-review](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/code-review.md) once over the complete included working tree. It fixes findings it judges valid, records why it declines any others, and runs the repository's prescribed verification after remediation. The report lists every finding, route, and open question in the [writing-findings](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/writing-findings.md) format: **Needs your decision**, **Declined**, **Fixed**. The review is intentionally bounded to one pass.
 
-The terminal report ends in `COMPLETE` or `BLOCKED` and leaves issue state, PR state, and Git history untouched. Use [commit](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/commit.md) when you are ready to turn the working tree into history; use [cross-check](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/productivity/cross-check.md) separately when the implementation warrants an independent review by another harness or model.
+The report opens with `Status: done` or `Status: stopped (<reason>)`. When the work goes on after a stopped report, it ends with a new one, so the last report is always true. The run leaves issue state, PR state, and Git history untouched. Use [commit](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/commit.md) when you are ready to turn the working tree into history; use [cross-check](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/productivity/cross-check.md) separately when the implementation warrants an independent review by another harness or model.
 
 ## Common questions
 
@@ -54,7 +54,7 @@ The placement was a **route**, and the repo's standards won. The report lists it
 - A clarifying comment on the ticket shows up in what gets built.
 - Behaviour is built in red-green slices through public seams.
 - One Standards + Spec review is remediated before final verification.
-- The terminal reports `COMPLETE`, or `BLOCKED` with its kind and a concrete reason.
+- The report's status line reads `done`, or `stopped` with a reason in a few words.
 - Every call it made without you is in the report: a route it set aside under **Declined**, anything you might decide differently under **Needs your decision** with what the code does now, why, and your options.
 - An ADR or glossary entry it files reads exactly as its Records entry wrote it.
 - The completed working tree remains uncommitted.

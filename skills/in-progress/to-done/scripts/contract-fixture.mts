@@ -186,13 +186,13 @@ export const withWork = (f: ReturnType<typeof driverFixture>): string => {
 };
 
 /** A verdict for the commits after the fork point, up to `kept` when the script set it, or else HEAD. */
-export const VERDICT = 'RANGE=$(git merge-base origin/main HEAD)..$(git rev-parse "${kept:-HEAD}") ' + String.raw`node -e 'const fs=require("fs");const f=process.env.STUB_DIR+"/comments.json";const c=fs.existsSync(f)?JSON.parse(fs.readFileSync(f)):[];c.push({id:"v"+c.length,body:"<!-- to-done:reviewed -->\nCross-check: approved\nReviewed: "+process.env.RANGE,viewerDidAuthor:true});fs.writeFileSync(f,JSON.stringify(c))'`;
+export const VERDICT = 'RANGE=$(git merge-base origin/main HEAD)..$(git rev-parse "${kept:-HEAD}") ' + String.raw`node -e 'const fs=require("fs");const f=process.env.STUB_DIR+"/comments.json";const c=fs.existsSync(f)?JSON.parse(fs.readFileSync(f)):[];c.push({id:"v"+c.length,body:"<!-- to-done:reviewed -->\n## Cross-check report\n\nStatus: approved\nReviewed: "+process.env.RANGE+"\nArtifact: PR #7\n\n## Branch review\n\nA review.",viewerDidAuthor:true});fs.writeFileSync(f,JSON.stringify(c))'`;
 export const outcome = (kept: string) => 'done_ "<outcome>{\\"kept\\":\\"' + kept + '\\"}</outcome>"';
 
 /** Posts a verdict on the PR before the run: `outcome` for the commits after `start` up to `end`. */
 export function posted(f: { stub: string }, outcome: string, start: string, end: string): string {
   const id = "v" + comments(f).length;
-  const body = "<!-- to-done:reviewed -->\nCross-check: " + outcome + "\nReviewed: " + start + ".." + end;
+  const body = "<!-- to-done:reviewed -->\n## Cross-check report\n\nStatus: " + outcome + "\nReviewed: " + start + ".." + end + "\nArtifact: PR #7\n\n## Branch review\n\nA review.";
   writeFileSync(path.join(f.stub, "comments.json"), JSON.stringify([...comments(f), { id, body, viewerDidAuthor: true }]));
   return id;
 }

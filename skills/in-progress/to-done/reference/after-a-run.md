@@ -19,7 +19,7 @@ The PR is handed over when three things hold; otherwise it stays stalled, and th
 
 A PR that meets all three but is not handed over yet, because the run stopped in between, needs no new review: relaunch, or run `review since=approved`, and the loop hands it over.
 
-The third line of a verdict, `Reviewed: <start>..<end>`, names the commits it covers, after `<start>` up to `<end>`.
+A verdict's `Reviewed: <start>..<end>` line names the commits it covers, after `<start>` up to `<end>`.
 
 ## Reviewing only what is new
 
@@ -27,7 +27,7 @@ The third line of a verdict, `Reviewed: <start>..<end>`, names the commits it co
 
 With `since=approved` the loop starts no reviewer session, posts no verdict, leaves the labels as they are, and names the full `review` command when:
 
-- there is no approved commit: nothing approved yet, a later full review ended `not approved`, a verdict has no readable `Cross-check:` or `Reviewed:` line, history was rewritten, the base was merged in, or the PR was retargeted;
+- there is no approved commit: nothing approved yet, a later full review ended `not approved`, a verdict has no readable `Status:` or `Reviewed:` line, history was rewritten, the base was merged in, or the PR was retargeted;
 - there is nothing new, no commit after the approved commit and no PR comment after its verdict (`nothing new since the approval at <sha>`), and the PR is handed over already, or needs a full review for another reason, such as a later review that ended `unavailable` or without a verdict, or that left unfinished work.
 
 ## Asking for changes
@@ -48,7 +48,7 @@ For more work than a comment holds, publish another ticket with the slug's label
 
 Unfinished work is saved, never merged: take what is useful by hand before it is deleted.
 
-- **A ticket's attempts** are saved in the local repo as `agent/<slug>.wip-<N>-<k>`, the highest `<k>` being the latest. The PR's **Stuck work** section names each stuck ticket and the branch that holds its latest attempt: `agent/<slug>.wip-<N>` on origin, or the local copy when it could not be published, with the reason. The loop never overwrites work on that remote branch that this machine did not save. Once the ticket is closed, whoever closed it, the next run that opens or refreshes the PR deletes the copies: the remote branch first, then the local ones, which stay when the remote one holds work this machine did not save, or cannot be read or deleted.
+- **A ticket's attempts** are saved in the local repo as `agent/<slug>.wip-<N>-<k>`, the highest `<k>` being the latest. The PR's **Stuck work** section names each stuck ticket and the branch that holds its latest attempt: `agent/<slug>.wip-<N>` on origin, or the local copy when it could not be published, with the reason. A ticket that this run tried without leaving any work to save is named there without a branch. The loop never overwrites work on that remote branch that this machine did not save. Once the ticket is closed, whoever closed it, the next run that opens or refreshes the PR deletes the copies: the remote branch first, then the local ones, which stay when the remote one holds work this machine did not save, or cannot be read or deleted.
 - **Review work**, what a review or another session about the whole branch could not finish, is saved in the local repo as `agent/<slug>.review-<k>`, named by the line `kept <whose> unfinished work as <branch>`. A later review that approves and leaves nothing over deletes it.
 
 A copy someone has committed to or checked out is theirs: it is not deleted, and holds no PR back. The console names each branch that stays and why (`kept <branches>: <why>`), and each one deleted with its sha (`deleted <branch> (was <sha>)`), so `git branch <branch> <sha>` restores it until git prunes the commit.

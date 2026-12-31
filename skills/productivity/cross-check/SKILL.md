@@ -137,7 +137,7 @@ Do not blindly follow the Reviewer. Do not continue the loop for style preferenc
 
 If the Reviewer reports any `NEEDS_USER_DECISION`, or you classify a finding as needing a user decision, stop and report as step 7 describes, each decision a **Needs your decision** item. When the user decides, update the settled constraints, revise when necessary, and resume the same review session. A user-decision pause does not consume a round.
 
-**Complete when:** no decision is open, or the report carrying the open ones is delivered.
+**Complete when:** no finding waits for the user's decision, or the report carrying those that do is delivered.
 
 ### 6. Revise And Resume
 
@@ -175,12 +175,14 @@ When the budget is exhausted with unresolved findings, each disagreement becomes
 
 A reviewer sandbox that cannot start, or a review that changed the repository, is not an operational retry: report it as the blocker. The script has already undone any such change and lists it.
 
-If the Reviewer fails twice because of authentication, command failure, timeout, or malformed output, preserve the failure record and report the blocker. You may still present the artifact, with the verdict beside it.
+If the Reviewer fails twice because of authentication, command failure, timeout, or malformed output, preserve the failure record and report the blocker. You may still present the artifact, with the status beside it.
 
 Call the Skill tool with "writing-findings", then report in this shape, taking `Rounds:`, `Requester:` and `Reviewer:` from `.review-state` as the review format describes:
 
-```text
-Cross-check: <verdict>
+```markdown
+## Cross-check report
+
+Status: <status>
 Artifact: <kind> <where>
 Rounds: <n>
 Requester: <harness> / <model> / effort <effort>
@@ -191,14 +193,14 @@ Audit record: .cross-checks/<review-slug>/
 <findings groups>
 ```
 
-`Cross-check:` and `Artifact:` are always there. Leave out any other line that has no value: when the first round fails there may be no `.review-state`, so no `Rounds:`, `Requester:` or `Reviewer:`.
+The heading, `Status:` and `Artifact:` are always there. Leave out any other line that has no value: when the first round fails there may be no `.review-state`, so no `Rounds:`, `Requester:` or `Reviewer:`.
 
-**The verdict** is one of these, with nothing after it on the line, not even a full stop, because tools match it. The reason is for people, in a few words.
+**The status** is one of these, with nothing after it on the line, not even a full stop, because tools match it. The reason is for people, in a few words.
 
-| Verdict | When |
+| Status | When |
 | --- | --- |
 | `approved` | the last round left no blocking finding, and nothing was revised after it |
-| `not approved (<reason>)` | at least one round completed, but the review is not approved: `1 decision pending`, `budget spent`, `last revision not re-reviewed` |
+| `not approved (<reason>)` | at least one round completed, but the review is not approved: `1 blocking finding`, `budget spent`, `last revision not re-reviewed` |
 | `unavailable (<reason>)` | no round completed: `codex is not logged in` |
 
 A request or constraint risk does not block approval, so an `approved` report can still hold **Needs your decision** items. When a failure ended the review, put the blocker and its fix right under the header.
@@ -218,6 +220,6 @@ A request or constraint risk does not block approval, so an `approved` report ca
 - A comma separates items of one kind, and `and` separates kinds. Name a folder reviewed whole once, and tickets in an unbroken run as a range.
 - `code` takes `<start>..<end>` in short commit ids, never branch names, because branches move. `<start>` is the commit the change under review starts from: HEAD when only uncommitted changes are reviewed. `<end>` is `uncommitted` when local changes are included.
 
-Below the header go the findings groups, each item titled with the Reviewer's own title. A finding is still open while a decision on it is pending, while the Reviewer holds it as blocking after seeing your last response on it, or while you have accepted it but not revised; every request or constraint risk (`cross-check R<k>`) is open too. The Reviewer's classifications stay in the audit record; the group follows the call that settled the finding. Non-blocking notes, and findings the Reviewer withdrew with no rejection from you, stay in the audit record too. When the review ran before your answer to the user, that answer carries the `Cross-check:` and `Rounds:` lines.
+Below the header go the findings groups, each item titled with the Reviewer's own title. A finding is still open while a decision on it is pending, while the Reviewer holds it as blocking after seeing your last response on it, or while you have accepted it but not revised; every request or constraint risk (`cross-check R<k>`) is open too. The Reviewer's classifications stay in the audit record; the group follows the call that settled the finding. Non-blocking notes, and findings the Reviewer withdrew with no rejection from you, stay in the audit record too. The report stands in the answer that delivers the review. A later answer that started no new round has neither the heading nor a status.
 
 **Complete when:** the report is delivered in this shape.

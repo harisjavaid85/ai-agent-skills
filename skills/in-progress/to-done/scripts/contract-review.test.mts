@@ -159,7 +159,7 @@ test("since=approved with every comment declined and nothing committed hands ove
   script(f, "reviewer", "hooks; init; transcript; " + verdictFrom(f.start) + "; " + outcome("$(git rev-parse HEAD)"));
   const r = await driver(f, "review", "since=approved");
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(comments(f).at(-1)!.body.endsWith("Reviewed: " + f.start + ".." + f.start));
+  assert.ok(comments(f).at(-1)!.body.split("\n").includes("Reviewed: " + f.start + ".." + f.start));
   assert.ok(labelsOf(f).includes("ready-for-human"));
 });
 

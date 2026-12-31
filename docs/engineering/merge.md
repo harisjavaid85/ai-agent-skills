@@ -41,7 +41,7 @@ Conflicts are resolved by **intent** through [resolving-merge-conflicts](https:/
 ## Common questions
 
 **A workflow failed. Why didn't it fix it?**
-The merge is the deliverable, not the workflows. A run that failed on its own gets its failed jobs rerun once (up to three times for a known flake such as a registry rate limit), and only while its commit is still the branch's tip. Anything else, including a failure caused by a repository setting, is reported with the log excerpt and a `! gh run rerun` command for you.
+The merge is the deliverable, not the workflows. A run that failed on its own gets its failed jobs rerun once (up to three times for a known flake such as a registry rate limit), and only while its commit is still the branch's tip. Anything else, including a failure caused by a repository setting, is reported with the log excerpt and what you can do about it. A run that the merge started and that stays failed is under **Needs your decision**: the branch has landed, so what happens next is your call.
 
 **Why did it stop instead of pushing?**
 The head is long-lived, it moved since the run recorded it, it is not at the `approved=` commit you gave, or the repo's checks failed on the resolution. The report names which, with the SHAs or the check output.
@@ -55,6 +55,7 @@ No. It always merges with a merge commit, so each commit and its resolution reco
 - A conflicting PR gets one conflict report comment, updated in place on re-runs.
 - The run pauses before merging only when a conflict item needs your decision.
 - With `approved=`, the report names the commit you approved and the one it merged. They differ only by commits the run added.
+- The report's status line reads `done` once the PR is merged, or `stopped` with the step and the reason: `stopped (open the PR: it is a draft)`. When you ask it to go on after that, it ends with a new report.
 - The report lists every CI and post-merge run with its conclusion, and any failed attempt.
 
 ## Where it fits

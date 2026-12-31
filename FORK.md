@@ -146,7 +146,7 @@ upstream file:
   `resolving-merge-conflicts` load through the Skill tool, as `cross-check`, `to-done`, and `merge` do.
   Upstream's `implement` and `code-review` do not, so a hand-merge keeps those calls and their
   findings groups.
-- **`to-done`** *(function)* depends on `implement`'s findings groups, `BLOCKED` kinds and comment rules
+- **`to-done`** *(function)* depends on `implement`'s findings groups, `done` and `stopped` statuses, blocker kinds and comment rules
   (step 1), on `open-pr`'s `head=`, `base=`, `tracker=` and `spec=` arguments and on its skipping the
   push when the branch already matches `origin/<branch>`, on `cross-check`'s report header (its reviewer
   copies it, and its loop hands a PR over only on an approved verdict), on the runtime dependencies in
@@ -229,8 +229,8 @@ conflict:
 - `to-spec`: reading an issue source with its comments and the issues it links as holding decisions, and
   carrying the source's parked points into Out of Scope.
 - `wayfinder`: the resolution comment as the session's output, with its `## Records`.
-- `implement-spec`: implementers run `implement`, where upstream's run `tdd`, and commit only on `COMPLETE`;
-  a `BLOCKED` ticket ends the run (step 4).
+- `implement-spec`: implementers run `implement`, where upstream's run `tdd`, and commit only on `done`;
+  a `stopped` ticket ends the run (step 4).
 - `ask-author`: the artifact handoff that lets a session end between grill, spec, and tickets; the
   plan doc to `/to-tickets` route; `implement-spec` running `implement`.
 - `triage`: record changes going to the agent brief's `## Records` (step 4 and `AGENT-BRIEF.md`).

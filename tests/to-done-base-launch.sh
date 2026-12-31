@@ -325,7 +325,7 @@ FAKE_PRS="$review_pr" FAKE_BROKEN=codex PHASE=review launch 2 since=approved \
   "Not reviewing: PR #7 has no approved commit to review from. Run a full review: node $LOOP demo review skills=worktree"
 grep -qF "Cannot review" "$TMP_ROOT/output" && fail "the refusal comes before the reviewer's credentials"
 fork="$(git -C "$target" merge-base origin/main "$drained_tip")"
-approval='[{"id":"v1","viewerDidAuthor":true,"body":"<!-- to-done:reviewed -->\nCross-check: approved\nReviewed: '"$fork..$remote_tip"'"}]'
+approval='[{"id":"v1","viewerDidAuthor":true,"body":"<!-- to-done:reviewed -->\n## Cross-check report\n\nStatus: approved\nReviewed: '"$fork..$remote_tip"'"}]'
 FAKE_COMMENTS="$approval" FAKE_PRS="$review_pr" FAKE_BROKEN=codex PHASE=review launch 2 since=approved \
   "Fix that, then run the review on its own: node $LOOP demo review since=approved skills=worktree"
 pass "a review since the last approval refuses without one, and its rerun command keeps since=approved"

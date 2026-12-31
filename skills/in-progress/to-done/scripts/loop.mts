@@ -98,7 +98,10 @@ import { checkRemote, gitUser, REGISTRY, registryOf, withArgs, type Probe, type 
 const STATUS = new RunStatus(process.pid);
 // A closure: attend reads a private field, so the bare method throws when passed.
 const attend = (line: string, key?: string): void => STATUS.attend(line, key);
-process.on("exit", (code) => STATUS.end(code));
+process.on("exit", (code) => {
+  recordInFlight();
+  STATUS.end(code);
+});
 installHandlers({
   signal: (name) => STATUS.say(`stopped by ${name}`, undefined, { reason: true }),
   warn: (line) => STATUS.attend(line),
@@ -300,6 +303,8 @@ type Frontier = {
 const closedHere = new Map<number, number>();
 /** Tickets whose work is on the shared branch and which do not count as closed yet: when the work landed (ms), and on GitHub why the last close failed. */
 const landed = new Map<number, { at: number; failed?: string }>();
+/** Tickets this run tried whose work did not land. */
+const triedHere = new Set<number>();
 /** Handed back, or failed ticketTries times: not dispatched again, also when the implementer did not set a hand-back's status. */
 const skipped = new Map<number, "handed back" | "out of tries">();
 
@@ -685,19 +690,33 @@ function noteTickets(frontier: Frontier): void {
   }
 }
 
+/** Whether a ticket reads as closed now. One that cannot be read counts as open. */
+function readsClosed(ticket: number): boolean {
+  try {
+    return knownClosed(ticket);
+  } catch {
+    return false; // publishStuck reports it when it has a copy
+  }
+}
+
+/** Whether a ticket needs no more work, by the queue as last read: closed, or its work landed. */
+const settled = (ticket: number): boolean => landed.has(ticket) || (!STATUS.status.tickets.remaining?.includes(ticket) && readsClosed(ticket));
+
+/** `copies`, and each of the `tried` tickets that has none there. */
+const withTried = (copies: StuckBranch[], tried: number[]): StuckBranch[] => {
+  const uncopied = tried.filter((ticket) => !copies.some((c) => c.ticket === ticket));
+  return [...copies, ...uncopied.map((ticket) => ({ ticket, branch: null }))].sort((a, b) => a.ticket - b.ticket);
+};
+
 /** status.json's `stuck`, at every queue read and every save, so it holds however the run ends. */
 function recordStuck(): void {
-  const open = STATUS.status.tickets.remaining ?? [];
-  const done = (ticket: number): boolean => {
-    if (landed.has(ticket)) return true;
-    if (open.includes(ticket)) return false;
-    try {
-      return knownClosed(ticket);
-    } catch {
-      return false; // publishStuck reports it
-    }
-  };
-  setStuck(stuckTickets(BRANCH, done));
+  setStuck(withTried(stuckTickets(BRANCH, settled), [...triedHere].filter((ticket) => !settled(ticket))));
+}
+
+/** At the exit, which clears `current`: a ticket still in flight joins `stuck`, unless its work landed. */
+function recordInFlight(): void {
+  const { current, tickets } = STATUS.status;
+  if (current && !landed.has(current.ticket)) setStuck(withTried(tickets.stuck, [current.ticket]));
 }
 
 function setStuck(stuck: StuckBranch[]): void {
@@ -1607,7 +1626,8 @@ async function finalize(
 
 /** Publishes each stuck ticket's latest attempt and deletes each closed ticket's copies; returns where each stuck one is, for the PR. */
 async function publishStuck(): Promise<StuckBranch[]> {
-  const stuck = await publishStuckBranches(saveCtx, knownClosed, (ticket) => landed.has(ticket), withRetry);
+  const copies = await publishStuckBranches(saveCtx, knownClosed, (ticket) => landed.has(ticket), withRetry);
+  const stuck = withTried(copies, [...triedHere].filter((ticket) => !readsClosed(ticket)));
   setStuck(stuck);
   return stuck;
 }
@@ -1632,6 +1652,7 @@ async function tryTicket({ number: ticket, title }: Ticket, attempt: number, tri
   });
   await clearTicketBranch(ticket);
   cutBranch(branch, tipOf(BRANCH)!);
+  triedHere.add(ticket);
 
   const done = (): void => STATUS.update((s) => void (s.current = null));
   const save = async (reason: string): Promise<void> => {
@@ -1674,6 +1695,7 @@ async function tryTicket({ number: ticket, title }: Ticket, attempt: number, tri
   // Someone committed to the shared branch meanwhile, and nobody tested the two together.
   if (at === undefined) return failed(`${BRANCH} moved while it was being built`);
   landed.set(ticket, { at });
+  triedHere.delete(ticket);
   await publish();
   done();
   return { end: "landed", output: result.output };

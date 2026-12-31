@@ -125,7 +125,7 @@ Read the outcome from `<run>/status.json`, which the loop rewrites at every mile
 
 - `outcome`: `result` is `finished` (exit `0`), `stopped`, or `refused` (it ended before any phase session started), with `exitCode` and `reason`: why the run ended, or why the PR was not handed over.
 - `attention`: what else needs a person, one line each, never repeating the reason. Not always empty after a success.
-- `tickets`: `closed`, `remaining` (empty when the queue drained, `null` before the loop first read it), and `stuck`, each ticket with unfinished work and the `branch` that holds its latest attempt: on origin once it is published there, else in the local repo.
+- `tickets`: `closed`, `remaining` (empty when the queue drained, `null` before the loop first read it), and `stuck`, each open ticket that this run tried or that has a saved copy, with the `branch` that holds its latest saved attempt: on origin once it is published there, else in the local repo, and `null` when no work of it was saved. A ticket whose work landed is not in it.
 - `pr`, and `handed`: true when this run handed the PR over.
 - While it runs: `phase`, and `current`, the ticket and attempt in flight.
 
