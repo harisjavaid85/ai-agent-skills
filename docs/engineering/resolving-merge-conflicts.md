@@ -26,6 +26,8 @@ An issue counts as its body amended by its comments and by its PR's human commen
 
 ## The resolution report
 
+The report opens with `Status: done`, or `Status: stopped (<reason>)` when a check still fails or the operation could not be finished.
+
 Every non-trivial conflict is one item in the [writing-findings](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/writing-findings.md) format, titled as the point the two sides disagree on and grouped by how much it needs you:
 
 | Group | What happened | What you do |

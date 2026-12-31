@@ -347,6 +347,7 @@ test("a run that builds nothing starts no composer session for a branch without 
   assert.equal(r.status, 1, r.stderr);
   assert.ok(!calls(f.stub).includes("composer mode=auto"));
   assert.deepEqual(statusOf(r).attention, ["ticket 1 was handed back; leaving it for a human"]);
+  assert.deepEqual(statusOf(r).tickets.stuck, [{ ticket: 1, branch: null }], "it left nothing to save");
 });
 
 test("an unreadable ticket and a PR label that cannot be set do not keep a run from starting; each is reported", async () => {

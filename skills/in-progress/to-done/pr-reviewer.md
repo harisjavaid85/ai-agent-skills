@@ -47,19 +47,21 @@ Every change this review makes to the branch lands this way, whole or not at all
 
 1. Write the brief in the conversation: what is wrong, where, what fixed means, which comments (`comment <id>`) and findings (`cross-check F<k>`) it answers, and **FIXED_POINT** as context.
 2. Call the Skill tool with "implement", passing the brief as the work source and **SPEC** as its parent unless it is `none`.
-3. On `COMPLETE`, call the Skill tool with "commit" in auto mode, then confirm the tree is clean and note the new commits' SHAs: only then is the fix kept, its report with it.
+3. On `done`, call the Skill tool with "commit" in auto mode, then confirm the tree is clean and note the new commits' SHAs: only then is the fix kept, its report with it.
 
-A fix is **not kept** when the tree is not clean before it, when implement reports `BLOCKED` of either kind, or when its commit leaves changes behind. Then make no more fixes in this review, and leave the tree as it is, uncommitted: the loop saves it. Each comment and finding the fix was for becomes a decision item with what stopped it as its reason, joined by a `decision` blocker's own item, and each finding accepted from then on becomes one with the reason `an earlier fix in this review was blocked`.
+A fix is **not kept** when the tree is not clean before it, when implement reports `stopped`, of either kind, or when its commit leaves changes behind. Then make no more fixes in this review, and leave the tree as it is, uncommitted: the loop saves it. Each comment and finding the fix was for becomes a decision item with what stopped it as its reason, joined by a `decision` blocker's own item, and each finding accepted from then on becomes one with the reason `an earlier fix in this review was blocked`.
 
 Do not push; the loop owns every remote write to the branch.
 
 ## Verdict comment
 
-One comment, whatever the outcome: a review that finds nothing still needs to say so. It opens with the marker line verbatim, the `Cross-check:` line right under it, and the `Reviewed:` line right under that; the loop reads the outcome and the commits it covers there.
+One comment, whatever the outcome: a review that finds nothing still needs to say so. It opens with the marker line verbatim, then the `## Cross-check report` heading, then the `Status:`, `Reviewed:` and `Artifact:` lines; the loop reads the outcome and the commits it covers there.
 
 ```markdown
 {{REVIEW_MARKER}}
-Cross-check: <verdict>
+## Cross-check report
+
+Status: <status>
 Reviewed: {{FIXED_POINT}}..<end>
 Artifact: PR #{{PR}}
 <the report's other header lines>
@@ -77,14 +79,14 @@ Artifact: PR #{{PR}}
 
 | Ending | Next | Header lines |
 | --- | --- | --- |
-| The cross-check completed a round | step 5 | its report's header lines, unchanged and in their order, all but `Audit record:` (a path that means nothing on GitHub), with `Reviewed:` added after the first |
+| The cross-check completed a round | step 5 | its report's header lines, unchanged and in their order, all but `Audit record:` (a path that means nothing on GitHub), with `Reviewed:` added after `Status:` |
 | The cross-check could not complete a single round | step 7; a review of your own is not independent | the same, with whichever lines its `unavailable` report has |
-| The feedback fix of step 3 was not kept | step 7, with no cross-check: what is uncommitted sits in the files it would read | `Cross-check: not approved (a fix was blocked)`, `Reviewed:` and `Artifact:` only |
-| HEAD is still **FIXED_POINT** at step 4 | step 5, with no cross-check | `Cross-check: approved`, since the approval it starts from stands, `Reviewed:` and `Artifact:` only |
+| The feedback fix of step 3 was not kept | step 7, with no cross-check: what is uncommitted sits in the files it would read | `Status: not approved (a fix was blocked)`, `Reviewed:` and `Artifact:` only |
+| HEAD is still **FIXED_POINT** at step 4 | step 5, with no cross-check | `Status: approved`, since the approval it starts from stands, `Reviewed:` and `Artifact:` only |
 
 No decision item in this comment changes the verdict.
 
-`Reviewed:` names the commits this verdict speaks for, and is there whatever the `Cross-check:` value. `<end>` is the full 40-character sha of the commit you report as `kept` (**Output**, below), so post the verdict only after your last fix.
+`Reviewed:` names the commits this verdict speaks for, and is there whatever the `Status:` value. `<end>` is the full 40-character sha of the commit you report as `kept` (**Output**, below), so post the verdict only after your last fix.
 
 Call the Skill tool with "writing-findings", and merge into the groups every item this review produced: the cross-check report's items, every kept implement run's items, every human comment (fixed, declined with why, or left for a decision; the ones settled earlier too, because a later partial review reads only this verdict), the decision items carried from **APPROVED_VERDICT**, the tickets' carried items, and the body, title and subject checks. Decisions are the items worth a human's attention, so do not pad them to look thorough.
 

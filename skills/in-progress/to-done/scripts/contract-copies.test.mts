@@ -1,7 +1,7 @@
 // Saved copies and hand-backs, end to end with stub agent tools: what is kept
 // of a ticket that did not close, where, and what the run says of it.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   allowPushes,
@@ -33,6 +33,7 @@ import {
   TICKET_1,
   withWork,
 } from "./contract-fixture.mts";
+import { runsDir } from "./run.mts";
 
 const saved = (dir: string): string[] => G(dir, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/agent/demo.wip-*").split("\n").filter(Boolean);
 
@@ -114,6 +115,53 @@ test("a stuck attempt whose push is refused stays local, and the PR is filed all
   assert.match(s.attention[1], /^kept agent\/demo\.wip-3-3 local: could not push it to agent\/demo\.wip-3: [^]*no copies here[^]*hook declined/);
 });
 
+test("a ticket handed back before any change is stuck without a branch, and stays so while others are built and the PR is opened", async () => {
+  const f = github({ number: 1 }, { number: 2 });
+  script(f, "implementer", LANDS.replace("hooks; init; transcript", "hooks; init; transcript\n[ \"$(git branch --show-current)\" = agent/demo.1 ] && { " + BAILS + "; exit 0; }"));
+  const s = statusOf(await driver(f, "auto"));
+  assert.deepEqual([s.tickets, s.pr], [{ closed: [2], stuck: [{ ticket: 1, branch: null }], remaining: [1] }, 7]);
+  assert.deepEqual(stuckWork(f), [{ ticket: 1, branch: null }]);
+});
+
+test("a tried ticket that a person closed meanwhile is not stuck", async () => {
+  const f = github({ number: 1 }, { number: 2 });
+  const close = "node -e 'const fs=require(\"fs\");const p=process.env.STUB_DIR+\"/issues.json\";fs.writeFileSync(p,JSON.stringify(JSON.parse(fs.readFileSync(p)).map((i)=>i.number===1?{...i,state:\"closed\"}:i)))'";
+  script(f, "implementer", LANDS.replace("hooks; init; transcript", "hooks; init; transcript\n[ \"$(git branch --show-current)\" = agent/demo.1 ] && { " + close + "; " + BAILS + "; exit 0; }"));
+  const r = await driver(f, "auto");
+  assert.deepEqual([dispatches(r), statusOf(r).tickets], [["1", "2"], { closed: [2], stuck: [], remaining: [] }], r.stderr);
+});
+
+test("a tried ticket that a person closes in the run's last try is not stuck, and its copy is deleted", async () => {
+  const f = github({ number: 1 }, { number: 3 });
+  const close = "node -e 'const fs=require(\"fs\");const p=process.env.STUB_DIR+\"/issues.json\";fs.writeFileSync(p,JSON.stringify(JSON.parse(fs.readFileSync(p)).map((i)=>i.number===1?{...i,state:\"closed\"}:i)))'";
+  withWork(f);
+  script(f, "implementer", 'hooks; init; transcript\nif [ "$(git branch --show-current)" = agent/demo.1 ]; then echo half > half.txt; ' + BAILS + "; else " + close + '; result "API Error: 401 unauthorized"; exit 1; fi');
+  const r = await driver(f, "auto");
+  assert.match(r.stderr, /deleted agent\/demo\.wip-1-1 \(was /);
+  assert.deepEqual([statusOf(r).tickets.stuck, stuckWork(f)], [[{ ticket: 3, branch: null }], [{ ticket: 3, branch: null }]], r.stderr);
+});
+
+test("a ticket reopened after its work landed is not stuck: its try left nothing unfinished", async () => {
+  const f = github({ number: 1 });
+  const reopen = "node -e 'const fs=require(\"fs\");const p=process.env.STUB_DIR+\"/issues.json\";fs.writeFileSync(p,JSON.stringify(JSON.parse(fs.readFileSync(p)).map((i)=>({...i,labels:[\"spec:demo\",\"needs-info\"],reopened:[new Date(Date.now()+60000).toISOString()]}))))'";
+  script(f, "implementer", LANDS.replace("done_", reopen + "; done_"));
+  const r = await driver(f, "auto");
+  assert.match(r.stderr, /ticket 1 was reopened after its work landed/);
+  assert.deepEqual([dispatches(r), statusOf(r).tickets], [["1"], { closed: [], stuck: [], remaining: [1] }], r.stderr);
+});
+
+test("the ticket in flight when a signal stops the run is stuck, without a branch: the next launch saves what it left", async () => {
+  const f = github({ number: 1 });
+  script(f, "implementer", 'hooks; init; transcript; echo half > half.txt; touch "$STUB_DIR/started"; exec -a ' + f.tag + "-held sleep 60");
+  const child = await heldDriver(f, "auto");
+  child.kill("SIGTERM");
+  await new Promise((r) => child.once("exit", r));
+  await reap(f.tag);
+  const [run] = readdirSync(runsDir(f.target));
+  const s = JSON.parse(readFileSync(path.join(runsDir(f.target), run!, "status.json"), "utf8"));
+  assert.deepEqual([s.current, s.tickets.stuck, s.outcome.reason], [null, [{ ticket: 1, branch: null }], "stopped by SIGTERM"]);
+});
+
 test("a push of agent/demo refused with a 401 leaves the PR out of date, and an earlier run's stuck work is still named", async () => {
   const f = github({ number: 1 }, { number: 3, blockedBy: [1] });
   withWork(f);
@@ -132,7 +180,7 @@ test("an attempt that cannot be saved is reported, and the session's fault stays
   script(f, "implementer", LANDS.replace("done_", '[ "$n" = 3 ] && { echo left > left.txt; touch "$(git rev-parse --git-dir)/index.lock"; result "API Error: 401 unauthorized"; exit 1; }; done_'));
   const r = await driver(f, "auto");
   const s = statusOf(r);
-  assert.deepEqual(s.tickets, { closed: [1], stuck: [], remaining: [3] }, r.stderr);
+  assert.deepEqual(s.tickets, { closed: [1], stuck: [{ ticket: 3, branch: null }], remaining: [3] }, r.stderr);
   assert.equal(s.attention.length, 1, s.attention.join("\n"));
   assert.match(s.attention[0], /^could not save ticket 3: could not snapshot ticket 3's unfinished work in \S[^:]*: [^]*; left intact for recovery$/);
   assert.match(s.outcome.reason, /^Incomplete: implementer-3 hit a systemic fault: /);

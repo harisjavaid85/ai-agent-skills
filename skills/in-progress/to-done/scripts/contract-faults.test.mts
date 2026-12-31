@@ -41,7 +41,7 @@ test("a usage limit stops the run with the provider's words and blames no ticket
   let s = statusOf(r);
   assert.deepEqual([r.status, dispatches(r)], [1, ["1", "1", "1", "1"]], r.stderr);
   assert.deepEqual(s.outcome, { result: "stopped", exitCode: 1, reason: "Incomplete: " + LIMIT });
-  assert.deepEqual([s.tickets, s.attention], [{ closed: [], stuck: [], remaining: [1, 2] }, ["Could not file the partial PR: " + LIMIT]]);
+  assert.deepEqual([s.tickets, s.attention], [{ closed: [], stuck: [{ ticket: 1, branch: null }], remaining: [1, 2] }, ["Could not file the partial PR: " + LIMIT]]);
   assert.doesNotMatch(r.stderr, /did not close/);
   assert.match(r.stderr, /planner fell back to creation order: You've hit your 5-hour limit/);
   assert.deepEqual(waits(f), [30, 60, 120, 30, 60, 120], "the implementer's, then the composer's");

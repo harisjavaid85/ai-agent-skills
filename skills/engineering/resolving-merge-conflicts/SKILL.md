@@ -65,7 +65,7 @@ A change only one side made is not a conflict, even inside a conflicted hunk: it
 
 Changes outside the operation never mix with it. A tracked change, staged or not, on a path the operation does not touch is set aside in step 1 and restored in step 5:
 
-- **Set aside**: save both layers as patches outside the repository, staged (`git diff --binary --cached -- <paths> > <staged>`) and unstaged (`git diff --binary -- <paths> > <unstaged>`), then clear the paths to HEAD with `git restore --source=HEAD --staged --worktree -- <paths>`, which also removes files HEAD does not have. A path holding both such a change and part of the operation stops the run `BLOCKED` before anything is set aside.
+- **Set aside**: save both layers as patches outside the repository, staged (`git diff --binary --cached -- <paths> > <staged>`) and unstaged (`git diff --binary -- <paths> > <unstaged>`), then clear the paths to HEAD with `git restore --source=HEAD --staged --worktree -- <paths>`, which also removes files HEAD does not have. A path holding both such a change and part of the operation ends the run `stopped` before anything is set aside.
 - **Restore**: `git apply --index <staged>`, then `git apply <unstaged>`, leaving both layers as they were. When either does not apply cleanly, keep both patches and name them under Warnings.
 
 ### Report
@@ -73,7 +73,7 @@ Changes outside the operation never mix with it. A tracked change, staged or not
 ```markdown
 ## Conflict resolution
 
-Status: RESOLVED | BLOCKED: <reason>
+Status: done | stopped (<reason>)
 Commits: merge `<sha>` | rebased onto `<base>`, now `<sha>`; fix `<sha>`
 Checks: passed | <check> fails
 
@@ -147,14 +147,16 @@ Commit the merge with its **Record**: `git commit --allow-empty -F <message>`, w
 
 ### 5. Run the checks
 
-Find the project's automated checks from its agent instructions, then its scripts, and run them. Fix what fails in one commit on top, in the repo's commit convention with its **Record**, staging only the paths the fix touched. A fix is a conflict like any other: it carries only behaviour one of the two intents asks for, and is tiered and reported the same way. When a check still fails, leave the result committed locally and report `BLOCKED: <check> fails`, with the failing output, and say whether the merge base fails it too.
+Find the project's automated checks from its agent instructions, then its scripts, and run them. Fix what fails in one commit on top, in the repo's commit convention with its **Record**, staging only the paths the fix touched. A fix is a conflict like any other: it carries only behaviour one of the two intents asks for, and is tiered and reported the same way. When a check still fails, leave the result committed locally and report `stopped (<check> fails)`, with the failing output, and say whether the merge base fails it too.
 
 Then restore what step 1 set aside per **Changes outside the operation**.
 
-**Complete when:** every check passes, or the status is `BLOCKED` with the failing check and its output; every change this skill made is committed; and every set-aside change is restored or its patches named.
+**Complete when:** every check passes, or the status is `stopped` with the failing check and its output; every change this skill made is committed; and every set-aside change is restored or its patches named.
 
 ### 6. Report
 
-Print the **Report**.
+Print the **Report**. The status is `done` when the operation is finished and every check passes; otherwise it is `stopped (<reason>)`, the reason in a few words for people. Nothing follows the status on its line, not even a full stop.
+
+When work goes on after a `stopped` report, in a later turn too, end it with a new report on the whole operation, so the last report is always true. An answer that changes nothing gets no report.
 
 **Complete when:** the report is printed with every non-trivial conflict, fixes included, as its own item.

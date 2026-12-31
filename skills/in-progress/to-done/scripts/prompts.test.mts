@@ -40,7 +40,7 @@ const MARKER = "<!-- to-done:reviewed -->";
 function verdict(id: string, outcome: string, start: string, end: string): Comment {
   const template = read("pr-reviewer.md").match(/```markdown\n(\{\{REVIEW_MARKER\}\}\n[^]*?)```/)?.[1];
   assert.ok(template, "no verdict template");
-  const body = template.replace("{{REVIEW_MARKER}}", MARKER).replace("<verdict>", outcome).replace("{{FIXED_POINT}}", start).replace("<end>", end);
+  const body = template.replace("{{REVIEW_MARKER}}", MARKER).replace("<status>", outcome).replace("{{FIXED_POINT}}", start).replace("<end>", end);
   return { id, body, createdAt: "2026-01-01T00:00:0" + id + "Z", viewerDidAuthor: true };
 }
 
@@ -51,10 +51,10 @@ function approvalOf(...comments: Comment[]) {
   return new Lifecycle(host, cfg).approval(1, FORK, "d".repeat(40));
 }
 
-/** The `Cross-check:` value the reviewer writes when no report supplies one. */
+/** The `Status:` value the reviewer writes when no report supplies one. */
 function ownOutcome(header: string): string {
   assert.match(header, /`Reviewed:` and `Artifact:` only/);
-  const outcome = header.match(/`Cross-check: ([^`]+)`/)?.[1];
+  const outcome = header.match(/`Status: ([^`]+)`/)?.[1];
   assert.ok(outcome, "no outcome in " + header);
   return outcome;
 }
@@ -73,16 +73,16 @@ test("pr-reviewer.md treats only the loop user's marker-first comments as verdic
   assert.doesNotMatch(text, /AI disclaimer/);
 });
 
-test("the verdict opens with the marker, the approval line, the range line, the artifact, the copied lines and the disclaimer", () => {
+test("the verdict opens with the marker, the heading, the status line, the range line, the artifact, the copied lines and the disclaimer", () => {
   const text = read("pr-reviewer.md");
-  assert.match(text, /\{\{REVIEW_MARKER\}\}\nCross-check: <verdict>\nReviewed: \{\{FIXED_POINT\}\}\.\.<end>\nArtifact: PR #\{\{PR\}\}\n<[^\n]+>\n\n\{\{DISCLAIMER\}\}/);
+  assert.match(text, /\{\{REVIEW_MARKER\}\}\n## Cross-check report\n\nStatus: <status>\nReviewed: \{\{FIXED_POINT\}\}\.\.<end>\nArtifact: PR #\{\{PR\}\}\n<[^\n]+>\n\n\{\{DISCLAIMER\}\}/);
 });
 
 test("the verdict copies the cross-check's header lines when one ran, an unavailable one included", () => {
   assert.match(read("pr-reviewer.md"), /Name the artifact `PR #\{\{PR\}\}`, in a partial review too/);
   const ran = ending(/^\| The cross-check completed a round/);
   assert.match(ran.next, /^step 5$/);
-  assert.match(ran.header, /unchanged and in their order, all but `Audit record:`.*`Reviewed:` added after the first/);
+  assert.match(ran.header, /unchanged and in their order, all but `Audit record:`.*`Reviewed:` added after `Status:`/);
   const unavailable = ending(/could not complete a single round/);
   assert.match(unavailable.next, /^step 7; a review of your own is not independent$/);
   assert.match(unavailable.header, /the same, .*`unavailable` report/);
@@ -99,7 +99,7 @@ test("a feedback fix that is not kept goes to the verdict without a cross-check,
 test("a fix is not kept when it is blocked, leaves changes behind, or would start from an unclean tree, so every review ends in a verdict", () => {
   const text = read("pr-reviewer.md");
   const rule = text.match(/^A fix is \*\*not kept\*\* when .*$/m)?.[0] ?? "";
-  for (const cause of [/tree is not clean before it/, /`BLOCKED` of either kind/, /commit leaves changes behind/]) assert.match(rule, cause);
+  for (const cause of [/tree is not clean before it/, /`stopped`, of either kind/, /commit leaves changes behind/]) assert.match(rule, cause);
   assert.match(rule, /make no more fixes in this review/);
   assert.match(rule, /leave the tree as it is, uncommitted/);
   assert.match(rule, /what stopped it as its reason/);
@@ -110,7 +110,7 @@ test("a fix is not kept when it is blocked, leaves changes behind, or would star
 test("the verdict's range ends at the commit reported as kept, and its first sentence says full or partial", () => {
   const text = read("pr-reviewer.md");
   assert.match(text, /`<end>` is the full 40-character sha of the commit you report as `kept`/);
-  assert.match(text, /whatever the `Cross-check:` value/);
+  assert.match(text, /whatever the `Status:` value/);
   assert.match(text, /the first says whether this was a full or a partial review/);
 });
 
@@ -160,7 +160,7 @@ test("implementer.md reports the outcomes the loop reads, and bails out of a blo
   const text = read("implementer.md");
   assert.match(text, /<outcome>\n\{ "result": "closed", "reason": "" \}\n<\/outcome>/);
   assert.match(text, /`bailed` means you took \*\*Bail out\*\*/);
-  assert.match(stepOf(text, 'Call the Skill tool with "implement"'), /`BLOCKED`, go to \*\*Bail out\*\*/);
+  assert.match(stepOf(text, 'Call the Skill tool with "implement"'), /`stopped`, go to \*\*Bail out\*\*/);
   assert.match(stepOf(text, 'Call the Skill tool with "commit"'), /If the commit keeps failing, go to \*\*Bail out\*\*/);
 });
 
@@ -201,6 +201,7 @@ test("pr-composer.md lists each stuck ticket's branch, and says when only the ma
   const text = read("pr-composer.md");
   assert.match(text, /\*\*WIP_BRANCHES\*\* \(JSON array of `\{ "ticket", "branch", "why"\? \}`\)/);
   assert.match(text, /only on the machine that ran the loop: <why>/);
+  assert.match(text, /An entry whose `branch` is `null` has no branch to name: list it by its ticket/);
 });
 
 test("pr-composer.md passes open-pr a section only for what the run left, and no block when it left nothing", () => {

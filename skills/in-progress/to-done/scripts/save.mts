@@ -223,8 +223,8 @@ export async function clearReview(ctx: SaveCtx, branch: string, owner: BranchSes
   return slot;
 }
 
-/** Where a ticket's latest attempt is: the branch on origin once it is published, else the local copy. `why`: what kept publishStuckBranches from publishing it. */
-export type StuckBranch = { ticket: number; branch: string; why?: string };
+/** Where a ticket's latest attempt is: the branch on origin once it is published, else the local copy, null when none was saved. `why`: what kept publishStuckBranches from publishing it. */
+export type StuckBranch = { ticket: number; branch: string | null; why?: string };
 
 /** Every ticket with local slots, in order, each ticket's slots lowest first. */
 function savedAttempts(shared: string): { ticket: number; slots: string[] }[] {

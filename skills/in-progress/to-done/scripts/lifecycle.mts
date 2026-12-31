@@ -7,9 +7,10 @@
 // 2. Ready needs three things: the PR passes the check (4), its approval is
 //    current (11), and no review work is left over (10).
 // 3. A verdict speaks for the commits it names, and no others. It is a comment
-//    by the loop's own user whose first line is the marker, whose second,
-//    `Cross-check: <outcome>`, is its outcome, and whose third,
-//    `Reviewed: <start>..<end>`, is git's range in full ids.
+//    by the loop's own user whose first line is the marker, followed by the
+//    heading `## Cross-check report`. Up to the next heading, its line
+//    `Status: <outcome>` is its outcome, and `Reviewed: <start>..<end>` is
+//    git's range in full ids.
 // 4. The loop checks the PR's state every time it relies on it, with one check
 //    (#lacks), against the one commit it is working on: the review's start
 //    before every reviewer attempt, retries included, and the commit to be
@@ -64,8 +65,8 @@
 //    began (#unapproved).
 // 12. status.json claims nothing untrue and leaves out nothing a person must
 //    act on. Each fact has one home: outcome.reason says why the run ended or
-//    kept the PR, attention what else needs a person, and tickets.stuck where
-//    unfinished work is.
+//    kept the PR, attention what else needs a person, and tickets.stuck
+//    which open tickets were tried or have a saved copy, and where that is.
 // 13. No session works on the shared branch, and every try has its branch cut
 //    new at the tip it starts from: a ticket's own for the implementer, and the
 //    review branch for the sessions about the whole branch, which never run at
@@ -542,7 +543,7 @@ export class Lifecycle {
     const verdict = comments.findLast((c) => this.#isVerdict(c) && c.createdAt > began);
     if (!verdict) return "a verdict comment";
     const { outcome, reviewed } = verdictLines(verdict.body);
-    if (!outcome) return "a `Cross-check:` line under the verdict's marker";
+    if (!outcome) return "a `Status:` line in the verdict's `" + REPORT_HEADING + "`";
     if (outcome !== "approved") return "an independent cross-check: " + outcome;
     const approved = this.#approved(comments, forkPoint);
     if (approved?.verdict !== verdict.id || approved.commit !== commit) {
@@ -573,10 +574,18 @@ export class Lifecycle {
 
 const lines = (body: string): string[] => body.split("\n").map((l) => l.trimEnd());
 
-/** A verdict's outcome, and the line where its range stands, unchecked (invariant 3). */
+const REPORT_HEADING = "## Cross-check report";
+
+/** A verdict's outcome and its whole `Reviewed:` line, unchecked, each found by name whatever blank lines stand between (invariant 3). */
 function verdictLines(body: string): { outcome?: string; reviewed?: string } {
-  const [, second, reviewed] = lines(body);
-  return { outcome: second?.match(/^Cross-check:\s*(.+)$/)?.[1]?.trim(), reviewed };
+  const [heading, ...below] = lines(body).slice(1).filter(Boolean);
+  if (heading !== REPORT_HEADING) return {};
+  const end = below.findIndex((l) => /^#{1,6} /.test(l));
+  const header = end === -1 ? below : below.slice(0, end);
+  return {
+    outcome: header.find((l) => l.startsWith("Status:"))?.slice("Status:".length).trim() || undefined,
+    reviewed: header.find((l) => l.startsWith("Reviewed:")),
+  };
 }
 
 /** The real Host: gh and git on this machine. `repo` is the loop's one repository (owner/name, lowercased), resolved once at startup; `report` takes the lines about checkouts a move leaves. */

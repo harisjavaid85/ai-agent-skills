@@ -17,7 +17,7 @@ This run ends when your turn ends, and nothing resumes you when a command finish
 
 **Discipline**: {{DISCIPLINE}}
 
-1. **Call the Skill tool with "implement"** on the ticket (its issue number, or its file's path), naming **SPEC** as its parent spec unless it is `none`. It reads the ticket, its comments, and its parent spec, and owns the baseline, the red-green slices, verification, and one code-review pass with dispositions. If its report comes back `BLOCKED`, go to **Bail out**.
+1. **Call the Skill tool with "implement"** on the ticket (its issue number, or its file's path), naming **SPEC** as its parent spec unless it is `none`. It reads the ticket, its comments, and its parent spec, and owns the baseline, the red-green slices, verification, and one code-review pass with dispositions. If its report comes back `stopped`, go to **Bail out**.
 2. **Record the change** when it is user-facing: the changelog or changeset entry and any docs the repository's agent guide calls for. Skip when the repository declares no such convention.
 3. **Call the Skill tool with "commit" in auto mode.** Fix what a failing hook reports; never bypass one. If the commit keeps failing, go to **Bail out**. Uncommitted work does not survive this run.
 4. **Write the close note.** Post it as a ticket comment. On `github`, leave the issue open with its labels as they are: the loop closes it once your commits are published. On `local`, also set the ticket file's `Status:` line to `closed`, then commit again the same way so the closed ticket file lands on the branch the loop reads.
@@ -26,9 +26,9 @@ The close note says what landed, from the Changes in implement's report, and nam
 
 ## Bail out
 
-Reached from a `BLOCKED` report or a commit that keeps failing.
+Reached from a `stopped` report or a commit that keeps failing.
 
-1. For a blocker of kind `fault`, or a commit that keeps failing, call the Skill tool with "diagnosing-bugs" once. If it clears the fault, call it with "implement" on the ticket again, folding in the working tree's changes as this ticket's own: on `COMPLETE`, return to step 2 of the Procedure; otherwise continue below. A blocker of kind `decision` is the user's to make, so go straight to the hand-back.
+1. For a blocker of kind `fault`, or a commit that keeps failing, call the Skill tool with "diagnosing-bugs" once. If it clears the fault, call it with "implement" on the ticket again, folding in the working tree's changes as this ticket's own: on `done`, return to step 2 of the Procedure; otherwise continue below. A blocker of kind `decision` is the user's to make, so go straight to the hand-back.
 2. **Write the bail-out summary**: the `{{BRANCH}}` branch, what you tried and what you ruled out, and the specific thing that blocked you (the blocker from implement's report, when it gave one). For kind `decision`, carry its **Needs your decision** item, and say what unblocks the ticket: a human comment on it making the decision (for a record change, authorizing it), then its status set back to `{{READY_FOR_AGENT}}` (on `local`, both in the ticket file on `agent/{{SPEC_SLUG}}`, pushed) and the loop re-run.
 3. **Hand the ticket back.** Post the summary as a ticket comment, then mark the ticket `{{NEEDS_INFO}}`: on `github`, swap its `{{READY_FOR_AGENT}}` label for that one; on `local`, set the ticket file's `Status:` line to it.
 

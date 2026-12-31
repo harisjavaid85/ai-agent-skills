@@ -56,7 +56,7 @@ Every branch switch the run makes needs a clean working tree (no tracked change,
 The run writes only to a short-lived head. Every write starts from a **Check out** of the head and ends in its **Push**:
 
 - **Commit**: the local head must equal the tracked SHA; `git merge --ff-only <tracked SHA>` brings a behind head level, and a head that is ahead or cannot fast-forward means the head moved. Then write the commit, in the repo's commit convention.
-- **Push**: run the project's automated checks on the checked-out head, found from its agent instructions, then its scripts; a `RESOLVED` report from `resolving-merge-conflicts` is that run for the commits it made. A failing check, or a `BLOCKED` report, stops the run unpushed: `STOPPED at <step>: <check> fails` or the resolver's `BLOCKED` reason, with the output. Then `git push origin <head>` and move the tracked head.
+- **Push**: run the project's automated checks on the checked-out head, found from its agent instructions, then its scripts; a `done` report from `resolving-merge-conflicts` is that run for the commits it made. A failing check, or a `stopped` report, stops the run unpushed: `stopped (<step>: <check> fails)`, or the resolver's reason in place of `<check> fails`, with the output. Then `git push origin <head>` and move the tracked head.
 
 ## Mergeability
 
@@ -77,9 +77,11 @@ Rerun only what failed on its own and is still current; never undo a stop that s
 - **Failed on its own** (`failure`, `timed_out`, `startup_failure`): the run is rerun. A run that was stopped or is waiting on a decision (`cancelled`, by a person or by a newer run in its concurrency group, or `action_required`, waiting for approval) is never rerun.
 - **Still current**: a rerun runs the commit the run was for, never a newer one, so a run for a commit its branch has moved past would ship older code over newer. Before each rerun, read the run's branch and commit (`gh run view <id> --json headBranch,headSha`) and the branch's tip (`git ls-remote origin refs/heads/<headBranch>`); rerun only when they match. A branch that moved, is gone, or cannot be read means the run is not rerun.
 
-A rerun is `gh run rerun <id> --failed`, then the same background poll on the new attempt (`gh run view <id> --json attempt,status,conclusion,jobs`). A run that is not rerun is reported as failed, with why, and the decision is left to the user.
+A rerun is `gh run rerun <id> --failed`, then the same background poll on the new attempt (`gh run view <id> --json attempt,status,conclusion,jobs`). A run that is not rerun stays failed: report why.
 
 A run gets one rerun, or up to three while every failure it has shown is a known flake: the failing step's log (`gh run view <id> --log-failed`) shows a cause outside the code, such as a registry rate limit, a network timeout, a port already in use on the runner, or a lost runner. An attempt that passes clears the run, and the report still lists each failed attempt. When the reruns are spent, or `gh run rerun` is refused (quote its error), the run stays failed: report the failing job, an excerpt of its log, and each attempt, and hand the user `! gh run rerun <id> --failed`.
+
+What a run that stays failed means depends on when it ran. Before the merge, it stops the run. After the merge, the PR has landed and what to do about the run is the user's call: a **Needs your decision** item per `writing-findings` skill, titled by the workflow and what failed, with source `run <id>` and any rerun command handed over above among its options.
 
 ## Conflict report
 
@@ -143,9 +145,9 @@ The run always continues from step 3 at step 4.
 
 **Complete when:** the head contains the base, and is pushed and tracked.
 
-### 4. Settle open decisions
+### 4. Settle open findings
 
-Sync the **Conflict report**, writing it when the sync changed it. When it holds an open decision, print its open **Needs your decision** items, then ask, while CI runs on GitHub:
+Sync the **Conflict report**, writing it when the sync changed it. When it holds an open finding, print its open **Needs your decision** items, then ask, while CI runs on GitHub:
 
 > Some conflict resolutions need your decision, see "Needs your decision" section above. Should I go ahead with what each currently keeps, or would you like me to override any resolutions?
 
@@ -154,11 +156,11 @@ The answer settles every item open when it was given, and is recorded in the con
 - **Go ahead**: every open item is approved.
 - **Override**: the items named are overridden and the rest approved. An override is a resolution: its commit carries a **record** in `resolving-merge-conflicts`' format, the user's decision governing each overridden item. Write the change and its record in one commit per **Writes to the head**; when the user says they pushed the change instead, move the tracked head per their renewed approval (**Tracked head**) and write the record in an empty commit on top (`git commit --allow-empty`).
 - **A question**: answer it, then ask again.
-- **Hold**: stop and report the open decisions.
+- **Hold**: stop and report the open findings.
 
 Once the answer is recorded and any override committed, **Sync** again.
 
-**Complete when:** the conflict report holds no open decision.
+**Complete when:** the conflict report holds no open finding.
 
 ### 5. Check the pre-merge gates
 
@@ -174,7 +176,7 @@ Wait in the background with a poll that exits once every run's `status` is `comp
 
 - **No run appears** within about two minutes of starting to follow: proceed, and carry a warning into the report that the PR merged without CI.
 - **Runs unreadable** (`gh run list` refused, such as HTTP 403): proceed, and carry a warning that CI is unknown.
-- **A run fails**: act on it per **Failed run**. A run that stays failed stops the run.
+- **A run fails**: act on it per **Failed run**.
 
 **Complete when:** every run on the tracked head SHA completed and passed, or none appeared within the window, or runs were unreadable.
 
@@ -188,7 +190,7 @@ Then `gh pr merge <n> --merge --match-head-commit <sha>` with the tracked SHA, a
 
 ### 8. Follow what the merge triggered
 
-Follow the runs the push to the base started: `gh run list --branch <base> --event push --commit <merge-sha>`, with the same background poll, pass rule, and two-minute window as step 6. No run within the window means nothing was triggered; unreadable runs are unknown, and said so. A failed run is handled per **Failed run**; one that stays failed is reported, and the merge stays in place.
+Follow the runs the push to the base started: `gh run list --branch <base> --event push --commit <merge-sha>`, with the same background poll, pass rule, and two-minute window as step 6. No run within the window means nothing was triggered; unreadable runs are unknown, and said so. A failed run is handled per **Failed run**; the merge stays in place whatever its outcome.
 
 Then work the post-merge part of the procedure from step 1: run each read-only check and record its result, list each manual check for the user, and hand any documented step that writes (a workflow started by hand, a config push, a deploy) to the user as a `!` command.
 
@@ -209,26 +211,30 @@ Leave every other branch in place, local or remote, including a local copy this 
 
 ### 10. Report
 
-Print the report below.
+Print the report below. The status is `done` once the PR is merged; otherwise it is `stopped (<step>: <reason>)`, in a few words for people: `stopped (open the PR: it is a draft)`. Nothing follows the status on its line, not even a full stop.
+
+When work goes on after a `stopped` report, in a later turn too, end it with a new report on the whole merge, so the last report is always true. An answer that changes nothing gets no report.
 
 ## Report
 
 ```markdown
-## Merge
+## Merge report
 
-Status: MERGED | STOPPED at <step>: <reason>
+Status: done | stopped (<step>: <reason>)
 Next: <what the user does next, when the run stopped>
 PR: #<n> <title> (<head> → <base>)
 Approved: <sha>, merged <tracked SHA> | <sha>, not merged: remote at <sha>, local at <sha>
 Merge commit: <sha>
 
-<the conflict report as step 4 last synced it; when the run stopped before pushing, synced per **Sync** with the checked-out head in place of the tracked SHA>
+<findings groups: a **Needs your decision** item for each run the merge started that stayed failed>
+
+<the conflict report as step 4 last synced it; when the run stopped before pushing, synced per **Sync** with the checked-out head in place of the tracked SHA; its items are numbered on from the group above>
 
 ### CI
 - <workflow>: <conclusion>, after <n> reruns when rerun | none ran (warning: merged without CI) | unreadable (warning: CI unknown)
 
 ### Triggered by the merge
-- <workflow> <run id>: <conclusion>, after <n> reruns when rerun; failing job, each attempt and the rerun command when it stayed failed
+- <workflow> <run id>: <conclusion>, after <n> reruns when rerun; failing job and each attempt when it stayed failed
 
 ### Post-merge checks
 - <check>: <result>

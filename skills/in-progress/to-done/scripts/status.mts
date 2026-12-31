@@ -26,8 +26,12 @@ export type Status = {
   /** The phase session running or last run; "startup" before the first. */
   phase: string;
   current: { ticket: number; attempt: number } | null;
-  /** remaining: the queue as last read, null until the first read. */
-  tickets: { closed: number[]; stuck: { ticket: number; branch: string }[]; remaining: number[] | null };
+  /**
+   * remaining: the queue as last read, null until the first read. stuck: every
+   * open ticket that this run tried or that has a saved copy, its branch null
+   * when it has none.
+   */
+  tickets: { closed: number[]; stuck: { ticket: number; branch: string | null }[]; remaining: number[] | null };
   /** This run handed the PR over: it marked it ready for a human. */
   handed: boolean;
   /** What else needs a person, besides outcome.reason: one line each. */
