@@ -61,7 +61,7 @@ in `SKILL.md` frontmatter are quoted YAML scalars when they contain a colon.
 
 | Path | At a conflict | See |
 | --- | --- | --- |
-| `skills/engineering/{implement,code-review,tdd,to-tickets,resolving-merge-conflicts}/**`, `skills/productivity/handoff/**` | hand-merge | Behaviour changed on upstream skills; Fork-only skills |
+| `skills/engineering/{implement,code-review,tdd,to-tickets,resolving-merge-conflicts}/**`, `skills/productivity/{handoff,grilling}/**` | hand-merge | Behaviour changed on upstream skills; Fork-only skills |
 | `skills/engineering/to-spec/SKILL.md` | hand-merge | Spec lifecycle; Records, titles and review precedence |
 | `skills/engineering/domain-modeling/**`, `skills/engineering/setup-repo-skills/domain.md` | hand-merge | KNOWLEDGE.md; Records, titles and review precedence; Plan docs and record travel |
 | `skills/engineering/{grill-with-context,triage,improve-codebase-architecture,implement-spec,wayfinder}/**` | hand-merge | Renamed skills; Plan docs and record travel |
@@ -118,14 +118,16 @@ upstream's edits to the parts it does not touch.
   step 1.
 - **`handoff`** *(function)*. Writes to `.handoffs/` in the repo, where upstream writes to the OS temp
   directory, so a handoff survives a reboot.
+- **`grilling`** *(function)*. Calls `practical-design` before the first round. Keep that one line, and
+  take upstream's text for the rest.
 
 ### Fork-only skills
 
 `commit`, `open-pr`, `merge`, `cross-check`, `setup-claude-code`, `write-a-skill`, `bootstrap-glossary`,
-`setup-repo-skills`, `summarize`, and `writing-findings` in the promoted buckets; `to-done` and the `kb-*`
-family in `in-progress/`. Upstream has none of them, so they conflict only where rename detection
-pairs one of their files with an upstream file; otherwise what can break is a dependency on an
-upstream file:
+`setup-repo-skills`, `summarize`, `practical-design`, and `writing-findings` in the promoted buckets;
+`to-done` and the `kb-*` family in `in-progress/`. Upstream has none of them, so they conflict only
+where rename detection pairs one of their files with an upstream file; otherwise what can break is a
+dependency on an upstream file:
 
 - **`setup-repo-skills`** *(function)* supersedes upstream's `setup-matt-pocock-skills`, ported as of
   the last sync. Rename detection pairs some of upstream's files of that skill with
@@ -146,6 +148,8 @@ upstream file:
   `resolving-merge-conflicts` load through the Skill tool, as `cross-check`, `to-done`, and `merge` do.
   Upstream's `implement` and `code-review` do not, so a hand-merge keeps those calls and their
   findings groups.
+- **`practical-design`** *(function)* is loaded through the Skill tool by `grilling`, an upstream skill,
+  and by `cross-check`. A hand-merge of `grilling` keeps that call.
 - **`to-done`** *(function)* depends on `implement`'s findings groups, `done` and `stopped` statuses, blocker kinds and comment rules
   (step 1), on `open-pr`'s `head=`, `base=`, `tracker=` and `spec=` arguments and on its skipping the
   push when the branch already matches `origin/<branch>`, on `cross-check`'s report header (its reviewer
@@ -248,8 +252,8 @@ conflict:
     `code-review`, `tdd`, `to-spec`, `to-tickets`, `resolving-merge-conflicts`, `handoff`,
     `domain-modeling`, `grill-with-context`, `triage`, `improve-codebase-architecture`,
     `implement-spec`, `wayfinder`, and the `grill-me`, `grilling`, and `wait-what` pages' lines on
-    `grill-with-context`. Keep what documents the fork's
-    behaviour, and take upstream's page for the rest.
+    `grill-with-context`, and the `grilling` page's lines on `practical-design`. Keep what documents
+    the fork's behaviour, and take upstream's page for the rest.
   - **Every other page** is upstream's. Take theirs, then repoint links and names.
 - **`.agents/writing-docs.md`** *(correctness)*. Keep the link rule targeting this repo and the
   examples naming fork skills.

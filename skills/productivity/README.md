@@ -20,5 +20,6 @@ Model- or user-reachable (rich trigger phrasing so the model can reach for them)
 
 - **[cross-check](./cross-check/SKILL.md)**: Cross-check an artifact with an independent reviewer agent (Codex or Claude, at a chosen model and effort) through a review loop and local audit record.
 - **[grilling](./grilling/SKILL.md)**: Interview the user relentlessly about a plan, decision, or idea until every branch of the design tree is resolved.
+- **[practical-design](./practical-design/SKILL.md)**: What matters first in a plan or design: sort open questions and findings by how often you would meet them, settle whether before how, and converge on a few rules.
 - **[write-a-skill](./write-a-skill/SKILL.md)**: Convert settled requirements into a well-structured skill (steps, reference, progressive disclosure). Grill first if scope is fuzzy.
 - **[writing-for-agents](./writing-for-agents/SKILL.md)**: Writing documents for agents: skills, AGENTS.md/CLAUDE.md, and any doc an agent reaches by a pointer.
