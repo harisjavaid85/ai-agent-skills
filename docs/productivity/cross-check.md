@@ -12,7 +12,7 @@ Reach for it when an artifact matters enough that self-review isn't enough: befo
 
 ## Prerequisites
 
-The Reviewer's CLI (`codex` or `claude`) installed and logged in on the machine, plus `jq`. The skill writes its records into `.cross-checks/<review-slug>/` at the repository root and keeps that directory out of Git through `.git/info/exclude`.
+The Reviewer's CLI (`codex` or `claude`) installed and logged in on the machine, plus `jq`. If you install skills one by one, it also needs [practical-design](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/productivity/practical-design.md) and [writing-findings](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/engineering/writing-findings.md). The skill writes its records into `.cross-checks/<review-slug>/` at the repository root and keeps that directory out of Git through `.git/info/exclude`.
 
 ## Requester and Reviewer
 
@@ -24,7 +24,7 @@ The **Requester** is whichever agent you are talking to; the **Reviewer** is the
 | "with Codex" / "with Claude" | that harness, even when it is the one you are in |
 | "with Claude Opus at high effort" | that harness, model, and effort, passed through as given |
 
-The Requester keeps the judgement: it classifies each finding as accepted, rejected with rationale, or needing your decision, and the Reviewer then rechecks that reasoning in the next round.
+The Requester keeps the judgement: it classifies each finding as accepted, rejected with rationale, or needing your decision, and the Reviewer then rechecks that reasoning in the next round. What matters first it takes from [practical-design](https://github.com/harisjavaid85/ai-agent-skills/blob/main/docs/productivity/practical-design.md). A finding that is right but rare and harmless can stay as it is: it goes under **Declined** with the facts, and you can overrule it.
 
 ## Common questions
 

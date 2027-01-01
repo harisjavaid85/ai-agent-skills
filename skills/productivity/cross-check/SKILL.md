@@ -123,6 +123,8 @@ After the script's mechanical validation, validate the review semantically:
 
 If the output is malformed, request a corrected response by resuming the same review session. This is an operational retry and does not consume a round.
 
+Call the Skill tool with "practical-design" before you classify.
+
 Classify each finding:
 
 - `accepted`: the finding is valid and will be addressed.
@@ -130,6 +132,8 @@ Classify each finding:
 - `needs user decision`: resolution changes a settled constraint, expands scope, or requires a consequential trade-off.
 
 Do not blindly follow the Reviewer. Do not continue the loop for style preferences, optional improvements, or findings already rejected with rationale unless the Reviewer presents new concrete evidence.
+
+A finding that holds but stays as it is counts as `rejected with rationale`. Give the facts: what has to come together, what happens then, and what the user does. It goes under **Declined**.
 
 **Complete when:** every finding carries one of the three classifications.
 
@@ -159,6 +163,8 @@ In the revision response, provide:
 - Rejection rationale.
 - Verification results.
 - Newly settled user decisions.
+
+The packet gives facts, never how often you think a case happens.
 
 **Complete when:** the resumed round printed its counters, or a stop condition in step 7 applies.
 

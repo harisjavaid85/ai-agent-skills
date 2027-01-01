@@ -62,11 +62,12 @@ Not feature work, just upkeep.
 
 ## Vocabulary underneath
 
-Three model-invoked references that run *beneath* the other skills, each the single source of truth for its vocabulary or format. Reach for them directly when the **words**, not the process, are the problem; or let the skills above pull them in.
+Four model-invoked references that run *beneath* the other skills, each the single source of truth for its vocabulary, format or judgement. Reach for them directly when the **words**, not the process, are the problem; or let the skills above pull them in.
 
 - **`/domain-modeling`**: sharpen the project's *domain* language: challenge a fuzzy term, resolve an overloaded word ("account" doing three jobs), record a hard-to-reverse decision as an ADR. It's the active discipline `/grill-with-context` drives to keep `GLOSSARY.md` a clean glossary.
 - **`/codebase-design`** is the deep-module vocabulary (module, interface, depth, seam, adapter, leverage, locality) for designing a module's *shape*: a lot of behaviour behind a small interface at a clean seam. `/tdd` and `/improve-codebase-architecture` both speak it.
 - **`/writing-findings`** is the one format for the findings a report hands you: grouped by what you must do about each, titled as the problem and naming its source and the call made. `/cross-check`, `/implement`, `/code-review`, `/resolving-merge-conflicts` (and so `/merge`'s conflict report), and the `to-done` review all report in it, so their reports merge by label.
+- **`/practical-design`** says what matters first in a plan or design: everyday cases before rare ones, whether before how, and a few rules instead of patches. `/grilling` calls it before the first round, and `/cross-check` before it answers the findings. Reach for it directly when a planning talk drifts into corner cases.
 
 ## Phase boundaries
 
